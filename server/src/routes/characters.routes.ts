@@ -13,20 +13,12 @@ import crypto from 'node:crypto'
 import type { AuthRequest } from '../middleware/auth.js'
 import { requireAuth } from '../middleware/auth.js'
 import { sendError, BadRequestError } from '../utils/errors.js'
-import { getDb } from '../db/index.js'
+import { insertCharacter, listCharactersForUser, type CharacterRow } from '../services/roomStorage.js'
 import type { COCCharacterSheet } from '../../../shared/types/character.js'
 
 const router = Router()
 
 router.use(requireAuth)
-
-interface CharacterRow {
-  id: string
-  user_id: number
-  name: string
-  sheet: string
-  updated_at: number
-}
 
 function toCharacter(row: CharacterRow): { id: string; name: string; sheet: COCCharacterSheet; updatedAt: number } {
   let sheet: COCCharacterSheet
@@ -39,7 +31,7 @@ function toCharacter(row: CharacterRow): { id: string; name: string; sheet: COCC
 }
 
 /** POST /api/characters — 创建角色卡。 */
-router.post('/', (req: AuthRequest, res) => {
+router.post('/', async (req: AuthRequest, res) => {
   const userId = req.userId as number
   const body = (req.body ?? {}) as { name?: unknown; sheet?: unknown }
   const name = String(body.name ?? '').trim()
@@ -53,18 +45,14 @@ router.post('/', (req: AuthRequest, res) => {
     return
   }
   const id = `char_${crypto.randomUUID()}`
-  const db = getDb()
-  db.prepare(`INSERT INTO characters (id, user_id, name, sheet, updated_at) VALUES (?, ?, ?, ?, ?)`)
-    .run(id, userId, name, JSON.stringify(sheet), Date.now())
+  await insertCharacter(id, userId, name, JSON.stringify(sheet))
   res.json({ ok: true, id, name })
 })
 
 /** GET /api/characters — 我的角色卡列表。 */
-router.get('/', (req: AuthRequest, res) => {
+router.get('/', async (req: AuthRequest, res) => {
   const userId = req.userId as number
-  const rows = getDb()
-    .prepare(`SELECT id, user_id, name, sheet, updated_at FROM characters WHERE user_id = ? ORDER BY updated_at DESC`)
-    .all(userId) as unknown as CharacterRow[]
+  const rows = await listCharactersForUser(userId)
   res.json(rows.map(toCharacter))
 })
 
