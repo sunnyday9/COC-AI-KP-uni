@@ -13,7 +13,7 @@
 import crypto from 'node:crypto'
 import * as roomStorage from './roomStorage.js'
 import { logger } from '../utils/logging.js'
-import { createCharacterMutatorFactory } from '../rule-engine/characterMutators.js'
+import { createCharacterMutatorFactory, type CharacterEnding } from '../rule-engine/characterMutators.js'
 import { getRoomContextBudgetChars, isKpChunkStreamEnabled, isMockAiMode, SHARED_ROOMS_ENABLED } from '../config.js'
 import { buildRoomTurnMessages, buildRoomOpeningMessages, MAX_MEMORY_ENTRIES, type RoomPromptInput, type StoryWorkflow } from './kpPromptService.js'
 import { acquireKpTurn } from './kpAdmission.js'
@@ -287,7 +287,7 @@ export class RoomService {
     return run
   }
 
-  enqueueClientAction(task: () => Promise<void>): Promise<void> | null {
+  enqueueClientAction<T>(task: () => Promise<T>): Promise<T> | null {
     if (this.disposed || this.queuedClientActions >= MAX_PENDING_PLAYER_ACTIONS) return null
     this.queuedClientActions++
     return this.enqueue(task).finally(() => { this.queuedClientActions-- })
@@ -433,6 +433,8 @@ export class RoomService {
     if (this.phase === 'playing') {
       void this.refreshOwnerAiSetupStatus().then((ready) => {
         if (ready && this.turnBuffer.length > 0) this.startBufferedTurn()
+      }).catch((error) => {
+        logger.warn('room AI setup status persistence failed', { roomId: this.roomId, ownerId: this.ownerId, error: String(error) })
       })
     }
   }
@@ -482,27 +484,43 @@ export class RoomService {
     ])
     if (this.disposed) return false
     if (this.phase === 'playing' && this.turnBuffer.length >= MAX_PENDING_PLAYER_ACTIONS) return false
-    this.appendMessage(
-      { id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, timestamp: Date.now(), role: 'player', playerName: username, content },
-      { userId, roleName: username },
-    )
-    if (this.phase !== 'playing') {
-      if (SHARED_ROOMS_ENABLED) await this.writeSnapshot()
-      return true
+    const message: Message = {
+      id: `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      timestamp: Date.now(), role: 'player', playerName: username, content,
     }
-    // Phase B6 + D4：玩家消息触发 KP 回合——回合窗口合并；行动者 = 成员绑定的角色卡。
-    // 单人房间 = 单成员（FR-M9）；turnWindowMs=0 时立即处理（严格排队）。
-    this.bufferPlayerChat(username, content, characterId, userId)
-    if (SHARED_ROOMS_ENABLED) await this.writeSnapshot()
+    const author = { userId, roleName: username }
+    const pending = this.phase === 'playing' ? { username, content, characterId, authorUserId: userId } : null
+    if (SHARED_ROOMS_ENABLED) {
+      const snapshot = this.snapshot()
+      snapshot.messages = [...snapshot.messages, message]
+      if (pending) snapshot.pendingTurnMessages = [...(snapshot.pendingTurnMessages ?? []), pending]
+      await this.commitCheckpoint(snapshot, [{ type: 'message_appended', payload: { message, author } }], () => {
+        this.messages = snapshot.messages
+        if (pending) this.turnBuffer.push(pending)
+      })
+      if (pending) this.scheduleBufferedTurn()
+    } else {
+      this.appendMessage(message, author)
+      if (pending) this.bufferPlayerChat(username, content, characterId, userId)
+    }
     return true
   }
 
-  /** 玩家消息进回合缓冲（聊天即时广播；KP 回合等窗口超时合并执行）。 */
+  /** Check membership at execution time in the same actor slot as the chat. */
+  queuePlayerChat(userId: number, content: string): Promise<'accepted' | 'busy' | 'not-member'> | null {
+    return this.enqueueClientAction(() => withRoomCommand(this.roomId, async () => {
+      if (!await roomStorage.isRoomMember(this.roomId, userId)) return 'not-member'
+      return (await this.submitPlayerChat(userId, content)) ? 'accepted' : 'busy'
+    }))
+  }
+
+  /** Buffer a player message and schedule Keeper processing. */
   bufferPlayerChat(username: string, content: string, characterId: string | null, authorUserId: number): void {
     this.turnBuffer.push({ username, content, characterId, authorUserId })
-    // turnWindowMs 由活跃实例唯一持有（ADR-0001）：房主设置经领域方法
-    // setRoomTurnWindow 一次写库 + 同步实例；快照 restore 是重启兜底。
-    // turnWindowMs=0 → 严格排队：每条消息立即触发 KP 回合（无合并延迟）
+    this.scheduleBufferedTurn()
+  }
+
+  private scheduleBufferedTurn(): void {
     if (this.turnWindowMs <= 0) {
       this.startBufferedTurn()
       return
@@ -614,7 +632,7 @@ export class RoomService {
         },
       )
       this.activeTurnBatch = []
-      if (!this.disposed) await this.persistTurnSnapshot()
+      if (!SHARED_ROOMS_ENABLED && !this.disposed) await this.persistTurnSnapshot()
     } catch (error) {
       interrupted = true
       throw error
@@ -706,29 +724,73 @@ export class RoomService {
     // 工具在回合执行中才被调用，场景切换/房主转让可能发生在同回合内）。
     const { buildStoryLookup } = await import('./turnKnowledge.js')
     const characterMap = this.getCharacterMap()
+    const draft = SHARED_ROOMS_ENABLED ? {
+      characters: structuredClone(characterMap),
+      changedCharacters: new Set<string>(),
+      clues: [...this.clues],
+      scene: this.scene,
+      ending: null as CharacterEnding | null,
+      events: [] as RoomEvent[],
+      content: '',
+      ownerChanged: false,
+    } : null
 
-    // 变更应用器工厂（评审候选 1：15 个 sheet 变更语义唯一实现在 rule-engine/characterMutators；
-    // onSheetMutated → state_patch 广播，world 三回调接房间状态方法）
+    const stage = (event: RoomEvent) => {
+      if (draft) draft.events.push(event)
+      else this.emit(event)
+    }
+    const append = (message: Message, roleName: string) => {
+      const author = { userId: ownerUserId, roleName }
+      if (draft) stage({ type: 'message_appended', payload: { message, author } })
+      else this.appendMessage(message, author)
+    }
     const mutatorFactory = createCharacterMutatorFactory({
-      resolveSheet: (id) => (id ? this.characters.get(id) : null) ?? null,
+      resolveSheet: (id) => (id ? (draft ? draft.characters[id] : this.characters.get(id)) : null) ?? null,
       onSheetMutated: (id, sheet) => {
-        if (id) this.emit({ type: 'state_patch', payload: { path: `characters.${id}`, value: sheet } })
+        if (!id) return
+        draft?.changedCharacters.add(id)
+        stage({ type: 'state_patch', payload: { path: `characters.${id}`, value: draft ? structuredClone(sheet) : sheet } })
       },
-      transitionToScene: (sceneName) => this.setScene(sceneName),
-      addClue: (description, clueId) => this.addClue(description, clueId),
-      endGame: (ending) => this.setEnding(ending),
+      transitionToScene: (sceneName) => {
+        if (!draft) {
+          this.setScene(sceneName)
+          return
+        }
+        draft.scene = sceneName
+        stage({ type: 'state_patch', payload: { path: 'scene', value: sceneName } })
+      },
+      addClue: (description, clueId) => {
+        if (!draft) {
+          this.addClue(description, clueId)
+          return
+        }
+        if (draft.clues.some((clue) => clue.id === clueId || clue.description === description)) return
+        draft.clues = [...draft.clues, { id: clueId ?? `clue_${crypto.randomUUID()}`, description }]
+        stage({ type: 'state_patch', payload: { path: 'clues', value: draft.clues } })
+      },
+      endGame: (ending) => {
+        if (!draft) {
+          void this.setEnding(ending)
+          return
+        }
+        draft.ending = ending
+        stage({ type: 'state_patch', payload: { path: 'ending', value: ending } })
+      },
     })
 
     await runKpTurn(
       ownerUserId,
       { messages, storyContext },
       {
-        characters: characterMap,
+        characters: draft?.characters ?? characterMap,
         activeCharacterId,
         mutatorFactory,
         allowedCharacterIds, // D5：归属校验（窗口内行动者可用的角色卡集）
         isOwnerCurrent,
-        onOwnerChanged,
+        onOwnerChanged: () => {
+          if (draft) draft.ownerChanged = true
+          onOwnerChanged?.()
+        },
         sampling: { roomId: this.roomId, storyId: this.storyId, ragContext }, // T1 wire 采样（唯一新缝）
         storyLookup: buildStoryLookup({ // dossier workflow 查证工具（rag = undefined）
           roomId: this.roomId,
@@ -736,35 +798,79 @@ export class RoomService {
           getOwnerId: () => this.ownerId,
           getStoryOwnerId: () => this.storyOwnerId ?? this.ownerId,
           getStoryId: () => this.storyId,
-          getScene: () => this.scene,
+          getScene: () => draft ? draft.scene : this.scene,
         }),
         handlers: {
-          onChunk,
+          onChunk: draft ? (chunk) => {
+            if (isKpChunkStreamEnabled() && chunk) stage({ type: 'kp_chunk', payload: { content: chunk } })
+          } : onChunk,
           onEnd: (result) => {
             // KP 回复追加消息流
             if (result.content?.trim()) {
-              this.appendMessage(
+              append(
                 { id: `kp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, timestamp: Date.now(), role: 'kp', content: result.content },
-                { userId: ownerUserId, roleName: 'KP' },
+                'KP',
               )
               // 回合后记忆编排（fire-and-forget，ADR-0002 上下文收口）
-              void this.rememberTurn(result.content)
+              if (draft) draft.content = result.content
+              else void this.rememberTurn(result.content)
             }
             // 工具展示消息（骰子/系统提示）追加消息流
             for (const dm of result.displayMessages ?? []) {
-              this.appendMessage(dm as Message, { userId: ownerUserId, roleName: 'KP' })
+              append(dm as Message, 'KP')
             }
           },
           onError: () => {
             // 回合失败可见化：系统消息进流（同时供客户端清除「KP 推进中」占位）
-            this.appendMessage(
+            append(
               { id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, timestamp: Date.now(), role: 'system', content: 'KP 回合失败，请稍后重试。' },
-              { userId: ownerUserId, roleName: 'system' },
+              'system',
             )
           },
         },
       },
     )
+    if (!draft || draft.ownerChanged) return
+
+    const committed = await withRoomCommand(this.roomId, async () => {
+      if (this.disposed || !isOwnerCurrent()) return false
+      const snapshot = this.snapshot()
+      const sceneChanged = draft.scene !== snapshot.scene
+      const ended = draft.ending !== null
+      const events = draft.events.flatMap((event): RoomEvent[] => {
+        if (event.type === 'state_patch' && event.payload.path === 'ending') {
+          return [event, { type: 'room_meta', payload: {
+            phase: 'ended', turnWindowMs: snapshot.turnWindowMs, members: this.members,
+          } }]
+        }
+        return [event]
+      })
+      snapshot.phase = ended ? 'ended' : snapshot.phase
+      snapshot.ending = ended ? draft.ending : snapshot.ending
+      snapshot.scene = draft.scene
+      snapshot.clues = draft.clues
+      for (const id of draft.changedCharacters) snapshot.characters[id] = draft.characters[id]!
+      snapshot.messages = [...snapshot.messages, ...events.flatMap((event) =>
+        event.type === 'message_appended' ? [event.payload.message] : [],
+      )]
+      snapshot.pendingTurnMessages = ended ? [] : [...this.turnBuffer]
+
+      await this.commitCheckpoint(snapshot, events, () => {
+        this.phase = snapshot.phase
+        this.ending = snapshot.ending
+        this.scene = snapshot.scene
+        this.clues = snapshot.clues
+        this.characters = new Map(Object.entries(snapshot.characters))
+        this.messages = snapshot.messages
+        this.activeTurnBatch = []
+        if (ended) this.clearTurnWindow()
+      })
+      if (draft.content) void this.rememberTurn(draft.content)
+      if (sceneChanged) void this.refreshLongTermSummary()
+      return true
+    })
+    if (!committed) onOwnerChanged?.()
+
   }
 
   /* ═══════════════ 回合记忆与提示词投影（ADR-0002，服务端收口） ═══════════════ */
@@ -859,41 +965,61 @@ export class RoomService {
   }
 
   private async refreshOwnerAiSetupStatus(): Promise<boolean> {
-    // aiService deliberately bypasses account settings in deterministic mock mode.
-    if (isMockAiMode()) {
-      this.setKpSetupRequired(null)
-      return true
+    const ownerId = this.ownerId
+    let issue: string | null = null
+    // The deterministic mock deliberately bypasses provider settings.
+    if (!isMockAiMode()) {
+      try {
+        const settings = await import('./settingsService.js')
+        issue = SHARED_ROOMS_ENABLED ? await settings.getSharedAiSetupIssue(ownerId) : settings.getAiSetupIssue(ownerId)
+      } catch (error) {
+        logger.warn('room owner AI setup check failed', { roomId: this.roomId, ownerId, error: String(error) })
+        issue = '无法读取当前房主的 AI 设置，请检查设置后重试。'
+      }
     }
-    let issue: string | null
-    try {
-      const settings = await import('./settingsService.js')
-      const ownerId = this.ownerId
-      issue = SHARED_ROOMS_ENABLED ? await settings.getSharedAiSetupIssue(ownerId) : settings.getAiSetupIssue(ownerId)
+    if (SHARED_ROOMS_ENABLED) {
+      const applied = await withRoomCommand(this.roomId, async () => {
+        if (this.disposed) return true
+        if (this.ownerId !== ownerId) return false
+        await this.setKpSetupRequired(issue)
+        return true
+      })
+      if (!applied) return this.refreshOwnerAiSetupStatus()
+    } else {
       if (this.ownerId !== ownerId) return this.refreshOwnerAiSetupStatus()
-    } catch (error) {
-      logger.warn('room owner AI setup check failed', { roomId: this.roomId, ownerId: this.ownerId, error: String(error) })
-      issue = '无法读取当前房主的 AI 设置，请检查设置后重试。'
+      await this.setKpSetupRequired(issue)
     }
-    this.setKpSetupRequired(issue)
     return issue === null
   }
 
-  private setKpSetupRequired(issue: string | null): void {
+  private async setKpSetupRequired(issue: string | null): Promise<void> {
     const required = issue !== null
     if (this.kpSetupRequired === required) return
-    this.kpSetupRequired = required
-    this.emit({ type: 'state_patch', payload: { path: 'kpSetupRequired', value: required } })
-    if (required) {
-      this.appendMessage(
-        {
-          id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          timestamp: Date.now(),
-          role: 'system',
-          content: `KP 已暂停：${issue} 待处理的玩家行动已保留。配置后请房主点击“重试 KP”。`,
-        },
-        { userId: this.ownerId, roleName: 'system' },
-      )
+    const patch: RoomEvent = { type: 'state_patch', payload: { path: 'kpSetupRequired', value: required } }
+    const message: Message | null = issue === null ? null : {
+      id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      timestamp: Date.now(),
+      role: 'system',
+      content: `KP 已暂停：${issue} 待处理的玩家行动已保留。配置后请房主点击“重试 KP”。`,
     }
+    const author = { userId: this.ownerId, roleName: 'system' }
+    if (SHARED_ROOMS_ENABLED) {
+      const snapshot = this.snapshot()
+      const events: RoomEvent[] = [patch]
+      snapshot.kpSetupRequired = required
+      if (message) {
+        snapshot.messages = [...snapshot.messages, message]
+        events.push({ type: 'message_appended', payload: { message, author } })
+      }
+      await this.commitCheckpoint(snapshot, events, () => {
+        this.kpSetupRequired = required
+        this.messages = snapshot.messages
+      })
+      return
+    }
+    this.kpSetupRequired = required
+    this.emit(patch)
+    if (message) this.appendMessage(message, author)
     void this.persistSnapshot().catch((error) => {
       logger.warn('room AI setup status persistence failed', { roomId: this.roomId, ownerId: this.ownerId, error: String(error) })
     })
@@ -1013,9 +1139,16 @@ export class RoomService {
     await withRoomCommand(this.roomId, () => this.writeSnapshot())
   }
 
-  async writeSnapshot(): Promise<void> {
+  /** Persist a complete transition before making it visible to clients. Requires the room command slot. */
+  private async commitCheckpoint(snapshot: RoomSnapshot, events: RoomEvent[], install: () => void): Promise<void> {
+    snapshot.seq = this.seq + events.length
+    await this.writeSnapshot(snapshot)
+    install()
+    for (const event of events) this.emit(event)
+  }
+
+  async writeSnapshot(snapshot = this.snapshot()): Promise<void> {
     if (this.disposed) return
-    const snapshot = this.snapshot()
     await roomStorage.updateRoomStateSnapshot(
       this.roomId, serializeRoomState(snapshot), snapshot.phase === 'ended' ? 'ended' : undefined,
     )
@@ -1054,7 +1187,7 @@ const roomCommands = new Map<string | symbol, Promise<unknown>>()
 const roomCreationSlot = Symbol('room creation')
 
 /** Hold the same room's command slot across database I/O without blocking other rooms. */
-export function withRoomCommand<T>(roomId: string | symbol, command: () => Promise<T>): Promise<T> {
+function withRoomCommand<T>(roomId: string | symbol, command: () => Promise<T>): Promise<T> {
   const previous = roomCommands.get(roomId)
   const run = async () => {
     try { await previous } catch { /* failures do not block later commands */ }
@@ -1336,6 +1469,27 @@ export async function startRoom(
     // opening 回合（ADR-0002）：实例已激活则立即触发；未激活时随首次 join 触发（懒激活保持）。
     getRoom(roomId)?.beginOpeningIfPending()
     return { ok: true }
+  })
+}
+
+export async function createCharacter(userId: number, name: string, sheet: COCCharacterSheet): Promise<{ id: string; name: string }> {
+  const id = `char_${crypto.randomUUID()}`
+  await roomStorage.insertCharacter(id, userId, name, JSON.stringify(sheet))
+  return { id, name }
+}
+
+export async function listCharactersForUser(userId: number): Promise<{
+  id: string; name: string; sheet: COCCharacterSheet; updatedAt: number
+}[]> {
+  const rows = await roomStorage.listCharactersForUser(userId)
+  return rows.map((row) => {
+    let sheet: COCCharacterSheet
+    try {
+      sheet = JSON.parse(row.sheet) as COCCharacterSheet
+    } catch {
+      sheet = {} as COCCharacterSheet
+    }
+    return { id: row.id, name: row.name, sheet, updatedAt: row.updated_at }
   })
 }
 

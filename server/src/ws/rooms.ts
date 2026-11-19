@@ -18,7 +18,7 @@
  */
 import type { WebSocket } from 'ws'
 import type { RoomEvent, RoomService } from '../services/roomService.js'
-import { handleOwnerWsDisconnect, isRoomMember, withRoomCommand } from '../services/roomService.js'
+import { handleOwnerWsDisconnect } from '../services/roomService.js'
 import { cleanupSocket, ensureFanout, planAction, planJoin, planSync, roomIdsOfSocket, subscribeSocket, subscribersOf, unsubscribeSocket } from './roomLedger.js'
 import { errorMessage } from '../utils/errors.js'
 import { logger } from '../utils/logging.js'
@@ -107,32 +107,27 @@ export async function handleRoomAction(socket: WebSocket, userId: number, raw: u
   }
   const room = plan.room
   const busy = () => send(socket, { type: 'room:error', roomId, error: '房间待处理的操作已满，请稍后重试。' })
-  const task = room.enqueueClientAction(async () => {
-    if (action.type === 'chat') {
-      const content = String((action.payload as { content?: unknown } | undefined)?.content ?? '').trim()
-      if (!content) {
-        send(socket, { type: 'room:error', roomId, error: 'chat content required' })
-        return
-      }
-      // 领域方法（ADR-0001）：身份解析/消息流/回合缓冲都在 RoomService 内部
-      const accepted = await withRoomCommand(roomId, async () => {
-        if (!await isRoomMember(roomId, userId)) {
-          send(socket, { type: 'room:error', roomId, error: 'not a room member' })
-          return true
-        }
-        return room.submitPlayerChat(userId, content)
-      })
-      if (!accepted) busy()
-    } else if (action.type === 'retry_kp') {
-      const accepted = await room.retryKpTurn(userId)
-      if (!accepted) {
-        send(socket, { type: 'room:error', roomId, error: '只有当前房主可以重试 KP。' })
-      }
-    } else {
-      send(socket, { type: 'room:error', roomId, error: `unknown action type: ${action.type}` })
+  let task: Promise<unknown> | null
+  if (action.type === 'chat') {
+    const content = String((action.payload as { content?: unknown } | undefined)?.content ?? '').trim()
+    if (!content) {
+      send(socket, { type: 'room:error', roomId, error: 'chat content required' })
       return
     }
-  })
+    task = room.queuePlayerChat(userId, content)?.then((result) => {
+      if (result === 'busy') busy()
+      if (result === 'not-member') send(socket, { type: 'room:error', roomId, error: 'not a room member' })
+    }) ?? null
+  } else if (action.type === 'retry_kp') {
+    task = room.enqueueClientAction(async () => {
+      if (!await room.retryKpTurn(userId)) {
+        send(socket, { type: 'room:error', roomId, error: '只有当前房主可以重试 KP。' })
+      }
+    })
+  } else {
+    send(socket, { type: 'room:error', roomId, error: `unknown action type: ${action.type}` })
+    return
+  }
   if (!task) {
     busy()
     return

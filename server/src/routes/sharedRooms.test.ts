@@ -24,7 +24,7 @@ type Frame = {
   seq?: number
   snapshot?: { phase?: string; turnWindowMs?: number; messages?: { content: string }[] }
   eventType?: string
-  payload?: { message?: { role: string; content: string } }
+  payload?: { message?: { role: string; content: string }; path?: string }
 }
 type Account = { token: string; user: { id: number; username: string } }
 
@@ -63,6 +63,34 @@ async function prepareDossier(root: string, userId: number, scriptId: string): P
   }))
 }
 
+/** A controllable Keeper provider at the turn seam. The server, sockets and database remain real. */
+function keeperFixture(pauseAfterTool: boolean): string {
+  const service = `
+    export async function runKpTurn(_userId, { messages }, turn) {
+      const damage = JSON.stringify(messages).includes('Recover the damaged ledger');
+      if (damage) {
+        turn.mutatorFactory(turn.activeCharacterId).updateCharacterHP(-2);
+        if (${pauseAfterTool}) {
+          process.stdout.write('keeper fixture paused after HP tool' + String.fromCharCode(10));
+          await new Promise(() => {});
+        }
+      }
+      turn.handlers.onEnd({ content: damage ? 'The ledger was recovered.' : 'The archive is quiet.', displayMessages: [] });
+    }
+  `
+  return 'data:text/javascript,' + encodeURIComponent(`
+    import { registerHooks } from 'node:module';
+    registerHooks({
+      resolve(specifier, context, next) {
+        if (specifier === './kpTurnService.js' && context.parentURL?.endsWith('/roomService.ts')) {
+          return { url: ${JSON.stringify('data:text/javascript,' + encodeURIComponent(service))}, shortCircuit: true };
+        }
+        return next(specifier, context);
+      }
+    });
+  `)
+}
+
 async function journey(backend: 'local' | 'postgres'): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), 'aikp-room-journey-'))
   const fixtureRoot = join(root, 'prepared')
@@ -71,12 +99,16 @@ async function journey(backend: 'local' | 'postgres'): Promise<void> {
   const jwtSecret = randomBytes(32).toString('hex')
   const children: ChildProcess[] = []
   const sockets: WebSocket[] = []
+  const pausedKeepers = new WeakSet<ChildProcess>()
   const shared = backend === 'postgres'
   let base: string
-  async function launch(): Promise<ChildProcess> {
+  async function launch(keeper?: { pauseAfterTool: boolean }): Promise<ChildProcess> {
     const port = await freePort()
     base = `http://127.0.0.1:${port}`
-    const child = spawn(process.execPath, ['--import', 'tsx', 'src/app.ts'], {
+    const args = ['--import', 'tsx']
+    if (keeper) args.push('--import', keeperFixture(keeper.pauseAfterTool))
+    args.push('src/app.ts')
+    const child = spawn(process.execPath, args, {
       env: {
         ...process.env,
         TEST_SHARED_ROOMS_DATABASE_URL: undefined,
@@ -95,7 +127,13 @@ async function journey(backend: 'local' | 'postgres'): Promise<void> {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     children.push(child)
-    child.stdout?.resume()
+    if (keeper?.pauseAfterTool) {
+      let output = ''
+      child.stdout?.on('data', (data: Buffer) => {
+        output += data.toString()
+        if (output.includes('keeper fixture paused after HP tool')) pausedKeepers.add(child)
+      })
+    } else child.stdout?.resume()
     child.stderr?.resume()
     return child
   }
@@ -128,19 +166,32 @@ async function journey(backend: 'local' | 'postgres'): Promise<void> {
     const socket = new WebSocket(base.replace('http:', 'ws:') + '/ws?token=' + encodeURIComponent(token))
     sockets.push(socket)
     const frames: Frame[] = []
-    socket.on('message', (data) => { frames.push(JSON.parse(data.toString()) as Frame) })
+    const waiters = new Set<(frame: Frame) => void>()
+    socket.on('message', (data) => {
+      const frame = JSON.parse(data.toString()) as Frame
+      frames.push(frame)
+      for (const waiter of waiters) waiter(frame)
+    })
     await once(socket, 'open')
     return {
       send: (frame: unknown) => socket.send(JSON.stringify(frame)),
       frames,
       async waitFor(predicate: (frame: Frame) => boolean): Promise<Frame> {
-        const deadline = Date.now() + 6_000
-        while (Date.now() < deadline) {
-          const match = frames.find(predicate)
-          if (match) return match
-          await delay(20)
-        }
-        throw new Error(`Missing protocol frame for ${backend}: ${JSON.stringify(frames.map((frame) => [frame.type, frame.eventType]))}`)
+        const existing = frames.find(predicate)
+        if (existing) return existing
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {
+            waiters.delete(waiter)
+            reject(new Error(`Missing protocol frame for ${backend}: ${JSON.stringify(frames.map((frame) => [frame.type, frame.eventType]))}`))
+          }, 8_000)
+          const waiter = (frame: Frame) => {
+            if (!predicate(frame)) return
+            clearTimeout(timer)
+            waiters.delete(waiter)
+            resolve(frame)
+          }
+          waiters.add(waiter)
+        })
       },
     }
   }
@@ -151,7 +202,7 @@ async function journey(backend: 'local' | 'postgres'): Promise<void> {
   const detail = (roomId: string, token: string) => request(`/api/rooms/${roomId}`, { token })
 
   try {
-    const first = await launch()
+    let first = await launch()
     await ready(first)
     if (shared) {
       const firstBase = base!
@@ -180,15 +231,27 @@ async function journey(backend: 'local' | 'postgres'): Promise<void> {
     expect(await request('/api/characters', { token: originalOwner.token })).toContainEqual(
       expect.objectContaining({ id: solo.characterId, name: 'First investigator' }),
     )
-    const soloSocket = await connect(originalOwner.token)
+    let soloSocket = await connect(originalOwner.token)
     soloSocket.send({ type: 'room:join', roomId: solo.roomId })
     expect((await soloSocket.waitFor((frame) => frame.type === 'room:state')).snapshot).toMatchObject({
       phase: 'playing', turnWindowMs: 0,
     })
-    await soloSocket.waitFor(isKpMessage)
+    const opening = await soloSocket.waitFor(isKpMessage)
+    if (shared) {
+      await stop(first)
+      first = await launch()
+      await ready(first)
+      soloSocket = await connect(originalOwner.token)
+      soloSocket.send({ type: 'room:join', roomId: solo.roomId })
+      const restored = await soloSocket.waitFor((frame) => frame.type === 'room:state')
+      expect(restored.seq).toBeGreaterThanOrEqual(opening.seq!)
+      expect(restored.snapshot?.messages).toContainEqual(
+        expect.objectContaining({ role: 'kp', content: opening.payload?.message?.content }),
+      )
+    }
     const soloAction = 'Search the ledger drawer'
     soloSocket.send(chat(solo.roomId, soloAction))
-    await expect.poll(() => soloSocket.frames.filter(isKpMessage).length).toBe(2)
+    await expect.poll(() => soloSocket.frames.filter(isKpMessage).length, { timeout: 8_000 }).toBe(shared ? 1 : 2)
 
     const lobby = await request('/api/rooms', {
       method: 'POST', token: originalOwner.token, body: { storyId, workflow: 'dossier' },
@@ -228,9 +291,11 @@ async function journey(backend: 'local' | 'postgres'): Promise<void> {
     const pendingAction = 'Open the archive cabinet'
     hostSocket.send(chat(roomId, pendingAction))
     await ownerSocket.waitFor((frame) => frame.payload?.message?.content === pendingAction)
-    await expect.poll(async () => (await detail(roomId, host.token)).state.pendingTurnMessages, { timeout: 24_000 }).toMatchObject([
-      { authorUserId: host.user.id, characterId: hostCard.id, content: pendingAction },
-    ])
+    if (!shared) {
+      await expect.poll(async () => (await detail(roomId, host.token)).state.pendingTurnMessages, { timeout: 24_000 }).toMatchObject([
+        { authorUserId: host.user.id, characterId: hostCard.id, content: pendingAction },
+      ])
+    }
 
     // Kill the whole gameplay process while the action is pending so that
     // transport cleanup cannot masquerade as the host leaving the room.
@@ -240,7 +305,7 @@ async function journey(backend: 'local' | 'postgres'): Promise<void> {
     const persisted = await detail(roomId, host.token)
     expect(persisted).toMatchObject({
       roomId, ownerId: host.user.id, storyId, phase: 'playing',
-      state: { workflow: 'dossier', turnWindowMs: 60_000, pendingTurnMessages: [{ content: pendingAction }] },
+      state: { workflow: 'dossier', turnWindowMs: 60_000, pendingTurnMessages: [{ authorUserId: host.user.id, characterId: hostCard.id, content: pendingAction }] },
     })
     expect(persisted.members).toHaveLength(2)
     expect(persisted.members).toEqual(expect.arrayContaining([
@@ -273,7 +338,39 @@ async function journey(backend: 'local' | 'postgres'): Promise<void> {
     })
     resumedSolo.send(chat(solo.roomId, 'Check the cabinet lock'))
     await resumedSolo.waitFor(isKpMessage)
-    if (shared) expect(existsSync(dataDir)).toBe(false)
+    if (shared) {
+      await stop(restarted)
+      const interrupted = await launch({ pauseAfterTool: true })
+      await ready(interrupted)
+      const live = await connect(originalOwner.token)
+      live.send({ type: 'room:join', roomId: solo.roomId })
+      await live.waitFor((frame) => frame.type === 'room:state')
+      const damageAction = 'Recover the damaged ledger'
+      live.send(chat(solo.roomId, damageAction))
+      await expect.poll(() => pausedKeepers.has(interrupted), { timeout: 7_000 }).toBe(true)
+
+      // A subsequent accepted chat commits its own checkpoint while the first
+      // Keeper call is paused. It must not save the first call's staged tool effects.
+      const nextAction = 'Catalog the shelves'
+      live.send(chat(solo.roomId, nextAction))
+      await live.waitFor((frame) => frame.payload?.message?.content === nextAction)
+      expect(live.frames.some((frame) => frame.payload?.path === `characters.${solo.characterId}`)).toBe(false)
+      const beforeKill = await detail(solo.roomId, originalOwner.token)
+      expect(beforeKill.state.characters[solo.characterId].derived.hp).toBe(10)
+      expect(beforeKill.state.pendingTurnMessages.map((message: { content: string }) => message.content)).toEqual([damageAction, nextAction])
+
+      await stop(interrupted)
+      const recovered = await launch({ pauseAfterTool: false })
+      await ready(recovered)
+      const afterCrash = await connect(originalOwner.token)
+      afterCrash.send({ type: 'room:join', roomId: solo.roomId })
+      await afterCrash.waitFor((frame) => frame.payload?.message?.content === 'The ledger was recovered.')
+      const resolved = await detail(solo.roomId, originalOwner.token)
+      expect(resolved.state.characters[solo.characterId].derived.hp).toBe(8)
+      expect(resolved.state.pendingTurnMessages).toEqual([])
+      expect(resolved.state.messages.filter((message: { content: string }) => message.content === 'The ledger was recovered.')).toHaveLength(1)
+      expect(existsSync(dataDir)).toBe(false)
+    }
   } finally {
     await Promise.all(children.map(stop))
     sockets.forEach((socket) => socket.terminate())

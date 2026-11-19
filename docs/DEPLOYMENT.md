@@ -142,6 +142,8 @@ NODE_ENV=production DEPLOYMENT_MODE=shared-accounts PORT=3001 npm run start --wo
 
 由操作员把已准备的测试剧本复制到专用目录，按 PostgreSQL 账号 ID 归属。档案及其 sidecar 放在 `<dir>/dossiers/<account-id>/`，索引放在 `<dir>/rag/<account-id>/rag_index/`。文件使用服务端生成的 UUID 文件名与现有 JSON 格式。此处只读，房间开局仍检查对应 workflow 所需的产物。原文查证、wire 训练采样、共享原文与产物版本留待后续阶段。SQLite 的数据和产物目录必须与预发布夹具分开。
 
+共享房间在发送玩家聊天回显前提交待处理行动。守秘人回合（含开场）的角色卡、场景、线索、结局、消息及消耗的行动一同提交，随后广播事件。进程在回合提交前终止时，重启从完整快照继续待处理行动。
+
 使用独立的临时 PostgreSQL 数据库设置 `TEST_SHARED_ROOMS_DATABASE_URL`，在仓库根目录运行 `npm run test:server -- src/routes/sharedRooms.test.ts`。测试用同一套既有 REST 和 WebSocket 协议覆盖 SQLite 与 PostgreSQL 的建房、游戏进程重启、房主及剧本归属、角色卡与待处理回合。当前共享房间部署仅面向受控的单游戏进程预发布。
 
 ## 7. 上线检查清单
