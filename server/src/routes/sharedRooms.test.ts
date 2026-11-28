@@ -81,6 +81,7 @@ interface KeeperFixture {
   useByok?: boolean
   archivedNarration?: string
   longDamageNarration?: boolean
+  additionalDamageChanges?: number
 }
 
 function keeperFixture(options: KeeperFixture): string {
@@ -114,7 +115,11 @@ function keeperFixture(options: KeeperFixture): string {
           turn.handlers.onError('Archived narration was missing from Keeper context');
           return;
         }
-        turn.mutatorFactory(turn.activeCharacterId).updateCharacterHP(-2);
+        const mutator = turn.mutatorFactory(turn.activeCharacterId);
+        mutator.updateCharacterHP(-2);
+        for (let index = 0; index < ${options.additionalDamageChanges ?? 0}; index++) {
+          mutator.updateCharacterHP(index % 2 === 0 ? 1 : -1);
+        }
         if (${options.pauseAfterTool === true}) {
           process.stdout.write('keeper fixture paused after HP tool' + String.fromCharCode(10));
           if (!damageReleaseFile) await new Promise(() => {});
@@ -336,7 +341,7 @@ function pressureProvider(directory: string): string {
   `)
 }
 
-async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'direct-lease-recovery' | 'governance' | 'membership' | 'opening' | 'split' | 'history' | 'replay' | 'replay-pending' | 'pressure' | 'split-pressure' | 'split-governance' | 'dormant-governance'): Promise<void> {
+async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'direct-lease-recovery' | 'governance' | 'membership' | 'opening' | 'split' | 'oversized-checkpoint' | 'history' | 'replay' | 'replay-pending' | 'pressure' | 'split-pressure' | 'split-governance' | 'dormant-governance'): Promise<void> {
   const failover = scenario !== undefined
   const pressureScenario = scenario === 'pressure' || scenario === 'split-pressure'
 
@@ -663,6 +668,89 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     ]))
     const discarded = new Set(['I cannot reach the worker', abandonedContent])
     expect(resumedState.snapshot?.messages?.filter(({ content }) => discarded.has(content))).toEqual([])
+  }
+
+  async function runOversizedCheckpoint(): Promise<void> {
+    const worker = await launch({ runtime: 'worker', pauseAfterTool: false, additionalDamageChanges: 210 })
+    await expect.poll(() => readyWorkers.has(worker), { timeout: 12_000 }).toBe(true)
+    await ready(await launch({ runtime: 'gateway', duplicateOutbox: true }))
+    const firstBase = base
+    await ready(await launch({ runtime: 'gateway' }))
+    const owner = await register()
+    const member = await register()
+    const storyId = randomUUID()
+    await prepareDossier(join(fixtureRoot, 'dossiers'), owner.user.id, storyId)
+    const { roomId, inviteCode } = await request('/api/rooms', {
+      method: 'POST', token: owner.token, body: { storyId, workflow: 'dossier' },
+    })
+    await request('/api/rooms/join', { method: 'POST', token: member.token, body: { inviteCode } })
+    const bindArchivist = async (player: Account) => {
+      const { id } = await request('/api/characters', {
+        method: 'POST', token: player.token, body: { name: 'Archivist', sheet },
+      })
+      await bind(roomId, player.token, id)
+      return id
+    }
+    const ownerCharacter = await bindArchivist(owner)
+    await bindArchivist(member)
+    const first = await connect(owner.token, firstBase)
+    const second = await connect(member.token)
+    for (const socket of [first, second]) socket.send({ type: 'room:join', roomId })
+    await Promise.all([first, second].map((socket) => socket.waitFor((frame) => frame.type === 'room:state')))
+    await request(`/api/rooms/${roomId}/settings`, { method: 'PUT', token: owner.token, body: { turnWindowMs: 0 } })
+    await request(`/api/rooms/${roomId}/start`, { method: 'POST', token: owner.token, body: { storyId } })
+    await Promise.all([first, second].map((socket) => socket.waitFor(isKpMessage)))
+
+    const actionId = randomUUID()
+    const content = 'Recover the damaged ledger'
+    const action = { ...chat(roomId, content), actionId }
+    const finalSnapshot = (socket: Awaited<ReturnType<typeof connect>>) => Promise.race([
+      socket.waitFor((frame) => frame.type === 'room:state' &&
+        frame.snapshot?.messages?.some((message) => message.content === 'The ledger was recovered.') === true),
+      socket.disconnected().then((code) => { throw new Error(`Gateway disconnected during oversized checkpoint delivery (${code})`) }),
+    ])
+    first.send(action)
+    const accepted = await first.waitFor((frame) => frame.actionId === actionId)
+    expect(accepted.status).toBe('pending')
+    const [firstState, secondState] = await Promise.all([finalSnapshot(first), finalSnapshot(second)])
+    expect(secondState.seq).toBe(firstState.seq)
+    expect(secondState.snapshot?.messages).toEqual(firstState.snapshot?.messages)
+    for (const state of [firstState, secondState]) {
+      expect(state).toMatchObject({
+        kpTurnPending: false,
+        snapshot: { phase: 'playing', characters: { [ownerCharacter]: { derived: { hp: 8 } } } },
+      })
+    }
+    expect(firstState.snapshot?.messages?.filter((message) => message.content === content)).toHaveLength(1)
+
+    first.send(action)
+    expect(await first.waitFor((frame) => frame.actionId === actionId && frame.status === 'completed')).toMatchObject({
+      messageId: accepted.messageId,
+    })
+    const db = new Pool({ connectionString: databaseUrl })
+    try {
+      const turns = await db.query(`
+        SELECT (last_event_seq - first_event_seq + 1)::int AS events, outcome
+        FROM room_turns WHERE room_id = $1 AND turn_id <> 'opening'
+      `, [roomId])
+      expect(turns.rows).toEqual([{ events: expect.any(Number), outcome: 'completed' }])
+      expect(turns.rows[0].events).toBeGreaterThan(200)
+      const retained = await db.query(`
+        SELECT count(*)::int AS events, count(*) FILTER (WHERE event_type = 'kp_chunk')::int AS chunks
+        FROM room_events WHERE room_id = $1
+      `, [roomId])
+      expect(retained.rows).toEqual([{ events: 200, chunks: 0 }])
+    } finally {
+      await db.end()
+    }
+
+    const next = 'Check the recovered ledger'
+    second.send({ ...chat(roomId, next), actionId: randomUUID() })
+    const [nextOnFirst, nextOnSecond] = await Promise.all([first, second].map(
+      (socket) => socket.waitFor((frame) => frame.payload?.message?.content === next),
+    ))
+    expect(nextOnFirst).toEqual(nextOnSecond)
+    expect(nextOnFirst.seq).toBe(firstState.seq! + 1)
   }
 
   async function runSplitGovernance(): Promise<void> {
@@ -1900,6 +1988,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
 
   try {
     if (scenario === 'split') return await runSplitGateways()
+    if (scenario === 'oversized-checkpoint') return await runOversizedCheckpoint()
     if (scenario === 'split-governance') return await runSplitGovernance()
     if (scenario === 'dormant-governance') return await runDormantGovernance()
     if (scenario === 'replay-pending') return await runReplayPendingTurn()
@@ -2249,6 +2338,7 @@ describe('room protocol across a gameplay process restart', () => {
   it.skipIf(!databaseUrl)('replays committed dormant governance and opens without client input', () => journey('postgres', 'dormant-governance'), 65_000)
   it.skipIf(!databaseUrl)('orders governance with accepted turns and distinguishes split gateway disconnects', () => journey('postgres', 'split-governance'), 80_000)
   it.skipIf(!databaseUrl)('routes play through two gateways and a dedicated PostgreSQL worker', () => journey('postgres', 'split'), 70_000)
+  it.skipIf(!databaseUrl)('recovers a large authoritative checkpoint in band across two gateways', () => journey('postgres', 'oversized-checkpoint'), 60_000)
   it.skipIf(!databaseUrl)('finishes a pending Keeper turn after replay while its original worker and gateway are gone', () => journey('postgres', 'replay-pending'), 60_000)
   it.skipIf(!databaseUrl)('recovers old and missing cursors and a disconnected slow gateway reader', () => journey('postgres', 'replay'), 85_000)
   it.skipIf(!databaseUrl)('resumes with bounded state and pages earlier transcript in committed order', () => journey('postgres', 'history'), 45_000)

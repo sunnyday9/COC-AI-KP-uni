@@ -2,7 +2,7 @@ import { WebSocket } from 'ws'
 
 export type FrameRecipient = Pick<WebSocket, 'readyState' | 'bufferedAmount' | 'send' | 'terminate'>
 
-const MAX_PENDING_BYTES = 2 * 1024 * 1024
+export const MAX_PENDING_BYTES = 2 * 1024 * 1024
 const RESUME_WRITE_TIMEOUT_MS = 1_000
 const transportResets = new WeakSet<FrameRecipient>()
 

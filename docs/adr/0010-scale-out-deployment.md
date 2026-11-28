@@ -96,6 +96,8 @@ Use the [SQLite migration and rollback rehearsal](../MIGRATION-REHEARSAL.md) for
 
 In direct mode, retiring a leased room instance resets open sockets subscribed to that room. Reconnection activates the room on a process that holds or can claim its lease and resumes accepted work. A transport reset preserves membership and ownership.
 
-The gateway's first terminal frame write has a one-second timeout. Bound its impact on room command latency in staging. Large event commits still have a tracked recovery gap. See [#126](https://github.com/sunnyday9/COC-AI-KP-uni/issues/126) and [#130](https://github.com/sunnyday9/COC-AI-KP-uni/issues/130).
+When live fan-out detects a sequence gap, the gateway can send a fresh room snapshot over the existing connection and continue from its sequence. Each gateway allows up to 16 active gap recoveries with one snapshot request per room and a 2 MiB frame budget. Recovery scans resume after the last admitted room so waiting rooms get a turn when slots open. The gateway sends the snapshot to still-current subscriptions belonging to members listed in that snapshot. Failed writes, oversize frames and unavailable snapshots fall back to reconnect. The durable replay window stays at 200 events.
+
+The gateway's first terminal frame write has a one-second timeout. Bound its impact on room command latency in [staging #126](https://github.com/sunnyday9/COC-AI-KP-uni/issues/126).
 
 The single-host stage retains full room history in snapshots. Catalog pages address story metadata. Source bytes, derived artifacts, live providers, long sessions, and cross-host recovery need independent capacity and fault tests.

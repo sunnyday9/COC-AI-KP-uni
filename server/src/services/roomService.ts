@@ -2703,7 +2703,8 @@ type CommittedRoomEvent = Awaited<ReturnType<typeof roomStorage.readRoomOutbox>>
 
 type RoomEventDelivery =
   | { kind: 'removed'; reason: 'kicked' | 'dissolved' }
-  | { kind: 'events'; events: CommittedRoomEvent[]; needsReplay: boolean }
+  | { kind: 'events'; events: CommittedRoomEvent[] }
+  | { kind: 'gap'; throughSeq: number }
 
 /** Hide membership rows and the storage watermark behind delivery decisions. */
 export async function planCommittedRoomDelivery(cursors: Parameters<typeof roomStorage.readRoomOutbox>[0]) {
@@ -2712,18 +2713,18 @@ export async function planCommittedRoomDelivery(cursors: Parameters<typeof roomS
     roomId: room.roomId,
     deliveryFor(userId: number, lastSeq: number): RoomEventDelivery {
       if (!room.members.has(userId)) return { kind: 'removed', reason: room.roomExists ? 'kicked' : 'dissolved' }
-      if (!room.events.length) {
-        return { kind: 'events', events: [], needsReplay: room.highWater !== null && lastSeq < room.highWater }
+      if (!room.events.length && room.highWater !== null && lastSeq < room.highWater) {
+        return { kind: 'gap', throughSeq: room.highWater }
       }
       const events: CommittedRoomEvent[] = []
       let seq = lastSeq
       for (const event of room.events) {
         if (event.seq <= seq) continue
-        if (event.seq !== seq + 1) return { kind: 'events', events, needsReplay: true }
+        if (event.seq !== seq + 1) return { kind: 'gap', throughSeq: room.highWater ?? event.seq }
         events.push(event)
         seq = event.seq
       }
-      return { kind: 'events', events, needsReplay: false }
+      return { kind: 'events', events }
     },
   }))
 }

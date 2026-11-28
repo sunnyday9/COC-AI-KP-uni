@@ -169,11 +169,15 @@ export async function planGatewayResume(
       }
     }
   }
-  const snapshot = await routeSocketCommand('snapshot', userId, roomId, [], signal)
+  const terminal = await planGatewaySnapshot(roomId, userId, signal)
   if (!current()) return null
-  if (!snapshot) return { kind: 'not-member' } as const
-  const terminal = { type: 'room:state', roomId, actionReceipts: true, ...snapshot }
-  return { kind: 'ready', frames: [], terminal, seq: snapshot.seq } as const
+  if (!terminal) return { kind: 'not-member' } as const
+  return { kind: 'ready', frames: [], terminal, seq: terminal.seq } as const
+}
+
+export async function planGatewaySnapshot(roomId: string, userId: number, signal?: AbortSignal) {
+  const snapshot = await routeSocketCommand('snapshot', userId, roomId, [], signal)
+  return snapshot ? { type: 'room:state', roomId, actionReceipts: true, ...snapshot } as const : null
 }
 
 /** action 规划：成员 gate → 活跃实例（动作串行入队由调用方在实例上执行）。 */
@@ -187,7 +191,7 @@ export async function planAction(
   return { ok: true, room }
 }
 
-interface GatewaySubscription {
+export interface GatewaySubscription {
   userId: number
   seq: number | null
 }
@@ -222,8 +226,10 @@ export function unsubscribeGatewaySocket(socket: RoomSubscriber, roomId: string)
   unsubscribeSocket(socket, roomId)
 }
 
-export function gatewayRoomIds(): string[] {
-  return [...gatewaySubscriptions.keys()]
+export function gatewayRoomIds(afterRoomId?: string): string[] {
+  const rooms = [...gatewaySubscriptions.keys()]
+  const next = afterRoomId === undefined ? 0 : rooms.indexOf(afterRoomId) + 1
+  return next > 0 ? [...rooms.slice(next), ...rooms.slice(0, next)] : rooms
 }
 
 export function gatewaySubscribers(roomId: string): ReadonlyMap<RoomSubscriber, GatewaySubscription> | undefined {
