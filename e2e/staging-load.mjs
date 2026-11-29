@@ -12,7 +12,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
-import { measureOffers, measureSubmissions, occupancy, referenceScorecard } from './staging/workload.mjs'
+import { measureOffers, measureSubmissions, occupancy, referenceScorecard, summarizeClientWave } from './staging/workload.mjs'
 
 const require = createRequire(import.meta.url)
 const { Pool } = require('pg')
@@ -112,6 +112,7 @@ const report = {
 }
 const loop = monitorEventLoopDelay({ resolution: 20 })
 let trafficStarted
+let clientWaveTargets
 let setupFailure
 let sampling
 let occupancyPhase
@@ -890,7 +891,8 @@ function budgets() {
       integrity?.effects.length === effectRecoveries.length && effectRecoveries.every((row) =>
         row.acknowledgedBeforeKill && row.replayedReceipt === 'completed' && integrity.effects.some((effect) =>
           effect.action_id === row.id && effect.hp === '8' && effect.patches === 1))),
-    clientWaveRecovery: result(config.reconnect && wave.offered, wave.within30s / config.reconnect >= .99),
+    clientWaveRecovery: result(config.reconnect && wave.attempted,
+      wave.verifiedResumedWithin30s / config.reconnect >= .99),
     gatewayRecovery: result(gateway, gateway?.affected > 0 && rolling.within30s / gateway.affected >= .99 &&
       gateway.replacementReadyMs <= 30000 && gateway.membershipPreserved),
     workerRecovery: result(recoveries.length, recoveries.length === config.roomWorkers &&
@@ -1048,7 +1050,9 @@ try {
   })
   const reconnectWave = delay(Math.floor(duration * .25)).then(async () => {
     const started = performance.now()
-    await batches(clients.filter((entry) => entry.room).slice(0, config.reconnect), config.joinConcurrency, (person) => {
+    const targets = clients.filter((entry) => entry.room).slice(0, config.reconnect)
+    clientWaveTargets = targets.map((person) => person.id)
+    await batches(targets, config.joinConcurrency, (person) => {
       const survivors = activeGateways().filter((gate) => gate.index !== 0)
       const alternatives = survivors.filter((gate) => gate.index !== person.gateway)
       const destinations = alternatives.length ? alternatives : survivors
@@ -1079,7 +1083,6 @@ try {
     burstImports: offered.burstImports.withinWindow,
     pacedActionOffersPerSecond: offered.pacedActions.offeredPerSecond,
     pacedImportOffersPerMinute: offered.pacedImports.offeredPerSecond * 60,
-    reconnectClients: new Set(reconnects.filter((row) => row.phase === 'client_wave').map((row) => row.clientId)).size,
   })
   stage = 'reconcile'
   console.log('Reconciling receipts, room events, and preparation jobs')
@@ -1110,6 +1113,9 @@ try {
       replayResponses: rows.filter((row) => row.type === 'room:sync:done').length,
     }]
   }))
+  const clientWave = summarizeClientWave(clientWaveTargets ?? [], reconnects)
+  Object.assign(report.reconnect.client_wave, clientWave)
+  if (clientWaveTargets) workload.actual.reconnectClients = clientWave.verifiedResumed
   report.catalog = {
     coldDefinition: 'first request to an owner during the workload; physical PostgreSQL cache was not flushed',
     firstObserved: percentile(catalog.filter((row) => !row.warm).map((row) => row.ms)),
