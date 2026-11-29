@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { measureOffers, measureSubmissions, occupancy, referenceScorecard } from './workload.mjs'
+import { measureOffers, measureSubmissions, occupancy, referenceScorecard, summarizeClientWave } from './workload.mjs'
 
 const OPEN = 1
 const formats = ['txt', 'docx', 'pdf']
@@ -126,4 +126,48 @@ test('intent without dispatch cannot fill the reference burst and import workloa
   assert.equal(evidence.submissions.burstActions.attemptSpanMs, 1001)
   assert.equal(referenceWorkload.submitted.burstImports.observed, 0)
   assert.equal(referenceWorkload.status, 'missed')
+})
+
+test('one thousand failed reconnect attempts miss the reference reconnect count', () => {
+  const evidence = referenceEvidence()
+  const targets = Array.from({ length: 1000 }, (_, index) => index + 1)
+  const attempts = targets.map((clientId) => ({ phase: 'client_wave', clientId, failure: 'join_timeout' }))
+  const wave = summarizeClientWave(targets, attempts)
+  evidence.actual.reconnectClients = wave.verifiedResumed
+  const { referenceWorkload } = referenceScorecard(evidence)
+
+  assert.deepEqual(wave, { targeted: 1000, attempted: 1000, verifiedResumed: 0, verifiedResumedWithin30s: 0 })
+  assert.deepEqual(referenceWorkload.counts.reconnectClients, { target: 1000, observed: 0, status: 'missed' })
+  assert.equal(referenceWorkload.status, 'missed')
+})
+
+test('the reconnect wave counts a target once across retries and verified room responses', () => {
+  const wave = summarizeClientWave([1, 2, 3, 4], [
+    { phase: 'client_wave', clientId: 1, failure: 'join_timeout' },
+    { phase: 'client_wave', clientId: 1, type: 'room:state', ms: 30_000 },
+    { phase: 'client_wave', clientId: 1, type: 'room:sync:done', ms: 500 },
+    { phase: 'client_wave', clientId: 2, type: 'room:sync:done', ms: 30_001 },
+    { phase: 'client_wave', clientId: 3, type: 'idle', ms: 100 },
+    { phase: 'gateway_restart', clientId: 4, type: 'room:state', ms: 100 },
+    { phase: 'client_wave', clientId: 5, type: 'room:state', ms: 100 },
+  ])
+
+  assert.deepEqual(wave, { targeted: 4, attempted: 3, verifiedResumed: 2, verifiedResumedWithin30s: 1 })
+})
+
+test('one thousand verified room resumes meet the reference count independently of recovery time', () => {
+  const evidence = referenceEvidence()
+  const targets = Array.from({ length: 1000 }, (_, index) => index + 1)
+  const attempts = targets.map((clientId) => ({
+    phase: 'client_wave', clientId,
+    type: clientId % 2 ? 'room:state' : 'room:sync:done',
+    ms: clientId <= 980 ? 2500 : 31_000,
+  }))
+  const wave = summarizeClientWave(targets, attempts)
+  evidence.actual.reconnectClients = wave.verifiedResumed
+  const { referenceWorkload } = referenceScorecard(evidence)
+
+  assert.deepEqual(wave, { targeted: 1000, attempted: 1000, verifiedResumed: 1000, verifiedResumedWithin30s: 980 })
+  assert.deepEqual(referenceWorkload.counts.reconnectClients, { target: 1000, observed: 1000, status: 'passed' })
+  assert.equal(referenceWorkload.status, 'passed')
 })

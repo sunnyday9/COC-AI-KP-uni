@@ -73,6 +73,26 @@ export function measureSubmissions(timestamps, start, durationMs) {
   return { ...window, attempted: offered, attemptSpanMs: offerSpanMs, attemptedPerSecond: offeredPerSecond }
 }
 
+export function summarizeClientWave(targetClientIds, reconnects) {
+  const targets = new Set(targetClientIds)
+  const attempted = new Set()
+  const verifiedResumed = new Set()
+  const verifiedResumedWithin30s = new Set()
+  for (const row of reconnects) {
+    if (row.phase !== 'client_wave' || !targets.has(row.clientId)) continue
+    attempted.add(row.clientId)
+    if (row.failure || (row.type !== 'room:state' && row.type !== 'room:sync:done')) continue
+    verifiedResumed.add(row.clientId)
+    if (Number.isFinite(row.ms) && row.ms >= 0 && row.ms <= 30_000) verifiedResumedWithin30s.add(row.clientId)
+  }
+  return {
+    targeted: targets.size,
+    attempted: attempted.size,
+    verifiedResumed: verifiedResumed.size,
+    verifiedResumedWithin30s: verifiedResumedWithin30s.size,
+  }
+}
+
 export function referenceScorecard({ formats, preparedByFormat, actual, submissions, initial, pacedStart, samples, scope, setupFailure }) {
   const equals = (target, observed) => ({ target, observed: observed ?? null, status:
     observed == null ? 'unmeasured' : observed === target ? 'passed' : 'missed' })
