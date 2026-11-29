@@ -180,7 +180,9 @@ direct 实例失去房间租约后会重置该房间仍打开的 WebSocket 连�
 
 单进程模式使用排他启动锁，多进程预发布使用同一锁的共享模式。切换前先停掉正在运行的房间进程，再启动新模式。SQLite 无需配置。使用独立的 PostgreSQL 夹具运行 `npm run test:server -- src/routes/sharedRooms.test.ts`，覆盖抢占租约、延迟旧结果、杀进程恢复、按原批次重放和规则效果只提交一次。
 
-共享模式仍处于受控预发布。扩大流量前需完成分布式的 30 分钟混合负载与独立的真实 BYOK 验证。单回合大量事件的边界仍在跟踪。见 [验收方案](scale-out-staging.md)、[结果](scale-out-staging-results.md) 和 [#130](https://github.com/sunnyday9/COC-AI-KP-uni/issues/130)。
+实时投递发现序号缺口时，网关可在原连接补发房间快照。每个网关同时最多为 16 个房间补发，满载时按房间轮转安排空出的名额。同一房间共用一次快照请求，单个补发快照上限为 2 MiB。快照不可用、超过上限或接收端出现背压时，通过现有重连流程恢复。
+
+共享模式仍处于受控预发布。扩大流量前需完成分布式的 30 分钟混合负载与独立的真实 BYOK 验证。见 [验收方案](scale-out-staging.md) 和 [结果](scale-out-staging-results.md)。
 
 ### 6.4 共享剧本准备进程（#116）
 

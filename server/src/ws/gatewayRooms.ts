@@ -3,10 +3,19 @@ import { planCommittedRoomDelivery } from '../services/roomService.js'
 import { logger } from '../utils/logging.js'
 import { errorMessage } from '../utils/errors.js'
 import {
-  gatewayRoomIds, gatewaySubscribers, planGatewayResume, reserveGatewaySubscription, unsubscribeGatewaySocket, type RoomSubscriber,
+  gatewayRoomIds, gatewaySubscribers, planGatewayResume, planGatewaySnapshot, reserveGatewaySubscription,
+  unsubscribeGatewaySocket, type GatewaySubscription, type RoomSubscriber,
 } from './roomLedger.js'
 import { confirmGatewayPresence } from './gatewayPresence.js'
-import { canSendFrame, markTransportReset, roomEventFrame, sendFrame, writeResumeFrame } from './sendFrame.js'
+import { canSendFrame, markTransportReset, MAX_PENDING_BYTES, roomEventFrame, sendFrame, writeResumeFrame } from './sendFrame.js'
+
+const MAX_CONCURRENT_GAP_RECOVERIES = 16
+
+interface RoomGap {
+  socket: RoomSubscriber
+  subscription: GatewaySubscription
+  throughSeq: number
+}
 
 export async function resumeGatewaySocket(
   socket: RoomSubscriber, roomId: string, userId: number, lastSeq: number, signal?: AbortSignal,
@@ -71,9 +80,44 @@ function resetForReplay(socket: RoomSubscriber): void {
   socket.terminate()
 }
 
+/** Share one authorized snapshot across the lagging subscriptions on this gateway. */
+async function recoverRoomGap(roomId: string, gaps: RoomGap[], signal: AbortSignal): Promise<void> {
+  const current = ({ socket, subscription }: RoomGap) => !signal.aborted &&
+    socket.readyState === 1 && subscription === gatewaySubscribers(roomId)?.get(socket)
+  const requester = gaps.find(current)
+  if (!requester) return
+  try {
+    const terminal = await planGatewaySnapshot(roomId, requester.subscription.userId, signal)
+    // Fan-out will discard the requester's subscription if membership changed.
+    if (!terminal) return
+    const members = new Set(terminal.members.map(({ userId }) => userId))
+    const frame = JSON.stringify(terminal)
+    const fits = Buffer.byteLength(frame) <= MAX_PENDING_BYTES
+    await Promise.all(gaps.map(async (gap) => {
+      const { socket, subscription, throughSeq } = gap
+      if (!current(gap) || !members.has(subscription.userId) ||
+          subscription.seq === null || subscription.seq >= throughSeq) return
+      if (!fits || terminal.seq < throughSeq) {
+        resetForReplay(socket)
+        return
+      }
+      const written = await writeResumeFrame(socket, frame)
+      if (written && current(gap) && subscription.seq !== null && subscription.seq < terminal.seq) {
+        subscription.seq = terminal.seq
+      }
+    }))
+  } catch (error) {
+    if (signal.aborted) return
+    logger.warn('Gateway room gap snapshot unavailable', { roomId, error: errorMessage(error) })
+    for (const gap of gaps) if (current(gap)) resetForReplay(gap.socket)
+  }
+}
+
 export async function runGatewayRoomFanout(signal: AbortSignal): Promise<void> {
+  const recovering = new Set<string>()
+  let lastRecoveryRoom: string | undefined
   while (!signal.aborted) {
-    const activeRooms = gatewayRoomIds()
+    const activeRooms = gatewayRoomIds(lastRecoveryRoom)
     for (let first = 0; first < activeRooms.length && !signal.aborted; first += 16) {
       const page = activeRooms.slice(first, first + 16).flatMap((roomId) => {
         const listeners = new Map(
@@ -90,6 +134,7 @@ export async function runGatewayRoomFanout(signal: AbortSignal): Promise<void> {
         })))
         for (const { roomId, deliveryFor } of changes) {
           const selected = page.find((entry) => entry.roomId === roomId)?.listeners
+          const gaps: RoomGap[] = []
           for (const [socket, subscription] of selected ?? []) {
             if (subscription.seq === null || subscription !== gatewaySubscribers(roomId)?.get(socket)) continue
             const delivery = deliveryFor(subscription.userId, subscription.seq)
@@ -101,12 +146,20 @@ export async function runGatewayRoomFanout(signal: AbortSignal): Promise<void> {
               }))
               continue
             }
+            if (delivery.kind === 'gap') {
+              gaps.push({ socket, subscription, throughSeq: delivery.throughSeq })
+              continue
+            }
             for (const event of delivery.events) {
               sendFrame(socket, JSON.stringify(roomEventFrame(roomId, event.seq, event)))
               if (socket.readyState !== 1) break
               subscription.seq = event.seq
             }
-            if (delivery.needsReplay && socket.readyState === 1) resetForReplay(socket)
+          }
+          if (gaps.length && recovering.size < MAX_CONCURRENT_GAP_RECOVERIES && !recovering.has(roomId)) {
+            lastRecoveryRoom = roomId
+            recovering.add(roomId)
+            void recoverRoomGap(roomId, gaps, signal).finally(() => { recovering.delete(roomId) })
           }
         }
       } catch (error) {

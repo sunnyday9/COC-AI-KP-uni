@@ -4,7 +4,9 @@
  * 测试环境的每 worker 独立临时 DB（test/setup.ts）供成员资格查询。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { runGatewayRoomFanout } from '../gatewayRooms.js'
 import type { RoomSubscriber } from '../roomLedger.js'
+import * as roomLedger from '../roomLedger.js'
 import {
   cleanupSocket,
   ensureFanout,
@@ -16,6 +18,7 @@ import {
   unsubscribeSocket,
 } from '../roomLedger.js'
 import { _clearRoomRegistryForTests, getRoom, type RoomService } from '../../services/roomService.js'
+import * as roomService from '../../services/roomService.js'
 import * as roomStorage from '../../services/roomStorage.js'
 import { getDb } from '../../db/index.js'
 
@@ -89,6 +92,41 @@ describe('RoomLedger 订阅簿', () => {
       { userId: ownerId, roleName: 'owner' },
     )
     expect(listener).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers a freed gap recovery slot to the next waiting room', async () => {
+    const listeners = Array.from({ length: 17 }, (_, index) => ({
+      roomId: `gateway-gap-${index}`, socket: makeFakeSocket(),
+    }))
+    const requests: string[] = []
+    const release = new Map<string, () => void>()
+    const snapshot = vi.spyOn(roomLedger, 'planGatewaySnapshot').mockImplementation((roomId) =>
+      new Promise((resolve) => {
+        requests.push(roomId)
+        release.set(roomId, () => resolve(null))
+      }),
+    )
+    const read = vi.spyOn(roomService, 'planCommittedRoomDelivery').mockImplementation(async (cursors) =>
+      cursors.map(({ roomId }) => ({ roomId, deliveryFor: () => ({ kind: 'gap', throughSeq: 250 }) })),
+    )
+    const lifetime = new AbortController()
+    let fanout: Promise<void> | undefined
+    try {
+      for (const { roomId, socket } of listeners) {
+        roomLedger.reserveGatewaySubscription(socket, roomId, ownerId)!.seq = 0
+      }
+      fanout = runGatewayRoomFanout(lifetime.signal)
+      await expect.poll(() => requests.length).toBe(16)
+      release.get(listeners[0].roomId)!()
+      await expect.poll(() => requests[16]).toBe(listeners[16].roomId)
+    } finally {
+      lifetime.abort()
+      for (const finish of release.values()) finish()
+      await fanout
+      for (const { roomId, socket } of listeners) roomLedger.unsubscribeGatewaySocket(socket, roomId)
+      snapshot.mockRestore()
+      read.mockRestore()
+    }
   })
 
   it('planSync：lastSeq=0 / 缺口过大 → 全量；窗口内 → 增量', async () => {
