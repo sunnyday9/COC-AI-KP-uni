@@ -10,9 +10,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
-import { setTimeout as delay } from 'node:timers/promises'
+import { setTimeout as wait } from 'node:timers/promises'
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
-import { measureOffers, measureSubmissions, occupancy, referenceScorecard, summarizeClientWave } from './staging/workload.mjs'
+import {
+  createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
+  occupancy, pacedActionFailureCounts, referenceScorecard, summarizeClientWave,
+} from './staging/workload.mjs'
 
 const require = createRequire(import.meta.url)
 const { Pool } = require('pg')
@@ -111,7 +114,11 @@ const report = {
   },
 }
 const loop = monitorEventLoopDelay({ resolution: 20 })
+const runCancellation = new AbortController()
+const scheduledCallbacks = new Map()
+const delay = (ms, options) => wait(ms, undefined, { ...options, signal: runCancellation.signal })
 let trafficStarted
+let workloadWindows
 let clientWaveTargets
 let setupFailure
 let sampling
@@ -130,6 +137,7 @@ function percentile(values) {
 async function until(test, limitMs, condition) {
   const ending = performance.now() + limitMs
   while (performance.now() < ending) {
+    runCancellation.signal.throwIfAborted()
     const value = await test()
     if (value) return value
     await delay(75)
@@ -152,6 +160,7 @@ async function port() {
 }
 
 async function start(role, index, priorPort) {
+  runCancellation.signal.throwIfAborted()
   const p = priorPort ?? await port()
   const entry = path.join(root, role === 'prep' ? 'server/src/workers/storyPreparation.ts' : 'server/src/app.ts')
   const processDirectory = path.join(temp, role + index)
@@ -174,6 +183,7 @@ async function start(role, index, priorPort) {
     KP_CHUNK_STREAM: '0', KP_WIRE_SAMPLING: '0',
     KP_METRICS_TOKEN: metricsToken, KP_METRICS_PORT: role === 'worker' ? String(p) : undefined,
   })
+  runCancellation.signal.throwIfAborted()
   const child = spawn(process.execPath, ['--import', tsxLoader, '--import', keeperFixture, entry], {
     cwd: processDirectory, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   })
@@ -200,7 +210,9 @@ async function start(role, index, priorPort) {
     await until(async () => {
       if (!processRecord.active || processRecord.startError) return false
       if (role !== 'gateway') return processRecord.ready
-      const ready = await fetch(processRecord.base + '/health/ready', { signal: AbortSignal.timeout(1000) }).catch(() => null)
+      const ready = await fetch(processRecord.base + '/health/ready', {
+        signal: AbortSignal.any([runCancellation.signal, AbortSignal.timeout(1000)]),
+      }).catch(() => null)
       return ready?.ok
     }, 30000, role + '_startup')
     processRecord.ready = true
@@ -217,7 +229,7 @@ async function stop(processRecord, signal = 'SIGTERM') {
   if (!processRecord.active) return
   const exited = once(processRecord.child, 'exit')
   processRecord.child.kill(signal)
-  const limit = delay(5000, null, { ref: false })
+  const limit = wait(5000, null, { ref: false })
   if (await Promise.race([exited, limit]) === null && processRecord.active) {
     processRecord.child.kill('SIGKILL')
     await exited
@@ -225,9 +237,10 @@ async function stop(processRecord, signal = 'SIGTERM') {
 }
 
 function request(gateway, route, id, options = {}) {
+  runCancellation.signal.throwIfAborted()
   return fetch(gateway.base + route, {
     ...options, headers: { Authorization: 'Bearer ' + token(id), ...options.headers },
-    redirect: 'error', signal: AbortSignal.timeout(15000),
+    redirect: 'error', signal: AbortSignal.any([runCancellation.signal, AbortSignal.timeout(15000)]),
   })
 }
 
@@ -337,6 +350,7 @@ function applyFrame(person, frame, gateway) {
 }
 
 async function connect(person, destination = person.gateway, cursor) {
+  runCancellation.signal.throwIfAborted()
   const socket = new WebSocket(gates[destination].base.replace(/^http:/, 'ws:') + '/ws?token=' + token(person.id), {
     handshakeTimeout: 10000,
   })
@@ -417,6 +431,9 @@ async function performReconnect(person, gateway, phase, started, cursor) {
   const record = { phase, clientId: person.id, gateway, requestedCursor: cursor, active: !!person.room }
   const attemptStarted = performance.now()
   reconnects.push(record)
+  if (person.socket?.gatewayFailure || (person.socket?.readyState === WebSocket.OPEN && person.socket.roomVerified)) {
+    person.plannedReconnect = phase
+  }
   try {
     if (person.socket) {
       person.lastKnownRoomPhase = person.socket.roomPhase ?? person.lastKnownRoomPhase
@@ -424,6 +441,7 @@ async function performReconnect(person, gateway, phase, started, cursor) {
       person.socket.terminate()
     }
     Object.assign(record, await connect(person, gateway, cursor))
+    person.plannedReconnect = undefined
     const arrived = record.arrivedAt ?? performance.now()
     record.ms = arrived - started
     record.attemptMs = arrived - attemptStarted
@@ -433,7 +451,7 @@ async function performReconnect(person, gateway, phase, started, cursor) {
 }
 
 function send(person, action) {
-  if (person.socket?.readyState !== WebSocket.OPEN) return false
+  if (runCancellation.signal.aborted || person.socket?.readyState !== WebSocket.OPEN) return false
   person.status.delete(action.id)
   const frame = JSON.stringify({
     type: 'room:action', roomId: action.room, actionId: action.id,
@@ -479,10 +497,19 @@ async function admit(person, action, budgetMs, retry = true) {
 }
 
 function schedule(count, durationMs, run, first = performance.now()) {
-  return Promise.all(Array.from({ length: count }, (_, index) => {
+  runCancellation.signal.throwIfAborted()
+  return Promise.all(Array.from({ length: count }, (_, index) => new Promise((resolve, reject) => {
     const at = first + Math.floor(index * durationMs / count)
-    return delay(Math.max(0, at - performance.now())).then(() => run(index, at))
-  }))
+    const timer = setTimeout(() => {
+      scheduledCallbacks.delete(timer)
+      try {
+        resolve(run(index, at))
+      } catch (error) {
+        reject(error)
+      }
+    }, Math.max(0, at - performance.now()))
+    scheduledCallbacks.set(timer, reject)
+  })))
 }
 
 async function browse(index, phase) {
@@ -669,6 +696,7 @@ async function restartRoomWorkers() {
       }
       result.replacementReadySinceMixedMs = performance.now() - trafficStarted
     } catch (error) {
+      runCancellation.signal.throwIfAborted()
       result.failure = errorTag(error)
       if (action) {
         for (const worker of workers.filter((entry) => entry.active && entry.child.connected)) {
@@ -763,7 +791,9 @@ function summarizeActions() {
       finalizedWithin30s: rows.filter((row) => row.terminal <= 30000).length,
       offeredPerSec: duration ? rows.length / duration : null, acceptedPerOfferSecond: duration ? accepted / duration : null,
       completedPerOfferSecond: duration ? liveCompleted / duration : null,
-      firstResponseCodes, allResponseCodes, admission: percentile(rows.map((r) => r.ack)),
+      firstResponseCodes, allResponseCodes,
+      sentWithoutResponse: rows.filter((row) => row.sent && row.replies.length === 0).length,
+      admission: percentile(rows.map((r) => r.ack)),
       echo: percentile(rows.map((r) => r.echo)), keeper: percentile(rows.map((r) => r.turn)),
       terminalObservation: percentile(rows.map((r) => r.terminal)),
       dispatchLag: percentile(rows.map((r) => r.started - r.scheduledAt)),
@@ -814,7 +844,7 @@ function sampleOccupancy(phase, t = performance.now()) {
 
 async function waitForWindowEnd(deadline) {
   while (performance.now() < deadline) {
-    await delay(Math.max(1, Math.ceil(deadline - performance.now())), undefined, { ref: false })
+    await delay(Math.max(1, Math.ceil(deadline - performance.now())), { ref: false })
   }
 }
 
@@ -837,6 +867,31 @@ function summarizeOccupancy() {
 }
 
 
+function recordWorkloadWindows(windowDefinitions) {
+  const windows = Object.fromEntries(Object.entries(windowDefinitions).map(([key, { source, phase, ...window }]) => [
+    key, { ...window, rows: [...source.values()].filter((row) => row.phase === phase) },
+  ]))
+  const entries = Object.entries(windows)
+  const offered = workload.offers = Object.fromEntries(entries.map(([key, { rows, field, start, length }]) =>
+    [key, measureOffers(rows.map((row) => row[field]), start, length)]))
+  offered.pacedActions.scheduled = config.pacedSec * config.actionsPerSec
+  const { rows: pacedRows, start: pacedStart, length: pacedLength } = windows.pacedActions
+  const pacedActionEvidence = measurePacedActionSubmissions(pacedRows, pacedStart, pacedLength)
+  workload.plannedDisruptions = pacedActionEvidence.plannedDisruptions
+  workload.submissions = Object.fromEntries(entries.map(([key, { rows, start, length }]) => [
+    key,
+    key === 'pacedActions' ? pacedActionEvidence.submissions : measureSubmissions(rows.map((row) => row.firstDispatchAt), start, length),
+  ]))
+  Object.assign(workload.actual, {
+    pacedActions: offered.pacedActions.withinWindow,
+    burstActions: offered.burstActions.withinWindow,
+    pacedImports: offered.pacedImports.withinWindow,
+    burstImports: offered.burstImports.withinWindow,
+    pacedActionOffersPerSecond: offered.pacedActions.offeredPerSecond,
+    pacedImportOffersPerMinute: offered.pacedImports.offeredPerSecond * 60,
+  })
+}
+
 function budgets() {
   const { summary, catalog: catalogSummary, reconnect, integrity } = report
   const result = (measured, passed) => measured ? (passed ? 'passed' : 'missed') : 'unmeasured'
@@ -852,17 +907,18 @@ function budgets() {
   const mixedCatalog = catalog.filter((row) => row.phase === 'mixed')
   const pacedImports = imports.filter((row) => row.phase === 'paced')
   const failureRate = (offered, failed) => ({ offered, failed, budget: result(offered, failed / offered <= .005) })
+  const pacedActions = [...actions.values()].filter((action) => action.phase === 'paced')
+  const actionFailures = pacedActionFailureCounts(pacedActions)
   report.pacedFailures = {
-    actions: failureRate(pace.offered, pace.offered - pace.liveCompleted),
+    actions: failureRate(actionFailures.offered, actionFailures.failed),
     catalog: failureRate(mixedCatalog.length, mixedCatalog.filter((row) => row.failure).length),
     imports: failureRate(pacedImports.length, pacedImports.filter((row) => row.state !== 'complete').length),
     socketDrops: failureRate(pacedTransports.established, pacedTransports.unexpectedDrops),
   }
   const failureBudgets = Object.values(report.pacedFailures).map((row) => row.budget)
-  const pacedActions = [...actions.values()].filter((action) => action.phase === 'paced' && action.sent)
   const overlap = (start, end, unrelated) => {
     const dispatches = pacedActions.filter((action) =>
-      action.sentSinceMixedMs >= start && action.sentSinceMixedMs < end && unrelated(action)).length
+      action.sent && action.sentSinceMixedMs >= start && action.sentSinceMixedMs < end && unrelated(action)).length
     return { unrelatedDispatches: dispatches, fullyWithinPaced: start >= 0 && end <= config.pacedSec * 1000 }
   }
   if (gateway) gateway.pacedOverlap = overlap(gateway.startedSinceMixedMs, gateway.replacementReadySinceMixedMs,
@@ -999,11 +1055,14 @@ try {
   await sampleDatabase()
   stage = 'traffic'
   console.log('Running warmup then mixed traffic')
-  const paced = (seconds, phase) => schedule(seconds * config.actionsPerSec, seconds * 1000, (index, at) => {
-    const owner = owners()[(index + config.seed) % config.rooms]
-    const limit = phase === 'paced' && owner.id % 8 === 1 && (index + Math.floor(index / config.rooms)) % 5 === 0
-    return admit(owner, offer(owner, phase, (limit ? 'limit-' : '') + phase + '-' + index, at), 2800, false)
-  })
+  const selectPacedRoom = createPacedRoomSelector(owners(), config.seed, WebSocket.OPEN)
+  const paced = (seconds, phase, first) => schedule(seconds * config.actionsPerSec, seconds * 1000, (index, at) => {
+    const { preferred, owner, disruption } = selectPacedRoom(index)
+    const limit = phase === 'paced' && preferred.id % 8 === 1 && (index + Math.floor(index / config.rooms)) % 5 === 0
+    const action = offer(owner ?? preferred, phase, (limit ? 'limit-' : '') + phase + '-' + index, at)
+    if (disruption) Object.assign(action, { plannedDisruption: disruption, scheduledUserId: preferred.id })
+    if (owner) return admit(owner, action, 2800, false)
+  }, first)
   occupancyPhase = 'warmup'
   const warmupStarted = performance.now()
   sampleOccupancy(occupancyPhase, warmupStarted)
@@ -1021,6 +1080,16 @@ try {
   workload.pacedStart = sampleOccupancy(occupancyPhase, trafficStarted)
   pacedTransports.established = workload.pacedStart.openSockets
   const duration = config.pacedSec * 1000
+  const importBurstStart = trafficStarted + Math.floor(duration * .18)
+  const importBurstDuration = Math.min(60000, Math.floor(duration * .35))
+  const actionBurstStart = trafficStarted + Math.floor(duration * .22)
+  const actionBurstDuration = 1000
+  workloadWindows = {
+    pacedActions: { source: actions, phase: 'paced', field: 'started', start: trafficStarted, length: duration },
+    pacedImports: { source: imports, phase: 'paced', field: 'offeredAt', start: trafficStarted, length: duration },
+    burstActions: { source: actions, phase: 'burst', field: 'started', start: actionBurstStart, length: actionBurstDuration },
+    burstImports: { source: imports, phase: 'burst', field: 'offeredAt', start: importBurstStart, length: importBurstDuration },
+  }
   const pacedWindow = waitForWindowEnd(trafficStarted + duration).then(() => {
     if (occupancyPhase !== 'paced') return
     const pacedEnded = performance.now()
@@ -1028,16 +1097,12 @@ try {
     workload.actual.pacedMs = pacedEnded - trafficStarted
     occupancyPhase = 'recovery'
   })
-  const mixed = paced(config.pacedSec, 'paced')
+  const mixed = paced(config.pacedSec, 'paced', trafficStarted)
   const catalogWork = schedule(config.pacedSec * config.catalogPerSec, duration, (index) => browse(index, 'mixed'), trafficStarted)
   const regularImports = schedule(Math.ceil(config.pacedSec * config.importPerMinute / 60), duration,
     (index) => importStory(sourceCount + index + 1, 'paced'), trafficStarted)
-  const importBurstStart = trafficStarted + Math.floor(duration * .18)
-  const importBurstDuration = Math.min(60000, Math.floor(duration * .35))
   const importBurst = waitForWindowEnd(importBurstStart).then(() => schedule(config.importBurst,
     importBurstDuration, (index) => importStory(sourceCount + 1000 + index, 'burst'), importBurstStart))
-  const actionBurstStart = trafficStarted + Math.floor(duration * .22)
-  const actionBurstDuration = 1000
   const burst = waitForWindowEnd(actionBurstStart).then(async () => {
     let records = []
     await schedule(config.burst, actionBurstDuration, (index, at) => {
@@ -1064,26 +1129,6 @@ try {
   const workerRestarts = delay(Math.floor(duration * .55)).then(restartRoomWorkers)
   await Promise.all([pacedWindow, mixed, catalogWork, regularImports, importBurst, burst, reconnectWave, gatewayRestart, workerRestarts])
   occupancyPhase = undefined
-  const observedActions = [...actions.values()]
-  const workloadWindows = {
-    pacedActions: { rows: observedActions.filter((row) => row.phase === 'paced'), field: 'started', start: trafficStarted, length: duration },
-    pacedImports: { rows: imports.filter((row) => row.phase === 'paced'), field: 'offeredAt', start: trafficStarted, length: duration },
-    burstActions: { rows: observedActions.filter((row) => row.phase === 'burst'), field: 'started', start: actionBurstStart, length: actionBurstDuration },
-    burstImports: { rows: imports.filter((row) => row.phase === 'burst'), field: 'offeredAt', start: importBurstStart, length: importBurstDuration },
-  }
-  const windows = Object.entries(workloadWindows)
-  const offered = workload.offers = Object.fromEntries(windows.map(([key, { rows, field, start, length }]) =>
-    [key, measureOffers(rows.map((row) => row[field]), start, length)]))
-  workload.submissions = Object.fromEntries(windows.map(([key, { rows, start, length }]) =>
-    [key, measureSubmissions(rows.map((row) => row.firstDispatchAt), start, length)]))
-  Object.assign(workload.actual, {
-    pacedActions: offered.pacedActions.withinWindow,
-    burstActions: offered.burstActions.withinWindow,
-    pacedImports: offered.pacedImports.withinWindow,
-    burstImports: offered.burstImports.withinWindow,
-    pacedActionOffersPerSecond: offered.pacedActions.offeredPerSecond,
-    pacedImportOffersPerMinute: offered.pacedImports.offeredPerSecond * 60,
-  })
   stage = 'reconcile'
   console.log('Reconciling receipts, room events, and preparation jobs')
   await Promise.allSettled(pendingTimers)
@@ -1098,9 +1143,16 @@ try {
   console.error('Staging harness stopped during ' + stage + ' with ' + setupFailure.code)
   process.exitCode = 1
 } finally {
+  runCancellation.abort()
+  for (const [timer, reject] of scheduledCallbacks) {
+    clearTimeout(timer)
+    reject(runCancellation.signal.reason)
+  }
+  scheduledCallbacks.clear()
   clearInterval(sampling)
   occupancyPhase = undefined
   report.setupFailure = setupFailure
+  if (workloadWindows) recordWorkloadWindows(workloadWindows)
   report.summary = summarizeActions()
   report.capacity = capacities()
   report.reconnect = Object.fromEntries(['client_wave', 'gateway_restart', 'worker_failover'].map((phase) => {
