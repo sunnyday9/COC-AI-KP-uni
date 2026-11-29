@@ -1,3 +1,7 @@
+const referencePacedActionsPerSecond = 100
+const minimumFirstSendsInOneSecond = 90
+const maximumGapBetweenFirstSendsMs = 1000
+
 const referenceMinimums = {
   metadataRows: 3_000_000,
   catalogOwners: 5000,
@@ -51,6 +55,26 @@ export function occupancy(clients, gatewayCount, openState) {
   }
 }
 
+export function createPacedRoomSelector(owners, seed, openState) {
+  let nextAlternate = seed % owners.length
+  const disruptionFor = (owner) => owner.plannedReconnect ?? (owner.socket?.gatewayFailure ? 'gateway_restart' : undefined)
+  return (index) => {
+    const preferred = owners[(index + seed) % owners.length]
+    const disruption = disruptionFor(preferred)
+    if (!disruption) return { preferred, owner: preferred }
+
+    for (let checked = 0; checked < owners.length; checked++) {
+      const owner = owners[nextAlternate]
+      nextAlternate = (nextAlternate + 1) % owners.length
+      const socket = owner.socket
+      if (!disruptionFor(owner) && socket?.readyState === openState && socket.roomVerified && socket.roomPhase === 'playing') {
+        return { preferred, owner, disruption }
+      }
+    }
+    return { preferred, disruption }
+  }
+}
+
 export function measureOffers(timestamps, start, durationMs) {
   const end = start + durationMs
   let first = Infinity
@@ -71,6 +95,50 @@ export function measureSubmissions(timestamps, start, durationMs) {
     timestamps.filter(Number.isFinite), start, durationMs,
   )
   return { ...window, attempted: offered, attemptSpanMs: offerSpanMs, attemptedPerSecond: offeredPerSecond }
+}
+
+export function measurePacedActionSubmissions(rows, start, durationMs) {
+  const end = start + durationMs
+  const firstSendsBySecond = Array(Math.ceil(durationMs / 1000)).fill(0)
+  const inWindow = []
+  const plannedDisruptions = { affectedOffers: 0, reassignedWithinWindow: 0, gaps: 0 }
+  for (const { firstDispatchAt, plannedDisruption } of rows) {
+    const sentWithinWindow = firstDispatchAt >= start && firstDispatchAt < end
+    if (plannedDisruption) {
+      plannedDisruptions.affectedOffers++
+      if (sentWithinWindow) plannedDisruptions.reassignedWithinWindow++
+      else plannedDisruptions.gaps++
+    }
+    if (sentWithinWindow) {
+      firstSendsBySecond[Math.floor((firstDispatchAt - start) / 1000)]++
+      inWindow.push(firstDispatchAt)
+    }
+  }
+  let longestGapMs = 0
+  let previous = start
+  for (const sentAt of inWindow.sort((left, right) => left - right)) {
+    longestGapMs = Math.max(longestGapMs, sentAt - previous)
+    previous = sentAt
+  }
+  return {
+    submissions: {
+      ...measureSubmissions(rows.map((row) => row.firstDispatchAt), start, durationMs),
+      minimumPerSecond: Math.min(...firstSendsBySecond),
+      longestGapMs: Math.max(longestGapMs, end - previous),
+    },
+    plannedDisruptions,
+  }
+}
+
+export function pacedActionFailureCounts(rows) {
+  let offered = 0
+  let failed = 0
+  for (const row of rows) {
+    if (row.plannedDisruption && !row.sent) continue
+    offered++
+    if (row.turn === undefined) failed++
+  }
+  return { offered, failed }
 }
 
 export function summarizeClientWave(targetClientIds, reconnects) {
@@ -98,6 +166,8 @@ export function referenceScorecard({ formats, preparedByFormat, actual, submissi
     observed == null ? 'unmeasured' : observed === target ? 'passed' : 'missed' })
   const atLeast = (target, observed) => ({ target, observed: observed ?? null, status:
     observed == null ? 'unmeasured' : observed >= target ? 'passed' : 'missed' })
+  const atMost = (target, observed) => ({ target, observed: observed ?? null, status:
+    observed == null ? 'unmeasured' : observed <= target ? 'passed' : 'missed' })
   const topology = (snapshot) => Object.fromEntries(Object.entries(referenceOccupancy).map(([key, count]) =>
     [key, equals(count, snapshot?.[key])]))
   const counts = Object.fromEntries(Object.entries(referenceMinimums).map(([key, count]) =>
@@ -112,7 +182,7 @@ export function referenceScorecard({ formats, preparedByFormat, actual, submissi
     preparationWorkers: equals(2, scope.pacedReadyReplicas?.preparationWorkers),
   }
   const pacedRates = {
-    actionOffersPerSecond: atLeast(100, actual.pacedActionOffersPerSecond),
+    actionOffersPerSecond: atLeast(referencePacedActionsPerSecond, actual.pacedActionOffersPerSecond),
     importOffersPerMinute: atLeast(2, actual.pacedImportOffersPerMinute),
   }
   const submitted = {
@@ -120,7 +190,9 @@ export function referenceScorecard({ formats, preparedByFormat, actual, submissi
     pacedImports: atLeast(referenceMinimums.pacedImports, submissions?.pacedImports?.withinWindow),
     burstActions: atLeast(referenceMinimums.burstActions, submissions?.burstActions?.withinWindow),
     burstImports: atLeast(referenceMinimums.burstImports, submissions?.burstImports?.withinWindow),
-    pacedActionsPerSecond: atLeast(100, submissions?.pacedActions?.attemptedPerSecond),
+    pacedActionsPerSecond: atLeast(referencePacedActionsPerSecond, submissions?.pacedActions?.attemptedPerSecond),
+    pacedActionsPerObservedSecond: atLeast(minimumFirstSendsInOneSecond, submissions?.pacedActions?.minimumPerSecond),
+    pacedActionSendGapMs: atMost(maximumGapBetweenFirstSendsMs, submissions?.pacedActions?.longestGapMs),
     pacedImportsPerMinute: atLeast(2, submissions?.pacedImports && submissions.pacedImports.attemptedPerSecond * 60),
   }
   const peakRoomSubscriptions = samples.length ? samples.reduce((peak, sample) =>
