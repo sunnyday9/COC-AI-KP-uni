@@ -151,6 +151,23 @@ Across the three runs, reconciliation found zero missing or pending acknowledged
 
 The local raw reports are `aikp-126-worker-fixed-shorter-b03938d03bbf468fab991a5d239aaa9e.json`, `aikp-126-worker-fixed-original-37e0113f01684bd3ada0cf8c7ec828ec.json` and `aikp-126-worker-fixed-overlap-11cce271ea6b4d389d9b479d6bb6b911.json`.
 
+## Paced action reply observation, 2026-11-30
+
+The 80-second report from the previous local rehearsal contained 36 dispatched actions with neither a recorded response nor a durable receipt. A shorter reproduction captured action-result frames as they arrived. Of 16 dispatched actions previously classified as having no response, 15 returned `storage_unavailable` after 2.50–3.57 seconds. The generator had stopped waiting after 2.4 seconds. One action received no frame and was sent 33.5 ms before its client began a planned reconnect.
+
+The generator now records responses in the socket receiver, including late retries and responses to resends. A response still counts as an acknowledgement only for the existing receipt statuses. The application failure budget continues to measure live turn completion.
+
+| Paced window | Clean revision | First sends | Late `storage_unavailable` responses | Sent with no observed action result or durable receipt | Offers without a live completion |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 80 seconds | 515c834 | 3,200 | 32 | 2 | 44 |
+| 24 seconds | 331ce1e | 960 | 19 | 1 | 24 |
+
+Both runs recovered both planned worker faults, with zero missing, pending or mismatched acknowledged receipts and zero duplicate committed action keys. All three remaining unobserved sends were followed by planned reconnect attempts for their clients. The 80-second run's 44 incomplete live operations comprised 32 `storage_unavailable` responses, 8 `room_busy` responses, 2 acknowledged operations that reached durable completion and 2 sends with neither a response nor a receipt. Both runs missed the 0.5% paced application threshold. Distributed acceptance remained unmeasured.
+
+A separate instrumented 24-second run traced the PostgreSQL command mailbox. Of ten `storage_unavailable` responses with no durable receipt, eight had an expired mailbox command. Seven of those commands were never claimed, and one was claimed without writing a result. The room at deletion still named a worker targeted by the fault in all eight cases, and seven of those leases were still live. Two further retry responses had no observed mailbox insert. The traced send with no response was inserted and deleted without being claimed before its deadline. These measurements trace the bounded command path during the local faults. The instrumented run's timing is separate from the ordinary runs above.
+
+Raw report identifiers are `aikp-126-worker-receipt-fixed-original-e006986acd5d41b1939b98629065bd09.json`, `aikp-126-worker-receipt-fixed-exact-e1b0d86caf7342b7b4148f2789c78b14.json` and `aikp-126-worker-receipt-mailbox-corrected-trace-55a791efea464ca3ad52b128f7123f19.json`.
+
 ## Sign-off
 
 The reference deployment, its 30-minute mixed test, PostgreSQL host resource telemetry and the separately authorized live BYOK check remain unmeasured. The local runs exercise isolated PostgreSQL and S3 fixtures and cannot establish production capacity. See the [staging plan](scale-out-staging.md) for the target workload and budgets.
