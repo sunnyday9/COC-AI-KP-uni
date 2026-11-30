@@ -15,7 +15,6 @@ import { PostgresOperationError } from '../db/postgres.js'
 import type { RoomEvent, RoomService } from '../services/roomService.js'
 import { getRoom, hasRoomCapacity, isRoomMember, joinRoom, planCommittedRoomReplay, RoomWorkerBusyError } from '../services/roomService.js'
 import { routeSocketCommand } from '../services/roomCommands.js'
-import { releaseGatewayPresence } from './gatewayPresence.js'
 import { encodeRoomReplay, type FrameRecipient } from './sendFrame.js'
 
 /** 订阅者的最小传输面（WebSocket 的结构子集）。readyState === 1 = OPEN。 */
@@ -192,33 +191,76 @@ export async function planAction(
 }
 
 export interface GatewaySubscription {
-  userId: number
+  readonly socket: RoomSubscriber
+  readonly roomId: string
+  readonly userId: number
+}
+
+interface GatewaySubscriptionState {
+  subscription: GatewaySubscription
+  previousSeq: number | null
   seq: number | null
 }
 
-const gatewaySubscriptions = new Map<string, Map<RoomSubscriber, GatewaySubscription>>()
+const gatewaySubscriptions = new Map<string, Map<RoomSubscriber, GatewaySubscriptionState>>()
 let gatewaySubscriptionCount = 0
 
 /** Reserve a generation while a join or sync selects its starting cursor. */
 export function reserveGatewaySubscription(socket: RoomSubscriber, roomId: string, userId: number): GatewaySubscription | null {
   let listeners = gatewaySubscriptions.get(roomId)
-  const alreadySubscribed = listeners?.has(socket)
-  if (!alreadySubscribed && (roomIdsOfSocket(socket).length >= 8 || gatewaySubscriptionCount >= 4096 ||
+  const previous = listeners?.get(socket)
+  if (!previous && (roomIdsOfSocket(socket).length >= 8 || gatewaySubscriptionCount >= 4096 ||
       (!listeners && gatewaySubscriptions.size >= 1024) || (listeners?.size ?? 0) >= 256)) return null
 
   if (!listeners) {
     listeners = new Map()
     gatewaySubscriptions.set(roomId, listeners)
   }
-  const subscription = { userId, seq: null }
-  listeners.set(socket, subscription)
+  const subscription = { socket, roomId, userId }
+  listeners.set(socket, { subscription, previousSeq: previous?.seq ?? null, seq: null })
   subscribeSocket(socket, roomId)
-  if (!alreadySubscribed) gatewaySubscriptionCount++
+  if (!previous) gatewaySubscriptionCount++
   return subscription
 }
 
+function currentGatewaySubscription(subscription: GatewaySubscription): GatewaySubscriptionState | undefined {
+  const state = gatewaySubscriptions.get(subscription.roomId)?.get(subscription.socket)
+  if (state?.subscription === subscription) return state
+}
+
+export function isGatewaySubscriptionCurrent(subscription: GatewaySubscription): boolean {
+  return currentGatewaySubscription(subscription) !== undefined
+}
+
+export function confirmGatewaySubscription(subscription: GatewaySubscription, seq: number): boolean {
+  const state = currentGatewaySubscription(subscription)
+  if (!state || state.seq !== null) return false
+  state.seq = seq
+  return true
+}
+
+/** Restore a failed refresh, or return true if the adapter must release presence. */
+export function rollbackGatewaySubscription(subscription: GatewaySubscription, membershipLost: boolean): boolean {
+  const state = currentGatewaySubscription(subscription)
+  if (!state || state.seq !== null) return false
+  if (state.previousSeq !== null && !membershipLost) {
+    state.seq = state.previousSeq
+    return false
+  }
+  unsubscribeGatewaySocket(subscription.socket, subscription.roomId)
+  return true
+}
+
+export function gatewayDeliveredSequence(subscription: GatewaySubscription): number | null {
+  return currentGatewaySubscription(subscription)?.seq ?? null
+}
+
+export function advanceGatewaySubscription(subscription: GatewaySubscription, seq: number): void {
+  const state = currentGatewaySubscription(subscription)
+  if (state && state.seq !== null && seq > state.seq) state.seq = seq
+}
+
 export function unsubscribeGatewaySocket(socket: RoomSubscriber, roomId: string): void {
-  releaseGatewayPresence(socket, roomId)
   const listeners = gatewaySubscriptions.get(roomId)
   if (!listeners?.delete(socket)) return
   if (!listeners.size) gatewaySubscriptions.delete(roomId)
@@ -232,6 +274,10 @@ export function gatewayRoomIds(afterRoomId?: string): string[] {
   return next > 0 ? [...rooms.slice(next), ...rooms.slice(0, next)] : rooms
 }
 
-export function gatewaySubscribers(roomId: string): ReadonlyMap<RoomSubscriber, GatewaySubscription> | undefined {
-  return gatewaySubscriptions.get(roomId)
+export function gatewayDeliverySubscribers(roomId: string): { subscription: GatewaySubscription; seq: number }[] {
+  const recipients = []
+  for (const { subscription, seq } of gatewaySubscriptions.get(roomId)?.values() ?? []) {
+    if (seq !== null) recipients.push({ subscription, seq })
+  }
+  return recipients
 }

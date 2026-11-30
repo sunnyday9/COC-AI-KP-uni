@@ -261,10 +261,27 @@ function pauseRoomMutations(directory: string): string {
 }
 
 /** Simulate at-least-once outbox delivery while observing the public socket. */
-function duplicateOutboxEvents(): string {
+function duplicateOutboxEvents(directory: string): string {
   const wrapper = [
+    'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
+    'import { join } from "node:path";',
+    'import { setTimeout as delay } from "node:timers/promises";',
+    'const directory = ' + JSON.stringify(directory) + ';',
     'export async function readRoomOutbox(...args) {',
-    '  return (await read(...args)).map(room => ({',
+    '  const rooms = await read(...args);',
+    '  // Fanout uses the default limits. Explicit client replay supplies its own.',
+    '  if (args.length === 1) {',
+    '    for (const { roomId, userIds } of args[0]) {',
+    '      const pause = join(directory, "pause-outbox-" + roomId);',
+    '      const release = join(directory, "release-outbox-" + roomId);',
+    '      if (!existsSync(pause) || existsSync(release)) continue;',
+    '      const member = Number(readFileSync(pause, "utf8"));',
+    '      if (!userIds.includes(member) || !rooms.some(room => room.roomId === roomId && !room.members.has(member))) continue;',
+    '      writeFileSync(join(directory, "pending-outbox-" + roomId), "");',
+    '      while (!existsSync(release)) await delay(20);',
+    '    }',
+    '  }',
+    '  return rooms.map(room => ({',
     '    ...room, events: room.events.flatMap(event => [event, event]),',
     '  }));',
     '}',
@@ -372,7 +389,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     if (options.pauseActionId) args.push('--import', pauseAcceptance(options.pauseActionId))
     if (options.pauseFirstSnapshot) args.push('--import', pauseFirstSnapshot(root))
     if (options.governanceBarrier) args.push('--import', pauseRoomMutations(options.governanceBarrier))
-    if (options.duplicateOutbox) args.push('--import', duplicateOutboxEvents())
+    if (options.duplicateOutbox) args.push('--import', duplicateOutboxEvents(root))
     if (pressureScenario && options.runtime !== 'gateway') args.push('--import', pressureProvider(root))
     if (options.drainable) args.push('--import', 'data:text/javascript,' + encodeURIComponent(
       "process.once('message', () => process.emit('SIGTERM'));",
@@ -550,7 +567,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
 
     const socketA = await connect(owner.token, firstBase)
     const socketB = await connect(visitor.token)
-    const blocked = await connect(outsider.token)
+    const blocked = await connect(outsider.token, firstBase)
     const joinFrame = { type: 'room:join', roomId }
     socketA.send(joinFrame)
     expect(await socketA.waitFor((frame) => frame.type === 'room:state')).toMatchObject({ snapshot: { phase: 'lobby' } })
@@ -569,13 +586,27 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
 
     await enter(inviteCode, outsider.token)
     blocked.send(joinFrame)
-    await blocked.waitFor((frame) => frame.type === 'room:state')
-    await request('/api/rooms/' + roomId + '/members/' + outsider.user.id, { method: 'DELETE', token: owner.token })
+    const original = await blocked.waitFor((frame) => frame.type === 'room:state')
+    const kick = () => request('/api/rooms/' + roomId + '/members/' + outsider.user.id, { method: 'DELETE', token: owner.token })
+    const settings = (turnWindowMs: number) => request('/api/rooms/' + roomId + '/settings', {
+      method: 'PUT', token: owner.token, body: { turnWindowMs },
+    })
+    // Hold an actual kick result for the old generation across a successful sync.
+    await writeFile(join(root, 'pause-outbox-' + roomId), String(outsider.user.id))
+    await kick()
+    await expect.poll(() => existsSync(join(root, 'pending-outbox-' + roomId))).toBe(true)
+    await enter(inviteCode, outsider.token)
+    blocked.send({ type: 'room:sync', roomId })
+    const refreshed = await blocked.waitFor((frame) => frame.type === 'room:state' && frame.seq! > original.seq!)
+    await writeFile(join(root, 'release-outbox-' + roomId), '')
+    await settings(150)
+    await blocked.waitFor((frame) => frame.type === 'room:event' && frame.seq! > refreshed.seq!)
+    expect(blocked.frames.some((frame) => frame.removedReason === 'kicked')).toBe(false)
+
+    await kick()
     await blocked.waitFor((frame) => frame.type === 'room:error' && frame.removedReason === 'kicked')
 
-    await request('/api/rooms/' + roomId + '/settings', {
-      method: 'PUT', token: owner.token, body: { turnWindowMs: 0 },
-    })
+    await settings(0)
     await request('/api/rooms/' + roomId + '/start', {
       method: 'POST', token: owner.token, body: { storyId },
     })
@@ -611,7 +642,10 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
       status: 'completed', messageId: receipt.messageId,
     })
     expect(socketA.frames.filter((frame) => frame.payload?.message?.content === 'Recover the damaged ledger')).toHaveLength(1)
+
     await stop(worker)
+    socketB.send({ type: 'room:sync', roomId })
+    expect(await socketB.waitFor((frame) => frame.type === 'room:error')).toMatchObject({ error: 'room operation unavailable' })
     const unavailable = randomUUID()
     socketB.send({ ...chat(roomId, 'I cannot reach the worker'), actionId: unavailable })
     expect(await socketB.waitFor((frame) => frame.actionId === unavailable)).toMatchObject({ status: 'retry' })
@@ -654,11 +688,10 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     expect(await replay.waitFor((frame) => frame.actionId === actionId)).toMatchObject({
       status: 'completed', messageId: receipt.messageId,
     })
-    await request('/api/rooms/' + roomId + '/settings', {
-      method: 'PUT', token: owner.token, body: { turnWindowMs: 125 },
-    })
+    await settings(125)
     const live = await replay.waitFor((frame) => frame.type === 'room:event' && frame.seq! > replayDone.seq!)
     expect(live.seq).toBe(replayDone.seq! + 1)
+    expect(await socketB.waitFor((frame) => frame.type === 'room:event' && frame.seq === live.seq)).toEqual(live)
 
     const resumed = await connect(visitor.token)
     resumed.send(joinFrame)

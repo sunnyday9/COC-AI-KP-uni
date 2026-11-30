@@ -3,16 +3,17 @@ import { planCommittedRoomDelivery } from '../services/roomService.js'
 import { logger } from '../utils/logging.js'
 import { errorMessage } from '../utils/errors.js'
 import {
-  gatewayRoomIds, gatewaySubscribers, planGatewayResume, planGatewaySnapshot, reserveGatewaySubscription,
-  unsubscribeGatewaySocket, type GatewaySubscription, type RoomSubscriber,
+  advanceGatewaySubscription, confirmGatewaySubscription, gatewayDeliveredSequence, gatewayDeliverySubscribers,
+  gatewayRoomIds, isGatewaySubscriptionCurrent, planGatewayResume, planGatewaySnapshot,
+  reserveGatewaySubscription, rollbackGatewaySubscription, unsubscribeGatewaySocket,
+  type GatewaySubscription, type RoomSubscriber,
 } from './roomLedger.js'
-import { confirmGatewayPresence } from './gatewayPresence.js'
+import { confirmGatewayPresence, releaseGatewayPresence } from './gatewayPresence.js'
 import { canSendFrame, markTransportReset, MAX_PENDING_BYTES, roomEventFrame, sendFrame, writeResumeFrame } from './sendFrame.js'
 
 const MAX_CONCURRENT_GAP_RECOVERIES = 16
 
 interface RoomGap {
-  socket: RoomSubscriber
   subscription: GatewaySubscription
   throughSeq: number
 }
@@ -20,7 +21,6 @@ interface RoomGap {
 export async function resumeGatewaySocket(
   socket: RoomSubscriber, roomId: string, userId: number, lastSeq: number, signal?: AbortSignal,
 ): Promise<void> {
-  const previousSeq = gatewaySubscribers(roomId)?.get(socket)?.seq
   const subscription = reserveGatewaySubscription(socket, roomId, userId)
   const send = (frame: unknown) => sendFrame(socket, JSON.stringify(frame))
   if (!subscription) {
@@ -29,8 +29,7 @@ export async function resumeGatewaySocket(
   }
 
   let membershipLost = false
-  const reserved = () => subscription === gatewaySubscribers(roomId)?.get(socket)
-  const current = () => socket.readyState === 1 && reserved()
+  const current = () => socket.readyState === 1 && isGatewaySubscriptionCurrent(subscription)
   const notMember = () => {
     membershipLost = true
     send({ type: 'room:error', roomId, error: 'not a room member' })
@@ -46,10 +45,9 @@ export async function resumeGatewaySocket(
           return frameWritten
         },
       )
-      if (present && reserved()) {
-        // An ordinary close can start after the first frame and before presence commits.
-        subscription.seq = seq
-      } else if (current()) {
+      // An ordinary close can start after the first frame and before presence commits.
+      if (present && confirmGatewaySubscription(subscription, seq)) return
+      if (current()) {
         if (frameWritten) resetForReplay(socket)
         else notMember()
       }
@@ -68,10 +66,7 @@ export async function resumeGatewaySocket(
     for (const frame of plan.frames) sendFrame(socket, frame)
     await finish(plan.terminal, plan.seq)
   } finally {
-    if (subscription.seq === null && reserved()) {
-      if (previousSeq != null && !membershipLost) subscription.seq = previousSeq
-      else unsubscribeGatewaySocket(socket, roomId)
-    }
+    if (rollbackGatewaySubscription(subscription, membershipLost)) releaseGatewayPresence(socket, roomId)
   }
 }
 
@@ -82,9 +77,10 @@ function resetForReplay(socket: RoomSubscriber): void {
 
 /** Share one authorized snapshot across the lagging subscriptions on this gateway. */
 async function recoverRoomGap(roomId: string, gaps: RoomGap[], signal: AbortSignal): Promise<void> {
-  const current = ({ socket, subscription }: RoomGap) => !signal.aborted &&
-    socket.readyState === 1 && subscription === gatewaySubscribers(roomId)?.get(socket)
-  const requester = gaps.find(current)
+  const deliveredSequence = ({ subscription }: RoomGap) => !signal.aborted && subscription.socket.readyState === 1
+    ? gatewayDeliveredSequence(subscription)
+    : null
+  const requester = gaps.find((gap) => deliveredSequence(gap) !== null)
   if (!requester) return
   try {
     const terminal = await planGatewaySnapshot(roomId, requester.subscription.userId, signal)
@@ -94,22 +90,21 @@ async function recoverRoomGap(roomId: string, gaps: RoomGap[], signal: AbortSign
     const frame = JSON.stringify(terminal)
     const fits = Buffer.byteLength(frame) <= MAX_PENDING_BYTES
     await Promise.all(gaps.map(async (gap) => {
-      const { socket, subscription, throughSeq } = gap
-      if (!current(gap) || !members.has(subscription.userId) ||
-          subscription.seq === null || subscription.seq >= throughSeq) return
+      const { subscription, throughSeq } = gap
+      const { socket, userId } = subscription
+      const seq = deliveredSequence(gap)
+      if (seq === null || seq >= throughSeq || !members.has(userId)) return
       if (!fits || terminal.seq < throughSeq) {
         resetForReplay(socket)
         return
       }
       const written = await writeResumeFrame(socket, frame)
-      if (written && current(gap) && subscription.seq !== null && subscription.seq < terminal.seq) {
-        subscription.seq = terminal.seq
-      }
+      if (written && !signal.aborted && socket.readyState === 1) advanceGatewaySubscription(subscription, terminal.seq)
     }))
   } catch (error) {
     if (signal.aborted) return
     logger.warn('Gateway room gap snapshot unavailable', { roomId, error: errorMessage(error) })
-    for (const gap of gaps) if (current(gap)) resetForReplay(gap.socket)
+    for (const gap of gaps) if (deliveredSequence(gap) !== null) resetForReplay(gap.subscription.socket)
   }
 }
 
@@ -120,26 +115,27 @@ export async function runGatewayRoomFanout(signal: AbortSignal): Promise<void> {
     const activeRooms = gatewayRoomIds(lastRecoveryRoom)
     for (let first = 0; first < activeRooms.length && !signal.aborted; first += 16) {
       const page = activeRooms.slice(first, first + 16).flatMap((roomId) => {
-        const listeners = new Map(
-          [...gatewaySubscribers(roomId) ?? []].filter(([, subscription]) => subscription.seq !== null),
-        )
-        return listeners.size ? [{ roomId, listeners }] : []
+        const listeners = gatewayDeliverySubscribers(roomId)
+        return listeners.length ? [{ roomId, listeners }] : []
       })
       if (!page.length) continue
       try {
         const changes = await planCommittedRoomDelivery(page.map(({ roomId, listeners }) => ({
           roomId,
-          seq: Math.min(...[...listeners.values()].map((sub) => sub.seq!)),
-          userIds: [...new Set([...listeners.values()].map((sub) => sub.userId))],
+          seq: Math.min(...listeners.map(({ seq }) => seq)),
+          userIds: [...new Set(listeners.map(({ subscription }) => subscription.userId))],
         })))
         for (const { roomId, deliveryFor } of changes) {
           const selected = page.find((entry) => entry.roomId === roomId)?.listeners
           const gaps: RoomGap[] = []
-          for (const [socket, subscription] of selected ?? []) {
-            if (subscription.seq === null || subscription !== gatewaySubscribers(roomId)?.get(socket)) continue
-            const delivery = deliveryFor(subscription.userId, subscription.seq)
+          for (const { subscription } of selected ?? []) {
+            const seq = gatewayDeliveredSequence(subscription)
+            if (seq === null) continue
+            const { socket, userId } = subscription
+            const delivery = deliveryFor(userId, seq)
             if (delivery.kind === 'removed') {
               unsubscribeGatewaySocket(socket, roomId)
+              releaseGatewayPresence(socket, roomId)
               sendFrame(socket, JSON.stringify({
                 type: 'room:error', roomId, error: 'not a room member',
                 removedReason: delivery.reason,
@@ -147,14 +143,16 @@ export async function runGatewayRoomFanout(signal: AbortSignal): Promise<void> {
               continue
             }
             if (delivery.kind === 'gap') {
-              gaps.push({ socket, subscription, throughSeq: delivery.throughSeq })
+              gaps.push({ subscription, throughSeq: delivery.throughSeq })
               continue
             }
+            let deliveredSeq = seq
             for (const event of delivery.events) {
               sendFrame(socket, JSON.stringify(roomEventFrame(roomId, event.seq, event)))
               if (socket.readyState !== 1) break
-              subscription.seq = event.seq
+              deliveredSeq = event.seq
             }
+            if (deliveredSeq > seq) advanceGatewaySubscription(subscription, deliveredSeq)
           }
           if (gaps.length && recovering.size < MAX_CONCURRENT_GAP_RECOVERIES && !recovering.has(roomId)) {
             lastRecoveryRoom = roomId

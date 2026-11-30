@@ -19,7 +19,7 @@
 import type { WebSocket } from 'ws'
 import { ROOM_RUNTIME, ROOM_WORKER_FAILOVER_ENABLED } from '../config.js'
 import { routeSocketCommand } from '../services/roomCommands.js'
-import { releaseGatewaySocketPresence } from './gatewayPresence.js'
+import { releaseGatewayPresence, releaseGatewaySocketPresence } from './gatewayPresence.js'
 import { resumeGatewaySocket } from './gatewayRooms.js'
 import type { RoomActionResult, RoomServerFrame } from '../../../shared/types/room.js'
 import type { RoomEvent, RoomService } from '../services/roomService.js'
@@ -112,8 +112,10 @@ export async function handleRoomJoin(socket: WebSocket, userId: number, raw: unk
 
 /** 处理 room:leave — 取消订阅。 */
 export function handleRoomLeave(socket: WebSocket, roomId: string): void {
-  if (ROOM_RUNTIME === 'gateway') unsubscribeGatewaySocket(socket, roomId)
-  else unsubscribeSocket(socket, roomId)
+  if (ROOM_RUNTIME === 'gateway') {
+    unsubscribeGatewaySocket(socket, roomId)
+    releaseGatewayPresence(socket, roomId)
+  } else unsubscribeSocket(socket, roomId)
 }
 
 /** 处理 room:sync — 订阅簿规划增量/全量；编码在本层。 */
