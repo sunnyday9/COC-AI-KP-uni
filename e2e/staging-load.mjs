@@ -15,7 +15,8 @@ import { isAcknowledgedActionStatus, observeActionResult } from './staging/actio
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
 import {
   createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
-  occupancy, pacedActionFailureCounts, referenceScorecard, summarizeClientWave,
+  occupancy, pacedActionFailureCounts, referenceOccupancy, referencePacing, referenceScorecard,
+  summarizeClientWave, summarizeOccupancy,
 } from './staging/workload.mjs'
 
 const require = createRequire(import.meta.url)
@@ -40,18 +41,18 @@ const config = {
   gateways: integer('GATEWAYS', 2, 6, 2, 12),
   roomWorkers: integer('ROOM_WORKERS', 2, 5, 2, 12),
   prepWorkers: integer('PREP_WORKERS', 1, 2, 1, 8),
-  rooms: integer('ROOMS', 32, 2500, 4, 8000),
-  multiRooms: integer('MULTI_ROOMS', 24, 2000, 0, 8000),
-  idle: integer('IDLE', 8, 500, 0, 8000),
+  rooms: integer('ROOMS', 32, referenceOccupancy.playingRooms, 4, 8000),
+  multiRooms: integer('MULTI_ROOMS', 24, referenceOccupancy.fullMultiplayerRooms, 0, 8000),
+  idle: integer('IDLE', 8, referenceOccupancy.idleSockets, 0, 8000),
   owners: integer('OWNERS', 64, 5000, 2, 100_000),
   metadataRows: integer('METADATA', 5000, 3_000_000, 1, 10_000_000),
   largeLibrary: integer('LARGE_LIBRARY', 1000, 250_000, 1, 2_000_000),
   artifactsPerFormat: integer('ARTIFACTS_PER_FORMAT', 1, 40, 1, 200),
   warmupSec: integer('WARMUP_SEC', 3, 300, 0, 3600),
-  pacedSec: integer('PACED_SEC', 18, 1800, 6, 7200),
-  actionsPerSec: integer('ACTIONS_PER_SEC', 8, 100, 1, 1000),
+  pacedSec: integer('PACED_SEC', 18, referencePacing.durationSeconds, 6, 7200),
+  actionsPerSec: integer('ACTIONS_PER_SEC', 8, referencePacing.actionsPerSecond, 1, 1000),
   catalogPerSec: integer('CATALOG_PER_SEC', 4, 12, 1, 500),
-  importPerMinute: integer('IMPORTS_PER_MINUTE', 2, 2, 0, 120),
+  importPerMinute: integer('IMPORTS_PER_MINUTE', 2, referencePacing.importsPerMinute, 0, 120),
   importBurst: integer('IMPORT_BURST', 3, 20, 0, 100),
   burst: integer('BURST', 16, 500, 0, 8000),
   reconnect: integer('RECONNECT', 12, 1000, 0, 10000),
@@ -838,25 +839,6 @@ async function waitForWindowEnd(deadline) {
   }
 }
 
-function summarizeOccupancy() {
-  return Object.fromEntries(['warmup', 'paced'].map((phase) => {
-    const observed = occupancySamples.filter((sample) => sample.phase === phase)
-    const range = (key) => observed.length
-      ? { min: Math.min(...observed.map((sample) => sample[key])), max: Math.max(...observed.map((sample) => sample[key])) }
-      : null
-    return [phase, {
-      samples: observed.length,
-      maxSampleGapMs: observed.length > 1 ? Math.max(...observed.slice(1).map((sample, index) => sample.t - observed[index].t)) : null,
-      openSockets: range('openSockets'),
-      playingRooms: range('playingRooms'),
-      crossGatewayMultiplayerRooms: range('crossGatewayMultiplayerRooms'),
-      samplesWithReferenceSocketAndRoomCounts: observed.filter((sample) =>
-        sample.openSockets === 5000 && sample.playingRooms === 2500).length,
-    }]
-  }))
-}
-
-
 function recordWorkloadWindows(windowDefinitions) {
   const windows = Object.fromEntries(Object.entries(windowDefinitions).map(([key, { source, phase, ...window }]) => [
     key, { ...window, rows: [...source.values()].filter((row) => row.phase === phase) },
@@ -1169,7 +1151,7 @@ try {
     serviceLatency: percentile(provider.map((call) => call.ms)) }
   report.assets = assets
   report.budgets = budgets()
-  report.workload = { ...workload, sampledOccupancy: summarizeOccupancy(), ...referenceScorecard({
+  report.workload = { ...workload, sampledOccupancy: summarizeOccupancy(occupancySamples), ...referenceScorecard({
     ...workload, formats, samples: occupancySamples, scope: report.scope, setupFailure,
   }) }
   report.raw = { setup, imports, catalog, reconnects, actions: [...actions.values()], provider, samples, occupancySamples, failures }
