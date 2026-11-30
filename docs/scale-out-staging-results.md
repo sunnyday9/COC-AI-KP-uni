@@ -135,6 +135,22 @@ The local smoke opened 64 connections across 32 playing rooms using three gatewa
 
 The raw report is `aikp-review-workload-9e83b51-20261127-180852.json`, SHA-256 `024d66cf836956e246d8cb9fb989ca2617b766e526f87461730d4edadd1d4700`.
 
+## Local worker-fault regression, 2026-11-29
+
+The original 45-second smoke and a 24-second reproduction could time out waiting for the acknowledged-action fault while its receipt completed normally. A trace showed the armed action in a five-action Keeper turn. The fixture selected the last paced action for fault matching. The correction checks each action ID in the turn for the fault while keeping the previous seeded latency and rate-limit selection.
+
+Three fixture runs used 12 playing rooms, 24 open sockets, three gateways, two room workers, one preparation worker, PostgreSQL and a private S3-compatible loopback bucket. Both worker faults triggered in every run. Each target had a pending acknowledgement before the kill, advanced its ownership epoch, and returned a completed receipt through another gateway. Each staged effect left 8 HP and one committed character patch.
+
+| Paced window | Clean revision | Actual first sends | Acknowledged-action recovery | Staged-effect recovery | Acknowledgements reconciled | Faults and replacements within paced window |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| 24 seconds | 6f6314a | 960 of 960 | 3.36 s | 3.52 s | 1,046 | Missed |
+| 45 seconds | 6f6314a | 1,800 of 1,800 | 4.60 s | 3.78 s | 1,896 | Missed |
+| 80 seconds | 84a7ecb | 3,200 of 3,200 | 4.55 s | 3.51 s | 3,291 | Passed |
+
+Across the three runs, reconciliation found zero missing or pending acknowledged receipts, zero mismatched receipts and zero duplicate committed action keys. In the 80-second run the gateway drain and both worker replacements completed alongside ongoing unrelated-room traffic. That run still missed the 0.5% paced application budget, with 37 of 3,200 action offers lacking a live completion. Its reference deployment acceptance remained unmeasured.
+
+The local raw reports are `aikp-126-worker-fixed-shorter-b03938d03bbf468fab991a5d239aaa9e.json`, `aikp-126-worker-fixed-original-37e0113f01684bd3ada0cf8c7ec828ec.json` and `aikp-126-worker-fixed-overlap-11cce271ea6b4d389d9b479d6bb6b911.json`.
+
 ## Sign-off
 
 The reference deployment, its 30-minute mixed test, PostgreSQL host resource telemetry and the separately authorized live BYOK check remain unmeasured. The local runs exercise isolated PostgreSQL and S3 fixtures and cannot establish production capacity. See the [staging plan](scale-out-staging.md) for the target workload and budgets.

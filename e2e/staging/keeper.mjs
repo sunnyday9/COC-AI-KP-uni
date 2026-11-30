@@ -41,10 +41,11 @@ export async function runKpTurn(_userId, { messages }, turn) {
   const work = async (signal) => {
     const started = performance.now()
     const injectLimit = active.startsWith('load-limit-') && ++attempts === 1
-    const hold = active.startsWith('load-ack-') && barriers.delete(active)
+    const acknowledgedFault = ids.find((id) => id.startsWith('load-ack-') && barriers.has(id))
     try {
-      if (hold) {
-        process.send({ type: 'fault', stage: 'ack', id: active })
+      if (acknowledgedFault) {
+        barriers.delete(acknowledgedFault)
+        process.send({ type: 'fault', stage: 'ack', id: acknowledgedFault })
         await delay(120_000, undefined, { signal })
       }
       await delay(injectLimit ? 40 : plannedMs, undefined, { signal })
@@ -54,15 +55,16 @@ export async function runKpTurn(_userId, { messages }, turn) {
         })
       }
     } finally {
-      if (!hold) process.send({ type: 'provider', id: active, ms: performance.now() - started, rateLimit: injectLimit })
+      if (!acknowledgedFault) process.send({ type: 'provider', id: active, ms: performance.now() - started, rateLimit: injectLimit })
     }
   }
   if (execution) await requestKeeper(execution, work)
   else await work()
-  if (active.startsWith('load-effect-')) {
+  const effectAction = ids.find((id) => id.startsWith('load-effect-'))
+  if (effectAction) {
     turn.mutatorFactory(turn.activeCharacterId).updateCharacterHP(-2)
-    if (barriers.delete(active)) {
-      process.send({ type: 'fault', stage: 'effect', id: active })
+    if (barriers.delete(effectAction)) {
+      process.send({ type: 'fault', stage: 'effect', id: effectAction })
       await delay(120_000, undefined, { signal: execution?.signal })
     }
   }
