@@ -2,6 +2,10 @@
 
 This runbook covers the offline import for [#125](https://github.com/sunnyday9/COC-AI-KP-uni/issues/125). Run it against an isolated PostgreSQL database and a new private bucket. The import covers a single closed SQLite deployment. All gateways, room workers, story workers and other writers for both deployments must be stopped during the import.
 
+**Operator path** · [Prepare a matched checkpoint](#back-up-and-validate) · [Cut over](#cutover) · [Restore and roll back](#restore-and-rollback) · [Run the fixture rehearsal](#run-the-fixture-rehearsal)
+
+Review the [deployment settings](DEPLOYMENT.md#选择部署方式) before selecting a source and target. Capacity validation is recorded separately in the [staging results](scale-out-staging-results.md).
+
 ## Back up and validate
 
 1. Stop the SQLite application and any local preparation children. Checkpoint SQLite WAL with `PRAGMA wal_checkpoint(TRUNCATE)` and confirm a successful checkpoint, or use SQLite's backup API against the stopped source. Save the database as `ai-kp.db`. Copy the uploads, RAG and dossier directories as one matched checkpoint, preserving filenames and file modification times. Keep an untouched backup for reopening the original deployment and use a working copy for import.

@@ -1,6 +1,15 @@
 # Scale-out staging acceptance
 
-This plan defines the workload and initial acceptance budgets for [#126](https://github.com/sunnyday9/COC-AI-KP-uni/issues/126). Record the tested commit, hardware, process counts, limits, fixture seed, and raw results with each run. The planning target is 5,000 simultaneous WebSockets across 2,500 playing rooms and a private catalog of 3,000,000 stories.
+This plan defines the reference workload and initial acceptance budgets for [#126](https://github.com/sunnyday9/COC-AI-KP-uni/issues/126). The target is 5,000 simultaneous WebSockets, 2,500 playing rooms and 3,000,000 private story catalog records.
+
+| Task | Where to start |
+| --- | --- |
+| Verify the measurement code without provisioning services | Run `node --test "e2e/staging/*.test.mjs"` |
+| Reproduce a small workload with synthetic accounts and isolated fixtures | [Local generator](#running-the-synthetic-load-generator) |
+| Prepare target-network traffic, lifecycle controls and telemetry | [Distributed runner inputs](#preparing-the-distributed-runner) and [reference deployment](#reference-deployment) |
+| Review prior evidence or sign off a run | [Measured results](scale-out-staging-results.md) and [budgets](#initial-acceptance-budgets) |
+
+Record the tested commit, hardware, process counts, limits, fixture seed, and raw results with each run. Keep the deterministic run and the separately approved [live BYOK check](#live-byok-check) identifiable in the results.
 
 ## Reference deployment
 
@@ -48,6 +57,8 @@ Record each budget as passed, missed, or unmeasured. Attach the migration and ro
 Retain the underlying counts and planned disruption gaps with the scorecard. See [#134](https://github.com/sunnyday9/COC-AI-KP-uni/issues/134) for the follow-up on shared reference targets.
 
 ## Running the synthetic load generator
+
+This entry point runs a one-host workload with loopback PostgreSQL and object storage fixtures. Start with the local profile to confirm fixture setup, report generation and fault behavior.
 
 Use Node 24 or later and install the workspace dependencies with `npm ci`. Provision an empty PostgreSQL database and a same-named role matching stage126_<10 lower-case hexadecimal digits>. Provision an empty private S3-compatible bucket named fixture-stage126-<10 lower-case hexadecimal digits>. Supply the PostgreSQL connection URI in `STAGING_DATABASE_URL` and the S3 fixture JSON in STAGING_S3_FIXTURE. The object contains endpoint, region, bucket, forcePathStyle and credentials as used by the shared-story integration test. Supply secrets through the environment without echoing either variable. Both endpoints must use explicit IPv4 loopback addresses and ports. Dispose of the dedicated database, role and bucket after each run.
 

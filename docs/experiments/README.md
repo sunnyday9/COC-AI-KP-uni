@@ -3,6 +3,8 @@
 > 定位：本目录是 **append-only 实验证据链**——每轮实验的原始报告按时间追加，历史记录不改写（修订走追记）；新实验报告默认写到这里：`node scripts/eval/ab-report.mjs`（不给 `--out` 时输出 `docs/experiments/<label>.md`），落盘后补进下方清单。
 > 实验期分支 `feature/kp-dossier-workflow` 的 P10–P27 与 M1 验收报告都在这条链上，结论去向以 `docs/adr/0007-dossier-primary-standard-rag-supplement.md` 与 M1 票（#44 spec / #52 验收）为准。
 
+开发与运行入口见 [仓库文档索引](../../README.md#文档索引)。
+
 ## 记录清单（13 份）
 
 | 文件 | 轮次 / 票号 | 主题 | 结论去向 |

@@ -1,39 +1,25 @@
-# AI-COC-KP 新人入职分析报告（从 0 到 1 项目全解）
+# 开发者指南
 
-> 编写日期：2026-08-19 · 版本：0.1.0（feature/coc7-rules-perf-optimization）
-> 阅读对象：新入职工程师。本文基于对当前代码库的完整通读 + `test-agent/REPORT.md` 实测结论编写，
-> 与 `README.md`（运行）、`docs/api-contract.md`（接口契约）、`docs/history/MIGRATION-PLAN.md`（重构计划）、
-> `docs/history/PROJECT-ANALYSIS.md`（模块级分析）互为补充。本文按「为什么做 → 怎么做 → 现在长什么样 → 怎么调 → 怎么测 → 坑在哪」的顺序组织。
-
----
+从 [README](../README.md#快速开始) 跑通一次调查，再沿需要的流程读代码。本文解释领域、模块与测试。接口的字段和错误码以 [API 契约](api-contract.md) 为索引，运行参数以 [部署指南](DEPLOYMENT.md) 为入口。
 
 ## 目录
 
-1. [项目立项：这是什么，为什么存在](#一项目立项)
-2. [需求：Functional / Non-Functional](#二需求functional--non-functional)
-3. [技术选型与对比](#三技术选型与对比)
-4. [Monorepo 结构与模块地图](#四monorepo-结构与模块地图)
-5. [后端核心：KP Agent 工作流（LangGraph 状态机）](#五后端核心kp-agent-工作流langgraph-状态机)
-6. [线索门控：剧本结构化与程序化判定](#六线索门控剧本结构化与程序化判定)
-7. [知识供给：档案 + 检索补充双轨（ADR-0007）](#七知识供给档案--检索补充双轨adr-0007)
-8. [AI 协议适配层与 MOCK_AI](#八ai-协议适配层与-mock_ai)
-9. [前端核心：RoomClient 与服务端回合链路](#九前端核心roomclient-与服务端回合链路)
-10. [平台抽象层 Bridge 与 WebSocket](#十平台抽象层-bridge-与-websocket)
-11. [数据模型与持久化](#十一数据模型与持久化)
-12. [安全设计](#十二安全设计)
-13. [Agent 工作流调优：从问题到修复](#十三agent-工作流调优从问题到修复)
-14. [测试体系](#十四测试体系)
-15. [性能特征与已知瓶颈](#十五性能特征与已知瓶颈)
-16. [遗留项与技术债](#十六遗留项与技术债)
-17. [新手指南：从哪里开始读代码](#十七新手指南从哪里开始读代码)
-
----
+| 我想了解 | 阅读路径 |
+| --- | --- |
+| 新功能放在哪 | [模块地图](#四monorepo-结构与模块地图) · [领域术语](../CONTEXT.md) · [开始读代码](#十七新手指南从哪里开始读代码) |
+| 玩家行动怎样变成守密人回合 | [客户端与回合链路](#九前端核心roomclient-与服务端回合链路adr-0002-现行架构) · [守密人状态机](#五后端核心kp-agent-工作流langgraph-状态机) |
+| 剧本内容怎样进入模型 | [线索门控](#六线索门控剧本结构化与程序化判定) · [知识供给](#七知识供给档案--检索补充双轨adr-0007) · [AI 适配](#八ai-协议适配层与-mock_ai) |
+| 断线、进程退出和存量恢复怎样处理 | [平台与 WebSocket](#十平台抽象层-bridge-与-websocket) · [数据模型](#十一数据模型与持久化) · [扩容决策](adr/0010-scale-out-deployment.md) |
+| 怎样验证修复 | [测试体系](#十四测试体系) · [共享部署实测](scale-out-staging-results.md) |
+| 为什么演进到现有架构 | [项目沿革](#一项目立项) · [实现决策](DEVELOPMENT-LOG.md) · [历史版本分析](history/PROJECT-ANALYSIS.md) |
 
 ## 一、项目立项
 
-**一句话定位**：这是一个「克苏鲁的呼唤第七版（COC 7th）」规则 AI 跑团助手——玩家导入剧本（模组），与一个由大语言模型驱动的 AI 守密人（Keeper，简称 KP）进行文字冒险。KP 不只是聊天，它用一套 **LangGraph 状态机 + 24 个 COC 规则工具**（另有 4 个档案查证工具按需挂载）驱动探索、战斗、理智检定、线索收集与结局结算，知识供给走 **档案 + 检索补充双轨**（ADR-0007：档案为事实权威，RAG 只作纹理补充）并做剧透防护。
+这是一个「克苏鲁的呼唤第七版（COC 7th）」规则 AI 跑团助手——玩家导入剧本（模组），与一个由大语言模型驱动的 AI 守密人（Keeper，简称 KP）进行文字冒险。KP 不只是聊天，它用一套 **LangGraph 状态机 + 24 个 COC 规则工具**（另有 4 个档案查证工具按需挂载）驱动探索、战斗、理智检定、线索收集与结局结算，知识供给走 **档案 + 检索补充双轨**（ADR-0007：档案为事实权威，RAG 只作纹理补充）并做剧透防护。
 
-**立项背景**（从 `docs/history/MIGRATION-PLAN.md` 与 git 历史还原）：
+### 项目沿革
+
+以下为 Electron 到 Web 的早期重构记录。对应设计见 [历史迁移计划](history/MIGRATION-PLAN.md)。
 
 - 项目最初是一个 **Electron 单机桌面应用**（Vue 3 + Vite + Electron），仓库 `sunnyday9/COC-AI-KP`。渲染进程通过 `window.electronAPI`（约 40 个 IPC 方法）与主进程通信，主进程承载 AI 对话（OpenAI SDK）、KP Agent（LangGraph 状态机）、三层 RAG、文档解析（PDF/OCR/DOCX/EPUB）等全部逻辑。
 - 重构动机：**Electron 单机形态无法支持多端、多用户与云端化**。settingsStore 里预留的 `syncServerUrl` 字段证明团队早有「同步服务器」的伏笔。
@@ -76,13 +62,13 @@ e2c522a feat(agent): COC-7th 规则书合规 + 工作流性能优化 ← 编写�
 
 | 类别 | 需求 | 实现 |
 |---|---|---|
-| NFR-1 安全 | API Key 不落前端；JWT 认证；WS 鉴权；SSRF 防护；路径穿越防护；错误不泄栈 | 见 §12 |
+| NFR-1 安全 | API Key 在服务端加密保存，读取设置时省略。鉴权、出站 URL 和文件路径统一校验。 | 见 §12 |
 | NFR-2 可测试性 | 无真实 LLM 也能全链路测试（确定性脚本）；CI 全自动 | `MOCK_AI=1` + `e2e/`，见 §14 |
-| NFR-3 性能 | 单轮响应 10-15s（受 LLM 推理主导）；图超时 120s 兜底；非流式 LLM 60s 超时 | `kpAgentService.GRAPH_TIMEOUT_MS` + `aiService.LLM_REQUEST_TIMEOUT_MS` |
-| NFR-4 零原生依赖 | Node ≥ 24 内置 `node:sqlite`；embedding 用 transformers.js（WASM） | `server/src/db/index.ts` |
+| NFR-3 性能 | 分别测量网关、存储、房间执行和模型时延。容量验收使用单独的参考预算。 | [扩容方案](scale-out-staging.md) · [实测证据](scale-out-staging-results.md) |
+| NFR-4 Node 运行环境 | 本地数据库使用 Node.js 24 的 `node:sqlite`，安装时使用工作区锁文件。模型和文档解析另有运行依赖。 | [环境要求](DEPLOYMENT.md#1-环境要求) |
 | NFR-5 鲁棒性 | 输入强校验；LLM 坏输出可自纠；工具循环失败不卡死 | `normalizeMessages` + validate→forceTools + 8 轮上限 |
 | NFR-6 可维护性 | 前后端契约单一来源（`shared/` + `docs/api-contract.md`）；工具定义单一来源 | §4 |
-| NFR-7 部署 | Docker 友好（零原生依赖）、GitHub Actions CI + Release | `.github/workflows/` |
+| NFR-7 部署 | 默认本地 SQLite 与可选共享 PostgreSQL 部署。GitHub Actions 执行测试、构建与发布。 | [部署指南](DEPLOYMENT.md) · [工作流](../.github/workflows) |
 
 ---
 
@@ -147,13 +133,12 @@ AI-COC-KP/
 ├── training/                  # KP 自训模型工作区（distill 数据管线 + eval 评测，ADR-0006）
 ├── test-agent/                # 当前 room:* 协议真实 LLM 黑盒旅程（历史脚本另有标注）
 ├── tools/mp-test/             # 微信小程序自动化（miniprogram-automator）
-├── docs/                      # ADR / api-contract / ONBOARDING-GUIDE / 本报告等
-└── original/                  # 原 Electron 项目（只读参考，禁止修改）
+└── docs/                      # 领域开发指南、部署、API、决策与证据
 ```
 
 **关键原则**：
 - **shared/ 是契约的单一来源**：工具定义（`cocTools.ts`）、档案查证工具定义（`storyLookupTools.ts`）、校验规则单源（`kpValidation.ts`，kpGraph validate 与训练评测共用）、规则纯函数（`coc/`）、全部跨端类型。服务端图内工具执行从这里取定义与校验。
-- **服务端权威单轨**（ADR-0001/0002）：房间状态真源 = RoomService 活跃实例（内存）+ DB 节流落库；客户端是纯视图模型，不持有领域状态、不组装提示词、不执行规则。
+- **房间状态由服务端管理**。SQLite 默认部署通过房间实例和快照保存状态；共享模式通过租约、持久回执、快照与事件记录恢复。客户端根据服务器的快照和事件更新视图。 [房间领域边界](adr/0001-rooms-domain-seam.md) · [共享部署](adr/0010-scale-out-deployment.md)
 
 客户端导航按 ADR-0004 收敛为四个 tab：`首页`只启动新调查，`故事`负责导入/索引，`游戏`打开 `client/src/pages/game/hub.vue` 汇总未结束的 solo 与多人房间，`设置`承载身份与 AI 配置。`client/src/pages/game/index.vue` 是带 `roomId` 的沉浸式会话页，不能作为无参数的导航目标。
 
@@ -366,26 +351,21 @@ txt/md 直读；docx 用 mammoth；epub 用 epub2；html 用 jsdom；**pdf 用 p
 
 ### 9.2 服务端回合链路：一条 wire 协议，solo 与 multi 同路径
 
-每轮 KP 回合（`RoomService.flushTurn`，串行队列按到达顺序处理；多人房可经 `turnWindowMs` 合并窗口，solo 恒为 0）：
+房间创建后，客户端携带房间 ID 订阅。收到快照或增量同步终点之后，显示已确认的房间状态。聊天发送 `room:action`，支持回执时附上本次操作的行动编号。
 
-```
-① 上下文组装（服务端收口，客户端零参与）：kpPromptService.buildRoomTurnMessages——
-   BASE_INSTRUCTIONS 守则（KP 身份/防剧透/严禁文字编骰/战斗链…）+ 角色花名册注入 +
-   记忆要点块（上限 MAX_MEMORY_ENTRIES=30）+ 近轮对话窗；知识块由 TurnKnowledge
-   装配（dossier 档案块 / 标准 RAG 检索情报块，见 §7）；
-② kpTurnService.runKpTurn：服务端图内工具循环（≤8 轮），LLM 调用与工具执行
-   都在同一进程内完成，不再经网络往返；
-③ 回合产物落房间状态并广播 room:event：KP 叙事整段 message_appended（ADR-0002
-   否决 kp:chunk 流式帧——流式破坏 seq/补发语义；KP_CHUNK_STREAM=1 实验帧客户端
-   不消费）、骰子 dice_result、调试 trace、状态增量 state_patch；变更节流落库
-   rooms.state 快照（重进房间 = 续玩）；
-④ 记忆编排同在服务端（roomMemory）：抽取 3-5 条 ≤40 字要点 + 摘要收缩，
-   失败回退（抽取失败→截断兜底，摘要失败→保持原摘要）。
+```text
+RoomClient → PlatformBridge / WSService → WS 房间处理
+  → direct RoomService，或 gateway → PostgreSQL 命令队列 → room worker
+  → 命令校验与回执 → 守密人回合 → 规则与状态提交
+  → room:event / 回执 → RoomClient
 ```
 
-**性能保护原样保留**：工具结果回传先加摘要头（前 6 个字段各 40 字符），再截断 600 字符（`MAX_TOOL_RESULT_SUMMARY_CHARS` / `MAX_TOOL_RESULT_CHARS`）——长工具链历史不再无限膨胀。
+- 本地的房间执行在游戏进程中完成。共享部署的 worker 需要持有房间租约，接管时取得新的 epoch。共享模式在同一个受保护的提交中写入行动回执、快照与按序事件。
+- 守密人执行前读取房主的 AI 配置，装配房间剧本知识与近期对话，由 `kpTurnService.ts` 组织图和服务端工具循环。共享房间按开局固定的版本获取剧本知识。规则执行写入角色卡、场景、线索、消息与结局状态。
+- 客户端按 `seq` 应用事件。重连可从已应用的序号恢复。超出重放范围时，服务端提供快照；更早的聊天按页读取。
+- 单次模型请求、操作等待与最后提交属于不同阶段。收到 `pending` 表示行动已有持久回执。重连后可重发同一个行动编号和内容查询结果。
 
-**单人模式**：solo = `kind='solo'` 单成员房间；创建时仍须通过 workflow artifact 门闩（rag 已索引，dossier 已生成且未降质），只是没有多人等待室的成员/结束态治理闩——设计决策、删除面与后果原文见 `docs/adr/0002-solo-room.md`。
+从 [WS 处理](../server/src/ws/rooms.ts)、[RoomService](../server/src/services/roomService.ts) 和 [回合编排](../server/src/services/kpTurnService.ts) 跟代码。回执、重放窗口和客户端协议细节见 [API 契约](api-contract.md#聊天行动回执)。
 
 ### 9.3 规则引擎（`server/src/rule-engine/`）——COC 工具的服务端执行
 
@@ -438,7 +418,7 @@ txt/md 直读；docx 用 mammoth；epub 用 epub2；html 用 jsdom；**pdf 用 p
 
 ### 默认 SQLite 部署
 
-`server/src/db/index.ts`：`node:sqlite` `DatabaseSync` 单例，懒建 7 张表（幂等；saves 表 #92、scripts 表 #97、rag_index 表 #98 退役摘除，存量死表不迁移）：
+SQLite 连接在 `server/src/db/index.ts` 初始化。`server/src/db/migrations.ts` 在服务开始监听前推进 schema 版本。下表列出主要业务表，完整结构以迁移代码为准。
 
 | 表 | 用途 |
 |---|---|
@@ -448,7 +428,8 @@ txt/md 直读；docx 用 mammoth；epub 用 epub2；html 用 jsdom；**pdf 用 p
 | `rooms` | 房间（room_id / owner_id / invite_code / story_id / kind='solo'\|'multi' / phase / state JSON 快照 / version）——DB 权威（ADR-0001） |
 | `characters` | 角色卡（id / user_id / name / sheet JSON） |
 | `room_members` | 成员资格（room_id + user_id 主键 / role='owner' / character_id 绑卡） |
-| `kp_wire_samples` | wire 采样日志（完整 wire 消息序列 + 工具调用 + RAG 注入原文，T1 / ADR-0006，KP_WIRE_SAMPLING=0 关闭） |
+| `kp_wire_samples` | 完整模型消息、工具调用与 RAG 注入文本的采样。保存策略见部署指南。 |
+| `story_artifact_locations`、`indexed_story_catalog`、`indexed_story_catalog_state` | 制品定位与可分页的本地索引目录。 |
 
 **存储约定**：DB 存元数据与 JSON 文档；故事实体文件按 `UPLOADS_DIR/<userId>/stories/` 落盘（`pathSafety` 防护；scripts 目录随 #97 退役不再新增）。
 
@@ -509,50 +490,34 @@ txt/md 直读；docx 用 mammoth；epub 用 epub2；html 用 jsdom；**pdf 用 p
 
 ## 十四、测试体系
 
-四层测试金字塔 + 一个独立测试套件：
+从仓库根目录选择与改动相关的入口。Node.js 版本要求见 [快速开始](../README.md#快速开始)。
 
+| 检查 | 入口 | 需要的环境 |
+| --- | --- | --- |
+| 服务端、客户端、训练与评估 | `npm run test:all` | 本地 SQLite 单元测试及各 workspace 的运行依赖。按需单跑 `test:server`、`test:client`、`test:training` 或 `test:training:eval`。 |
+| 合成负载工具 | `node --test "e2e/staging/*.test.mjs"` | 对计数、回执和故障注入做回归测试。运行这组测试无需启动 staging。 |
+| 房间协议 | `MOCK_AI=1 node test-agent/run-all.mjs` | 确定性守密人。真实提供商模式及凭据配置见 [协议旅程说明](../test-agent/README.md)。 |
+| H5 浏览器 | `npm run test:e2e:h5` | 已安装的 Chrome 或 Edge。按 [runner](../e2e/h5.journey.mjs) 配置 `E2E_BROWSER`。 |
+| 多人及档案旅程 | `node e2e/multiroom.journey.mjs`、`node e2e/rooms.journey.mjs`、`node e2e/dossier.journey.mjs` | WS 双客户端、浏览器双上下文和档案工作流。参数以脚本为准。 |
+| PostgreSQL 与私有对象存储 | [部署指南第 6 节](DEPLOYMENT.md#6-启动)中的集成测试 | 配置可销毁的临时数据库及对应私有桶。 |
+| 规模测量和故障演练 | [扩容验收方案](scale-out-staging.md) | 专用合成数据，记录拓扑、版本、负载和未测项目。 |
+
+PowerShell 中，先用 `$env:MOCK_AI = '1'` 设置环境变量，再运行协议旅程。Windows 上的路径安全测试需要创建符号链接的权限，CI 的 Linux 运行覆盖这组测试。普通 CI 运行 SQLite 与 PostgreSQL 集成测试、确定性协议旅程、多端构建和 E2E。实际执行范围见 [CI 工作流](../.github/workflows/ci.yml)，发布由版本标签触发。 [发布工作流](../.github/workflows/release.yml)
+
+真实 OCR 和 reranker 验证由独立的 [模型冒烟工作流](../.github/workflows/rag-model-smoke.yml)执行。在 `server/` 目录手动运行时，OCR 使用语言数据，reranker 使用 `MODELS_DIR` 中的预取模型。
+
+```bash
+REAL_OCR_SMOKE=1 npx vitest run src/rag/__tests__/realOcr.smoke.spec.ts
+MODELS_DIR="$PWD/data/models" RERANK_SMOKE=1 npx vitest run src/rag/__tests__/reranker.spec.ts
 ```
-① 单元测试（vitest）
-   server Vitest 套件：路由（auth/ai/settings/stories/rag/dossier/rooms/roomSettings/characters + 上传限额）、
-   kpGraph 状态机（含 fixes）、scriptContext 门控、rule-engine（coc/ 与 rule-engine/ 用例）、kpTurnService、
-   mockAi、aiService 超时、ws 房间帧、RAG / 档案 各件
-   client：roomStore / settingsStore spec、ChatMessage / classifySystemMessage / parseActionOptions、
-   bridge/ws 平台层（规则纯函数用例随 shared/coc 上收，由 server/test/coc 承载）
-   training：distill / exporter 工具链用例（独立工作区）；eval 另有 node:test 自测 23 条（Node ≥24 原生 TS 类型擦除）
-   → npm run test:server / test:client / test:training / test:training:eval / test:all
 
-② 端到端旅程（playwright-core + MOCK_AI，无需真实 LLM、不下载浏览器）
-   e2e/h5.journey.mjs：自动起后端(3100) + H5 dev(5175) → 注册登录 → 设置（协议卡 + mock 模型保存）→ 导入剧本 → RAG 索引 →
-   选职业 → 创角色（投骰+兴趣技能+姓名）→ 开场 → 侦查消息（skill_check→grant_clue，线索+1）→
-   战斗消息（skill_check→roll_dice→adjust_hp，HP−2）→ 刷新页面 → 服务端快照续玩恢复断言 → 截图
-   （存/读档 UI 已由服务端房间快照 + 续玩取代）
-   另有：rooms.journey.mjs（多人房间 UI 全链）/ multiroom.journey.mjs（多人 WS 协议，双客户端）/
-   dossier.journey.mjs（档案旅程）/ room-stress.mjs（房间规模边界）
-   → npm run test:e2e:h5 + node e2e/multiroom.journey.mjs / rooms.journey.mjs（CI 中运行）
-
-③ 跨 REST/WS 房间协议旅程（test-agent/，可用 MOCK_AI 或真实 LLM；独立套件不改项目代码）
-   当前入口 `node test-agent/run-all.mjs` 只运行 `room-protocol.mjs`：注册/设置/上传索引 →
-   `POST /api/rooms/solo` → WS `room:join` → opening → `room:action` → 玩家/KP 事件 → solo 续玩列表。
-   它不发送已退役的 `kp:invoke`，也不调用 `/api/kp/invoke`。CI 以 `MOCK_AI=1` 执行，不需凭据；
-   真实模型模式需配置 `AW_BASE_URL` / `AW_API_KEY` / `AW_MODEL`，也可读取本机 ZCode 配置。
-   `scenario-*.mjs`、`REPORT.md` 与性能 JSON 是客户端工具循环时代的历史快照，不能作为当前协议的回归数字。
-
-④ 设备端验证（文档记录在 bb29e30）
-   - 微信小程序：miniprogram-automator 连开发者工具（需管理员启动 + 服务端口开启），7/7 断言通过
-     （首页渲染→按钮→设置页→返回）；踩坑：Tool.getInfo 结构变化需 patch-automator 修补
-   - Android 模拟器：Pixel 5 / Android 14 加载 H5 构建，首页渲染 + 后端可达（10.0.2.2）
-
-⑤ CI（.github/workflows/ci.yml）：push 到 main/feature 分支、PR 到 main 或手动触发 → npm ci → server 单测 →
-   test-agent 房间协议旅程（MOCK_AI）→ client 单测 + client tsc → training tsc / 测试 / eval 自测 →
-   构建（server / H5 / 微信小程序）→ e2e（h5 / multiroom / rooms / room-stress）
-   发布（release.yml）：tag v* → 构建产物上传 GitHub Release（幂等：release 已存在时补传资产）
-```
+历史小程序与安卓设备记录见提交 `bb29e30`。
 
 ---
 
 ## 十五、性能特征与已知瓶颈
 
-共享模式的确定性负载实测覆盖 PostgreSQL、网关和 worker 的交互。高并发混合负载观察到命令排队、尾延迟和集中重连压力。历史真实模型单局结果见下表，共享部署的容量测量见 [扩容测试结果](scale-out-staging-results.md)。
+共享模式需要分别观察网关、命令队列、房间执行、存储和模型。历史本地混合负载观察到命令排队、尾延迟和集中重连压力。分布式容量及真实 BYOK 的验收由 [#126](https://github.com/sunnyday9/COC-AI-KP-uni/issues/126) 跟踪。 [扩容计划](scale-out-staging.md) · [测量证据](scale-out-staging-results.md)
 
 实测数据（`test-agent/perf-results.json`，mimo-v2.5）：
 
@@ -583,27 +548,7 @@ txt/md 直读；docx 用 mammoth；epub 用 epub2；html 用 jsdom；**pdf 用 p
 
 ## 十七、新手指南：从哪里开始读代码
 
-**建议阅读顺序**（由外到内，每层都先读注释头再读实现）：
-
-1. **README.md** —— 全项目运行手册（30 分钟）；
-2. **docs/api-contract.md** —— 路由组、端点存在性与房间帧导览；请求/响应校验及具体错误语义以对应 route/service 实码为准；
-3. **shared/tools/cocTools.ts** —— 24 个工具的 schema（读完你就知道 KP 能做什么）；
-4. **server/src/agent/kpGraph.ts** —— 状态机（最难但最重要，配合 §5 逐节点读）；
-5. **server/src/services/kpAgentService.ts** —— 图如何被注入与调用（超时/缓存/校验）；
-6. **server/src/agent/scriptContext.ts** —— 门控判定；
-7. **server/src/services/aiService.ts** —— 4 协议适配器 + SSRF + 超时；
-8. **server/src/services/mockAi.ts** —— 确定性脚本（理解测试如何不依赖 LLM）；
-9. **client/src/stores/roomStore.ts** —— RoomClient 视图模型（配合 §9.1）；
-10. **server/src/services/kpTurnService.ts** —— 服务端图内工具循环（≤8 轮）；
-11. **server/src/rule-engine/orchestrator.ts + handlers/** —— 规则执行；
-12. **server/src/services/turnKnowledge.ts** —— 回合知识装配（档案/检索双轨入口）；
-13. **client/src/platform/bridge.ts + ws.ts** —— 三端抽象 + 房间帧收发；
-14. **e2e/h5.journey.mjs** —— 一次完整旅程的自动化视角；
-15. **test-agent/README.md** —— 当前 room:* 黑盒旅程；`test-agent/REPORT.md` 是旧客户端工具循环时代的历史实测记录，不代表当前协议基线。
-
-**动手建议**：
-- 改后端前先跑 `npm run test:server` 建立基线；用例数以当前 Vitest reporter 输出为准；
-- 改前端逻辑前跑 `npm run test:client` + `npx tsc --noEmit`（零错误基线）；
-- 本地体验全流程：`MOCK_AI=1 npm run dev:server` + `npm run dev:h5`（零配置，无需 API Key）；
-- 需要真实 LLM 验证时：`cd test-agent && node run-all.mjs`（需配置 AW_* 环境变量）；
-- **不要修改 `original/`**（只读参考）；**新工具定义必须加在 `shared/tools/cocTools.ts` 并同步 handler**（DEV 模式会警告）。
+- **看房间同步。** 从 [RoomClient](../client/src/stores/roomStore.ts) 经过 [WS 路由](../server/src/ws/index.ts) 和 [RoomLedger](../server/src/ws/roomLedger.ts)，再读 [独立网关](../server/src/ws/gatewayRooms.ts) 如何发送快照、重放事件和恢复序号缺口。
+- **看守密人如何做出判定。** 从 [工具 schema](../shared/tools/cocTools.ts)、[剧本门控](../server/src/agent/scriptContext.ts) 和 [回合知识装配](../server/src/services/turnKnowledge.ts) 入手，再读 [守密人状态机](../server/src/agent/kpGraph.ts)、[回合编排](../server/src/services/kpTurnService.ts) 和 [服务端规则执行](../server/src/rule-engine/orchestrator.ts)。
+- **排查超时或恢复。** 先按房间、用户和行动编号核对 [回执契约](api-contract.md#聊天行动回执)，再区分客户端重连、[命令队列](../server/src/services/roomMailbox.ts)超时、[租约与持久化](../server/src/services/roomStorage.ts)，以及 Keeper 执行中的失败。 [本地诊断记录](scale-out-staging-results.md#paced-action-reply-observation-2026-11-30)
+- **验证变更。** 优先选一个最接近入口的协议或集成测试，再按 [测试体系](#十四测试体系) 扩大验证。

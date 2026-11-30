@@ -1,6 +1,6 @@
 # ADR-0010 Scale out gameplay and story preparation independently
 
-- Status: Adopted. The split runtime and fixture migration rehearsal are complete. Rollout beyond controlled staging awaits reference capacity validation and tracked recovery fixes.
+- Status: Adopted. The split runtime and fixture migration rehearsal are complete. Rollout beyond controlled staging awaits [reference capacity and live BYOK validation](../scale-out-staging.md).
 - Date: 2026-11-18
 - Related: ADR-0001 RoomStorage, ADR-0002 shared solo and multiplayer protocol, ADR-0007 dossier authority and spoiler protection
 

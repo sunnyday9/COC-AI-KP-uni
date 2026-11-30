@@ -1,5 +1,17 @@
 # Scale-out staging measurements
 
+[Acceptance plan](scale-out-staging.md) · [Deployment guide](DEPLOYMENT.md) · [Open sign-off issue #126](https://github.com/sunnyday9/COC-AI-KP-uni/issues/126)
+
+## Evidence at a glance
+
+| Question | Recorded result |
+| --- | --- |
+| Can the local fixture recover interrupted work? | The later 80-second loopback run completed the gateway drain and both worker replacements under paced traffic. Acknowledged actions reconciled and the staged effect committed once. [Worker-fault regression](#local-worker-fault-regression-2026-11-29) |
+| Did local mixed traffic meet its service budgets? | Some local budgets were missed. The latest ordinary 80-second reply observation run recorded 44 offers without an observed live completion out of 3,200. [Reply diagnostics](#paced-action-reply-observation-2026-11-30) |
+| What remains for reference acceptance? | The target-network deployment, 30-minute reference mixed run, host resource budgets and separately approved live BYOK remain unmeasured. [Sign-off](#sign-off) |
+
+The entries below retain the workload, exact revision and reporting scope of each run.
+
 ## Local million-row run, 2026-11-26
 
 The run started at 09:52:35 UTC on clean revision `dcb2fab914ad776e12a71f27edce17dff83fd863`. One Windows host ran Node 24.14.1, the load generator, six gateways, four room workers and two preparation workers. The host had an AMD Ryzen 7 H 260, 16 logical CPUs and 31.3 GiB RAM. PostgreSQL 16.15 and a private SeaweedFS bucket ran on IPv4 loopback through WSL. PostgreSQL allowed 100 connections. Each application process used the default pool maximum of 10, creating a theoretical aggregate of 120 application connections plus the generator pool. The S3 HEAD round trip was 44.74 ms. Sources, accounts, story bytes and model traffic were synthetic.

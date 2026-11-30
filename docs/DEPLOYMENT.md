@@ -1,18 +1,25 @@
 # 部署与上线指南（AI-COC-KP 多人版）
 
-> 适用于 main 的默认本地部署与可选共享预发布。历史发布包请查阅对应版本标签的文档。
-> 本文档覆盖：环境要求、构建、部署拓扑、环境变量、数据库迁移、上线检查清单、回滚。
+本文适用于当前源码。使用发布包时，请查阅对应 Git 标签中的部署配置。开发环境的启动命令见 [README](../README.md#快速开始)。
 
----
+## 选择部署方式
+
+| 形态 | 进程与存储 | 从哪里开始 |
+| --- | --- | --- |
+| 默认本地模式 | 一个 Node.js 进程提供 HTTP、WebSocket 和房间执行。SQLite 保存账号和房间数据，原文与制品落盘。 | [构建](#2-构建) · [配置并启动](#6-启动) |
+| 共享账号及私有目录 | HTTP 实例共享 PostgreSQL。配置私有对象存储后，网关共享账号范围内的剧本目录。 | [共享账号](#61-双网关账号预发布环境113) · [私有目录](#62-双网关私有剧本目录114) |
+| 共享房间及独立 worker | `direct` 进程可同时处理连接与回合。拆分时由 `gateway` 收发 HTTP/WS，`worker` 持租约执行房间命令，准备 worker 执行导入任务。 | [房间运行模式](#多房间进程故障恢复预发布120) · [准备 worker](#64-共享剧本准备进程116) |
+
+共享部署处于受控预发布。功能和迁移回滚已在隔离环境验证。分布式容量和真实 BYOK 属于单独的验收步骤，按 [验收方案](scale-out-staging.md) 和 [实测记录](scale-out-staging-results.md) 签收。已有 SQLite 数据迁移使用 [切换与恢复演练](MIGRATION-REHEARSAL.md)。
 
 ## 1. 环境要求
 
 | 项 | 要求 |
 |---|---|
-| Node.js | **≥ 24**（node:sqlite 内置，零原生依赖） |
+| Node.js | **≥ 24**，SQLite 使用 `node:sqlite` |
 | 操作系统 | Linux（生产）/ Windows / macOS（开发均可） |
 | 数据库与剧本存储 | 默认使用 `<DATA_DIR>/ai-kp.db` 和本地文件。共享预发布使用 PostgreSQL，启用共享目录或准备时还需私有 S3 兼容存储。 |
-| 内存 | 单进程基线 ≥ 512 MB，原目标为 ≤100 个活跃房间。共享部署按网关、房间与剧本准备的实测峰值分别规划。 |
+| 资源 | 根据并发房间、剧本准备任务和模型时延规划。共享部署分别配置网关、房间 worker 和准备 worker 的 CPU、内存及连接池。 |
 | 出网 | 需访问 LLM 提供商 API（OpenAI 兼容 / Anthropic / Google） |
 
 ## 2. 构建
@@ -20,10 +27,10 @@
 ```bash
 npm ci
 npm run build:h5          # 客户端 H5 产物 → client/dist/build/h5
-cd server && npm run build  # 服务端 → server/dist
+npm run build --workspace=server  # 服务端 → server/dist
 ```
 
-微信小程序：`npm run build:mp-weixin`（产物 `client/dist/build/mp-weixin`，用微信开发者工具上传）。
+微信小程序从仓库根目录运行 `npm run build:mp-weixin --workspace=client`，再将 `client/dist/build/mp-weixin` 导入微信开发者工具。小程序和 App 在构建环境通过 `VITE_API_BASE` 指定后端 API 地址。
 
 ## 3. 默认本地部署拓扑
 
@@ -34,8 +41,8 @@ Nginx（TLS / WebSocket 升级）
   └── /ws          → Node 服务端 WebSocket（升级头）
 ```
 
-- **单进程即可**：状态在内存（RoomService）+ SQLite 快照。≤100 并发房间无需 Redis。
-- 多主机扩展方案见 [ADR-0010](adr/0010-scale-out-deployment.md)。当前运行形态采用单个游戏进程，可将索引和档案生成隔离到同机子进程。共享房间写入和跨进程事件投递需要 ADR-0010 的后续阶段。
+- 默认模式在单个游戏进程内执行房间逻辑，通过 SQLite 保存快照。可以把索引和档案生成隔离到同机子进程。
+- 已实现的共享模式使用 PostgreSQL 租约和已提交事件支持跨进程写入与投递。请按第 6 节配置运行角色，并在放量前完成目标网络验收。 [架构决策](adr/0010-scale-out-deployment.md)
 - 探针：`GET /health/live` 返回进程存活状态。`GET /health/ready` 验证当前部署使用的数据库可访问。
 
 ## 4. 环境变量
@@ -71,30 +78,15 @@ Nginx（TLS / WebSocket 升级）
 
 ## 4.1 BYOK（玩家自带 API Key）使用引导
 
-**服务端零 Key 架构**：本项目不持有、不配置任何 LLM API Key（`config.ts` 无 key 类环境变量；`server/.env.example` 也没有）。每个玩家的 Key 只存自己的服务端设置，且：
+模型配置由用户在设置页维护。服务端加密保存 API Key，在调用模型时解密使用，`GET /api/settings` 省略 Key。多人房间的 Keeper 使用当前房主的模型配置，剧本访问与开局固定的版本关联。JWT 签名与 Key 加密派生共用 `JWT_SECRET`，轮换前需要安排现有会话和凭据的恢复。
 
-- **加密存储**：API Key 经 AES-256-GCM 加密落库（`settingsService`，派生自 `JWT_SECRET`）。
-- **永不下发**：`GET /api/settings` 一律省略 `apiKey` 字段，客户端只能写入不能读回。
-- **服务端代发**：AI 请求由服务端用**当前用户自己的 Key** 发出（`resolveAiConfig(userId)` → 四协议适配器）；多人房间的 KP 回合与 RAG 全程以**房主**的 Key/模型/剧本解析（成员无需配置）。
+1. 打开「设置 → AI 提供商」。
+2. 选择提供商使用的协议。支持 OpenAI Chat、OpenAI Responses、Anthropic Messages 和 Google Gemini 兼容协议。
+3. 使用协议默认 Base URL，或填写提供商要求的完整 URL。
+4. 填入自己的 API Key，选择或手动填写模型。
+5. 保存设置，运行「测试连接」。这个操作会调用真实提供商。
 
-**玩家配置步骤**（任一端 H5 / 小程序均可）：
-
-1. 打开 **设置 → AI 提供商**；
-2. 选**接入协议**（OpenAI 兼容 Chat / Responses / Anthropic / Google）；多数中转站选 OpenAI 兼容；
-3. **Base URL**：留空用协议默认值；自建/中转填完整地址（如 `https://api.openai.com/v1`）；
-4. **API Key**：填自己的 Key（password 框，仅存服务端不回显）；
-5. **模型**：点「刷新列表」实时拉取（带 Key 请求）或手动输入；
-6. 点**保存设置** → 点**测试连接**（调真实模型返回一句确认）→ ✓ 连接正常。
-
-**未配置时的表现**：
-
-- 协议未选 → 「请先在设置中配置 AI 协议」；模型未填 → 「请先在设置中选择或输入模型名称」；
-- Anthropic / Google 未填 Key → 「需要 API Key」；OpenAI 兼容本地端点（如 Ollama）可无 Key 运行；
-- 上述错误会以 toast/消息形式出现在设置页与游戏页，指引回设置补全。
-
-**离线试玩**：不配置任何 Key 也能完整跑通全部功能——`MOCK_AI=1` 启动后端进入确定性内置 AI（e2e 同款），适合本地体验/开发/CI（**生产禁用**）。
-
-**真实 Key 验证**：`e2e/byok-smoke.mjs`（自备 Key 冒烟：settings 加密存储 → GET 不回传 → models 实时拉取 → chat 真实返回），用法见脚本头注释。
+Anthropic 和 Google 需要 Key。出站模型、模型列表和嵌入请求会验证 URL，环回、私有和保留地址会被拒绝。需练习配置、导入和开局时，可使用 README 中的确定性 Keeper 启动方式。 [API 约定](api-contract.md#ai-endpoints) · [试玩](../README.md#快速开始)
 
 ## 5. 数据库
 
@@ -105,22 +97,18 @@ Nginx（TLS / WebSocket 升级）
 
 ## 6. 启动
 
+构建后，在生产环境通过服务管理器注入 `JWT_SECRET` 和所需凭据。以下命令从仓库根目录启动默认 SQLite 模式。
+
 ```bash
-# 生产（构建产物）
-# 通过服务管理器/安全环境注入强随机 JWT_SECRET（不要把密钥写入 shell 历史）
-cd server && NODE_ENV=production \
+NODE_ENV=production DEPLOYMENT_MODE=local \
   DATA_DIR=/var/lib/ai-coc-kp/data \
   UPLOADS_DIR=/var/lib/ai-coc-kp/uploads \
   RAG_DATA_DIR=/var/lib/ai-coc-kp/rag \
   DOSSIER_DATA_DIR=/var/lib/ai-coc-kp/dossiers \
-  node dist/server/src/app.js
-
-# 开发
-npm run dev:server   # :3000
-npm run dev:h5       # :5175（vite dev）
+  npm run start --workspace=server
 ```
 
-示例中的目录应由服务账号持有或可写。若生产环境未设置 `JWT_SECRET`，或仍使用开发默认值 `dev-secret-change-me`，服务会在监听端口前退出，不会接受请求。
+示例中的目录应由服务账号持有或可写。生产启动会拒绝空密钥和开发默认密钥。开发和模拟试玩见 [README](../README.md#快速开始)。
 
 ### 6.1 双网关账号预发布环境（#113）
 
@@ -135,7 +123,7 @@ NODE_ENV=production DEPLOYMENT_MODE=shared-accounts PORT=3000 npm run start --wo
 NODE_ENV=production DEPLOYMENT_MODE=shared-accounts PORT=3001 npm run start --workspace=server
 ```
 
-两个进程会在 HTTP 监听前串行初始化并验证 PostgreSQL 表结构、约束与服务角色权限。`GET /health/ready` 检查该数据库。路由范围与设置行为见 [API 契约](api-contract.md#11-实挂路由组一览与-serversrcappts-对齐9-组)。共享账号与本地 SQLite 各自持有用户和设置，存量迁移留给后续阶段。两网关需保持同一 `JWT_SECRET`，它同时用于 JWT 验证和 BYOK 密钥派生。修改它会使旧 token 和原加密 API Key 失效。
+两个进程会在 HTTP 监听前串行初始化并验证 PostgreSQL 表结构、约束与服务角色权限。`GET /health/ready` 检查该数据库。路由范围与设置行为见 [API 契约](api-contract.md#11-实挂路由组一览与-serversrcappts-对齐9-组)。共享账号与本地 SQLite 各自持有用户和设置。已有部署的存量迁移按离线切换流程执行。 [迁移与回滚演练](MIGRATION-REHEARSAL.md)两网关需保持同一 `JWT_SECRET`，它同时用于 JWT 验证和 BYOK 密钥派生。修改它会使旧 token 和原加密 API Key 失效。
 
 验证时，通过一个网关注册，在另一网关登录，再交叉使用 token 调用 `/api/auth/me` 和读写设置。重启其中任一网关后复查。仓库另提供双网关 HTTP 测试，把 **独立、可销毁** 的 PostgreSQL 测试库连接地址注入 `TEST_SHARED_ACCOUNTS_DATABASE_URL` 后运行 `npm run test --workspace=server -- sharedAccounts.test.ts`。测试角色需能在该库新建临时 schema，测试会写入模拟用户与设置。CI 使用独立的 PostgreSQL 16 容器运行该套件。
 
@@ -182,7 +170,7 @@ direct 实例失去房间租约后会重置该房间仍打开的 WebSocket 连�
 
 实时投递发现序号缺口时，网关可在原连接补发房间快照。每个网关同时最多为 16 个房间补发，满载时按房间轮转安排空出的名额。同一房间共用一次快照请求，单个补发快照上限为 2 MiB。快照不可用、超过上限或接收端出现背压时，通过现有重连流程恢复。
 
-共享模式仍处于受控预发布。扩大流量前需完成分布式的 30 分钟混合负载与独立的真实 BYOK 验证。见 [验收方案](scale-out-staging.md) 和 [结果](scale-out-staging-results.md)。
+扩大共享部署流量前，在目标网络完成分布式的 30 分钟混合负载，并用获批的账号、凭据和预算验证真实 BYOK。 [验收方案](scale-out-staging.md) · [已观测结果](scale-out-staging-results.md)
 
 ### 6.4 共享剧本准备进程（#116）
 
@@ -247,7 +235,7 @@ NODE_ENV=production DEPLOYMENT_MODE=shared-accounts STORY_PREPARATION_ENABLED=1 
 - [ ] 已决定是否允许默认开启的 `KP_WIRE_SAMPLING` 保存完整模型上下文；未批准留存时设置 `KP_WIRE_SAMPLING=0`
 - [ ] `npm run test:server` 全绿（用例数以当前 Vitest reporter/CI 输出为准）
 - [ ] `npm run test:client` 全绿（用例数以当前 Vitest reporter/CI 输出为准）
-- [ ] `npm run test:training:eval` 全绿（Node ≥24 的 node:test 自测）
+- [ ] `npm run test:training`、`npm run test:training:eval` 和 `node --test "e2e/staging/*.test.mjs"` 通过
 - [ ] `node e2e/h5.journey.mjs` 全绿（真实浏览器；以当前 runner 输出为准）
 - [ ] `node e2e/multiroom.journey.mjs` 全绿（双客户端房间链路；以当前 runner 输出为准）
 - [ ] `node e2e/rooms.journey.mjs` 全绿（双浏览器多人房间 UI 链路；以当前 runner 输出为准）
@@ -266,6 +254,8 @@ NODE_ENV=production DEPLOYMENT_MODE=shared-accounts STORY_PREPARATION_ENABLED=1 
 - **兼容性**：DB 映射（D-09）向后兼容旧文件系统数据（自动导入）；旧版以外部 id 命名的 RAG/档案 artifact 仍可按 JSON 元数据读取，并在重新索引/生成时迁移为 UUID 文件名；SQLite schema 通过有版本的增量迁移升级。
 
 ## 9. 安全基线（v2.0 NFR-M4）
+
+部署配置按本节核对。鉴权、路径和数据契约的实现位置见 [开发者指南](ONBOARDING-GUIDE.md#十二安全设计)。
 
 - JWT 认证（WS `?token=`，无效关 4001）
 - API Key AES-256-GCM 加密存储（GET settings 不回传）
