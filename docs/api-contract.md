@@ -1,13 +1,16 @@
-# API 契约（以代码为准的导览）
+# API 与 WebSocket 契约
 
-> 定位：本文只做「面」级导览——模块分组 + 端点存在性 + 指向实现的阅读入口；各端点的
-> 请求/响应形状、校验与语义以 `server/src/routes/*.ts` 及对应 service 实码为唯一权威，
-> 本文与代码不一致时以代码为准（发现漂移请改文档或提票，勿照文档改代码）。
-> 沿革：原 Electron `window.electronAPI`（见 `original/ai-trpg-web/src/env.d.ts`）的 IPC 面
-> 由 REST + WebSocket 实现，本文节编号沿用至今（§6/§7/§8 等退役节保留注记不重排）。
-> §10 安全约束是 D-09 红线文档：`pathSafety.ts` / `fileNames.ts` 等代码注释引用它，原文逐字节保留。
-> 公开端点包括 `POST /api/auth/register`、`POST /api/auth/login` 及健康探针（§12）。`GET /api/auth/me` 及其余所有 `/api/*` 端点均需要 `Authorization: Bearer <JWT>`。
-> 各部署模式的实挂路由组以 `server/src/app.ts` 为准，完整清单见 §11。
+本文是接口的阅读入口。端点的请求、响应和校验规则由 [服务端路由](../server/src/routes)、对应服务及 [共享类型](../shared/types)定义。
+
+| 需要对接 | 从这里开始 |
+| --- | --- |
+| 账号、设置与模型连接 | [账号](#1-auth新增task-2) · [模型接口](#ai-endpoints) |
+| 进入调查、发送行动或重连 | [房间帧](#websocket替代原-electron-onkpstream--kpstream) · [聊天行动回执](#聊天行动回执) · [聊天历史](#房间聊天记录) |
+| 接入不同部署模式 | [路由挂载](#11-实挂路由组一览与-serversrcappts-对齐9-组) · [健康探针](#12-健康探针) · [部署指南](DEPLOYMENT.md) |
+
+公开路由包括 `POST /api/auth/register`、`POST /api/auth/login` 及公开健康探针。`GET /api/auth/me` 与其余业务 API 需要 `Authorization: Bearer <JWT>`。房间操作还会检查相应的成员与房主权限。
+
+第 6、7 节保留旧路径的退役记录。第 10 节记录路径与数据安全约束。 [历史架构](history/ARCHITECTURE-MULTIPLAYER.md)
 
 ## 约定
 
@@ -38,6 +41,8 @@
 - 字段形状以 `shared/types/settings.ts` 为准（该文件注释声明镜像本节）；协议一等公民设计（protocol 取代 provider 两级模型）见 ADR-0003。
 - 实现：`server/src/routes/settings.routes.ts` + `services/settingsService.ts`（apiKey 服务端 AES-256 加密存储，GET 不回传）。
 - 两种部署模式均按登录账号读写设置。共享模式的 `PUT` 按字段合并 `ai` 与 `rag`，未提交的字段保留原值。同一账号的并发更新按事务顺序应用，同一字段以最后一次更新为准。本地模式用默认值填充未提交的非密钥字段。两种模式都在省略 `apiKey` 或提交空字符串、旧占位符 `***` 时保留已保存的密钥。
+
+<a id="ai-endpoints"></a>
 
 ## 3. AI（Task 2）
 
@@ -75,11 +80,11 @@
 
 支持回执的房间在 `room:state` 或 `room:sync:done` 中声明 `actionReceipts: true`。客户端为每次新聊天生成一个行动编号，并通过 `room:action {roomId,actionId,action}` 发送。编号允许 1–80 个 ASCII 字母、数字、下划线或短横线，按房间和登录账号隔离。消息内容必须是字符串，去除首尾空白后用于判定重试是否相同。相同编号和内容返回原消息编号及当前处理状态。同一编号改发其他内容返回 `action_conflict`。回执只发给提交请求的连接。
 
-- `room:action:result {roomId,actionId,status,messageId}` 表示已持久化。等待室聊天立即为 `completed`。进行中的行动先为 `pending`，KP 回合结果入库后为 `completed`。行动执行前发现作者已离开，或房间在处理前结束，则为 `cancelled`，保留原聊天记录。当前成员可以重发原动作查询自己的回执。
+- `room:action:result {roomId,actionId,status,messageId}` 在 `status` 为 `pending`、`completed` 或 `cancelled` 时确认持久化。等待室聊天立即为 `completed`。进行中的行动先为 `pending`，KP 回合结果入库后为 `completed`。行动执行前发现作者已离开，或房间在处理前结束，则为 `cancelled`，保留原聊天记录。当前成员可以重发原动作查询自己的回执。
 - `room:action:result {roomId,actionId,status,code,error}` 表示本次请求未得到接收确认。`rejected` 是权限、内容或编号冲突。`busy` 表示房间达到待处理上限。命令入口饱和时可能先返回忙碌，稍后重发原编号即可查询已有回执。`retry` 表示暂时无法确认结果。忙碌、回执丢失和暂时性错误后均可用原编号重试。固定的剧本版本暂时无法读取时，新行动收到 `story_unavailable`。已保存的回执仍可通过同一个编号查询。
 - 旧客户端省略 `actionId` 时仍收到消息回显及原有错误帧，每次提交视作新的聊天。新客户端连接未声明回执能力的服务端时也使用旧协议。旧聊天、结构化骰子消息和 `retry_kp` 的帧格式保持兼容。
 - 每个房间由一个权威实例执行。SQLite 和 PostgreSQL 均先提交聊天、回执和待处理状态，再广播回显。共享部署由持有 PostgreSQL 租约的 worker 执行，网关投递已提交的事件。房间重新载入时恢复待处理行动。回合结果与已处理状态一并提交。提交前的中断可能使 KP 请求重做。参见 ADR-0010。
-- 网关暂时无法取得命令结果时，客户端可以重发同一 `actionId`。启用租约的 direct 实例失去已订阅房间的租约时会重置连接，客户端重连后用最后应用的房间序号重新加入，再复用原行动编号。收到 `room_inactive` 时同样先重新加入房间，再重试原编号。
+- 独立网关的命令转发期限为 2.5 秒，包含成员查询、入队和等待结果。临时无法确认时会返回 `retry` 和 `storage_unavailable`，客户端可以重发同一 `actionId`。启用租约的 direct 实例失去已订阅房间的租约时会重置连接，客户端重连后用最后应用的房间序号重新加入，再复用原行动编号。收到 `room_inactive` 时同样先重新加入房间，再重试原编号。
 
 
 ### 房间聊天记录
@@ -187,7 +192,7 @@
 | 4 | `/api/stories` | `stories.routes.ts`（本地）、`sharedStories.routes.ts`（共享） | GET `/`、POST `/upload`、GET `/:id`、DELETE `/:id`；本地 GET `/:id/rag`，共享 GET `/:id/source` | §5 |
 | 5 | `/api/rag` | `rag.routes.ts` | GET `/health`、POST `/test-embedding`、POST `/index`、DELETE `/index/:scriptId`、POST `/query`、POST `/context`、GET `/stories`、GET `/index/:scriptId` | §8 |
 | 6 | `/api/dossier` | `dossier.routes.ts` | GET `/`、POST `/:scriptId/generate` | 档案 workflow（与 rag 并行）；叙述见 ONBOARDING-GUIDE §7 |
-| 7 | `/api/rooms` | `rooms.routes.ts` | POST `/`、GET `/`、POST `/solo`、GET `/solo`、POST `/join`、GET `/:id`、POST `/:id/start`・`/:id/end`・`/:id/character`・`/:id/ready`・`/:id/leave`・`/:id/transfer`、DELETE `/:id`、DELETE `/:id/members/:userId` | 房间治理 REST（帧协议见 §4） |
+| 7 | `/api/rooms` | `rooms.routes.ts` | POST `/`、GET `/`、POST `/solo`、GET `/solo`、POST `/join`、GET `/:id`、GET `/:id/history`、POST `/:id/start`・`/:id/end`・`/:id/character`・`/:id/ready`・`/:id/leave`・`/:id/transfer`、DELETE `/:id`、DELETE `/:id/members/:userId` | 房间治理 REST（帧协议见 §4） |
 | 8 | `/api/rooms` | `roomSettings.routes.ts` | PUT `/:id/settings` | 房间设置（turnWindowMs） |
 | 9 | `/api/characters` | `characters.routes.ts` | GET `/`、POST `/` | 角色卡存取 |
 
@@ -205,3 +210,7 @@
 |---|---|---|
 | GET | `/health/live` | 200 `{ "status": "ok" }`，进程可响应 |
 | GET | `/health/ready` | 数据库可访问时返回 200 `{ "status": "ready" }`，查询失败时返回 503 `{ "status": "unavailable" }` |
+
+### 受保护的 Keeper 指标
+
+`GET /health/keeper` 使用运维配置的 `KP_METRICS_TOKEN`，并通过 `Authorization: Bearer <token>` 请求。配置令牌后，direct 进程在主 HTTP 端口提供指标，独立房间 worker 可在 `KP_METRICS_PORT` 的 IPv4 回环端口提供指标。网关及凭据不匹配的请求返回 404。 [指标部署](DEPLOYMENT.md#keeper-容量与超时)

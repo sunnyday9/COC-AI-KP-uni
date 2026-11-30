@@ -11,6 +11,7 @@ import path from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
+import { isAcknowledgedActionStatus, observeActionResult } from './staging/action-results.mjs'
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
 import {
   createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
@@ -314,13 +315,7 @@ function applyFrame(person, frame, gateway) {
     person.seq = Math.max(person.seq, frame.seq)
   }
   if (frame.type === 'room:action:result') {
-    const arrivedAt = performance.now()
-    person.status.set(frame.actionId, { ...frame, arrivedAt, gateway })
-    const action = actions.get(frame.actionId)
-    if (action?.userId === person.id && ['pending', 'completed', 'cancelled'].includes(frame.status)) {
-      action.ack ??= arrivedAt - action.started
-      action.wireReceipts.push({ roomId: frame.roomId, status: frame.status, messageId: frame.messageId })
-    }
+    observeActionResult(person, actions.get(frame.actionId), frame, gateway, performance.now())
     return
   }
   if (frame.type !== 'room:event') return
@@ -484,12 +479,7 @@ async function admit(person, action, budgetMs, retry = true) {
       action.attempts++
       action.sent = true
       const result = await until(() => person.status.get(action.id), Math.min(2400, deadline - performance.now()), 'receipt_timeout').catch(() => null)
-      if (result) {
-        const ms = result.arrivedAt - action.started
-        action.replies.push({ status: result.status, code: result.code, ms })
-        if (['pending', 'completed', 'cancelled'].includes(result.status)) return result
-        if (result.status === 'rejected') return result
-      }
+      if (result && (isAcknowledgedActionStatus(result.status) || result.status === 'rejected')) return result
     }
     if (!retry) return
     await delay(150 + person.id % 113)
