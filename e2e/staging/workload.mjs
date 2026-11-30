@@ -1,27 +1,35 @@
-const referencePacedActionsPerSecond = 100
-const minimumFirstSendsInOneSecond = 90
-const maximumGapBetweenFirstSendsMs = 1000
+const referencePlayingRooms = 2500
+const referenceMultiplayerRooms = 2000
+const referenceIdleSockets = 500
+
+export const referenceOccupancy = Object.freeze({
+  openSockets: referencePlayingRooms + referenceMultiplayerRooms + referenceIdleSockets,
+  idleSockets: referenceIdleSockets,
+  playingRooms: referencePlayingRooms,
+  fullMultiplayerRooms: referenceMultiplayerRooms,
+  crossGatewayMultiplayerRooms: referenceMultiplayerRooms,
+  roomSubscriptions: referencePlayingRooms + referenceMultiplayerRooms,
+})
+
+export const referencePacing = Object.freeze({
+  durationSeconds: 1800,
+  actionsPerSecond: 100,
+  importsPerMinute: 2,
+  minimumFirstSendsPerSecond: 90,
+  maximumFirstSendGapMs: 1000,
+})
 
 const referenceMinimums = {
   metadataRows: 3_000_000,
   catalogOwners: 5000,
   largestLibrary: 250_000,
   warmupMs: 300_000,
-  pacedMs: 1_800_000,
-  pacedActions: 180_000,
-  pacedImports: 60,
+  pacedMs: referencePacing.durationSeconds * 1000,
+  pacedActions: referencePacing.durationSeconds * referencePacing.actionsPerSecond,
+  pacedImports: Math.ceil(referencePacing.durationSeconds * referencePacing.importsPerMinute / 60),
   burstImports: 20,
   burstActions: 500,
   reconnectClients: 1000,
-}
-
-const referenceOccupancy = {
-  openSockets: 5000,
-  idleSockets: 500,
-  playingRooms: 2500,
-  fullMultiplayerRooms: 2000,
-  crossGatewayMultiplayerRooms: 2000,
-  roomSubscriptions: 4500,
 }
 
 export function occupancy(clients, gatewayCount, openState) {
@@ -53,6 +61,24 @@ export function occupancy(clients, gatewayCount, openState) {
     roomSubscriptions: gateways.reduce((sum, gateway) => sum + gateway.rooms, 0),
     gateways,
   }
+}
+
+export function summarizeOccupancy(samples) {
+  return Object.fromEntries(['warmup', 'paced'].map((phase) => {
+    const observed = samples.filter((sample) => sample.phase === phase)
+    const range = (key) => observed.length
+      ? { min: Math.min(...observed.map((sample) => sample[key])), max: Math.max(...observed.map((sample) => sample[key])) }
+      : null
+    return [phase, {
+      samples: observed.length,
+      maxSampleGapMs: observed.length > 1 ? Math.max(...observed.slice(1).map((sample, index) => sample.t - observed[index].t)) : null,
+      openSockets: range('openSockets'),
+      playingRooms: range('playingRooms'),
+      crossGatewayMultiplayerRooms: range('crossGatewayMultiplayerRooms'),
+      samplesWithReferenceSocketAndRoomCounts: observed.filter((sample) =>
+        sample.openSockets === referenceOccupancy.openSockets && sample.playingRooms === referenceOccupancy.playingRooms).length,
+    }]
+  }))
 }
 
 export function createPacedRoomSelector(owners, seed, openState) {
@@ -182,18 +208,18 @@ export function referenceScorecard({ formats, preparedByFormat, actual, submissi
     preparationWorkers: equals(2, scope.pacedReadyReplicas?.preparationWorkers),
   }
   const pacedRates = {
-    actionOffersPerSecond: atLeast(referencePacedActionsPerSecond, actual.pacedActionOffersPerSecond),
-    importOffersPerMinute: atLeast(2, actual.pacedImportOffersPerMinute),
+    actionOffersPerSecond: atLeast(referencePacing.actionsPerSecond, actual.pacedActionOffersPerSecond),
+    importOffersPerMinute: atLeast(referencePacing.importsPerMinute, actual.pacedImportOffersPerMinute),
   }
   const submitted = {
     pacedActions: atLeast(referenceMinimums.pacedActions, submissions?.pacedActions?.withinWindow),
     pacedImports: atLeast(referenceMinimums.pacedImports, submissions?.pacedImports?.withinWindow),
     burstActions: atLeast(referenceMinimums.burstActions, submissions?.burstActions?.withinWindow),
     burstImports: atLeast(referenceMinimums.burstImports, submissions?.burstImports?.withinWindow),
-    pacedActionsPerSecond: atLeast(referencePacedActionsPerSecond, submissions?.pacedActions?.attemptedPerSecond),
-    pacedActionsPerObservedSecond: atLeast(minimumFirstSendsInOneSecond, submissions?.pacedActions?.minimumPerSecond),
-    pacedActionSendGapMs: atMost(maximumGapBetweenFirstSendsMs, submissions?.pacedActions?.longestGapMs),
-    pacedImportsPerMinute: atLeast(2, submissions?.pacedImports && submissions.pacedImports.attemptedPerSecond * 60),
+    pacedActionsPerSecond: atLeast(referencePacing.actionsPerSecond, submissions?.pacedActions?.attemptedPerSecond),
+    pacedActionsPerObservedSecond: atLeast(referencePacing.minimumFirstSendsPerSecond, submissions?.pacedActions?.minimumPerSecond),
+    pacedActionSendGapMs: atMost(referencePacing.maximumFirstSendGapMs, submissions?.pacedActions?.longestGapMs),
+    pacedImportsPerMinute: atLeast(referencePacing.importsPerMinute, submissions?.pacedImports && submissions.pacedImports.attemptedPerSecond * 60),
   }
   const peakRoomSubscriptions = samples.length ? samples.reduce((peak, sample) =>
     Math.max(peak, ...sample.gateways.map((gateway) => gateway.rooms)), 0) : null

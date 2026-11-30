@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
-  occupancy, pacedActionFailureCounts, referenceScorecard, summarizeClientWave,
+  occupancy, pacedActionFailureCounts, referenceScorecard, summarizeClientWave, summarizeOccupancy,
 } from './workload.mjs'
 
 const OPEN = 1
@@ -75,6 +75,28 @@ test('open sockets without verified playing rooms cannot fill the reference work
   assert.equal(referenceWorkload.counts.pacedMs.status, 'missed')
   assert.equal(referenceWorkload.status, 'missed')
   assert.equal(referenceAcceptance.status, 'unmeasured')
+})
+
+test('the occupancy summary and paced scorecard report the same reference targets', () => {
+  const evidence = referenceEvidence()
+  const sample = { ...evidence.initial, phase: 'paced', t: 0 }
+  const socketShortfall = { ...sample, openSockets: 4999, t: 1000 }
+  const roomShortfall = { ...sample, playingRooms: 2499, t: 2000 }
+  const samples = [sample, socketShortfall, roomShortfall]
+  const summary = summarizeOccupancy(samples)
+  const { referenceWorkload } = referenceScorecard({ ...evidence, pacedStart: sample, samples })
+  const { pacedStartOccupancy, pacedRates, submitted } = referenceWorkload
+
+  assert.equal(summary.paced.samplesWithReferenceSocketAndRoomCounts, 1)
+  assert.equal(summary.warmup.samplesWithReferenceSocketAndRoomCounts, 0)
+  assert.deepEqual(summary.paced.openSockets, { min: 4999, max: 5000 })
+  assert.deepEqual(summary.paced.playingRooms, { min: 2499, max: 2500 })
+  assert.equal(pacedStartOccupancy.openSockets.target, 5000)
+  assert.equal(pacedStartOccupancy.playingRooms.target, 2500)
+  assert.equal(pacedRates.actionOffersPerSecond.target, 100)
+  assert.equal(submitted.pacedActionsPerSecond.target, 100)
+  assert.equal(pacedRates.importOffersPerMinute.target, 2)
+  assert.equal(submitted.pacedImportsPerMinute.target, 2)
 })
 
 test('an aborted run cannot earn a reference workload pass', () => {
