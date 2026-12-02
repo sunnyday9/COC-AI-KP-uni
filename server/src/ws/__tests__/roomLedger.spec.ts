@@ -113,7 +113,8 @@ describe('RoomLedger 订阅簿', () => {
     let fanout: Promise<void> | undefined
     try {
       for (const { roomId, socket } of listeners) {
-        roomLedger.reserveGatewaySubscription(socket, roomId, ownerId)!.seq = 0
+        const subscription = roomLedger.reserveGatewaySubscription(socket, roomId, ownerId)!
+        roomLedger.confirmGatewaySubscription(subscription, 0)
       }
       fanout = runGatewayRoomFanout(lifetime.signal)
       await expect.poll(() => requests.length).toBe(16)
