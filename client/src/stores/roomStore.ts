@@ -55,11 +55,14 @@ export interface RoomMessageRecord {
   result?: DiceMessage['result']
 }
 
-type ChatRetryCause = 'busy' | 'uncertain'
+type ChatRetryCause = 'busy' | 'uncertain' | 'storage_unavailable'
+
+const STORAGE_RETRY_DELAYS_MS = [750, 1_500, 3_000, 5_000] as const
 
 interface PendingChat {
   message: RoomMessageRecord
   cause?: ChatRetryCause
+  storageRetries?: number
   /** A server snapshot can already contain the accepted message under its server ID. */
   outsideTranscript?: boolean
   timer?: ReturnType<typeof setTimeout>
@@ -361,7 +364,9 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
       case 'room:action:result': {
         if (frame.roomId !== roomId.value || !pendingChats.has(frame.actionId)) return
         if (frame.status === 'busy' || frame.status === 'retry') {
-          markChatForRetry(frame.actionId, frame.error, frame.status === 'busy' ? 'busy' : 'uncertain')
+          const storageUnavailable = frame.status === 'retry' && frame.code === 'storage_unavailable'
+          markChatForRetry(frame.actionId, frame.error,
+            frame.status === 'busy' ? 'busy' : storageUnavailable ? 'storage_unavailable' : 'uncertain')
         } else if (frame.status === 'rejected') {
           clearPendingChat(frame.actionId)
           awaitingKp.value = false
@@ -543,6 +548,34 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
   function markChatForRetry(actionId: string, reason: string, cause: ChatRetryCause): void {
     const pending = pendingChats.get(actionId)
     if (!pending) return
+    if (cause === 'storage_unavailable') {
+      if (pending.cause === 'storage_unavailable' && pending.timer !== undefined) return
+      const retries = pending.storageRetries ?? 0
+      const delay = STORAGE_RETRY_DELAYS_MS[retries]
+      if (delay !== undefined && roomId.value && connectionState.value === 'joined' && removedReason.value === null) {
+        clearTimeout(pending.timer)
+        const roomAtSchedule = roomId.value
+        const message = { ...pending.message, sendError: undefined }
+        const timer = setTimeout(() => {
+          const current = pendingChats.get(actionId)
+          if (!current || current.timer !== timer) return
+          if (roomId.value !== roomAtSchedule || connectionState.value !== 'joined' || removedReason.value !== null) {
+            pendingChats.set(actionId, { ...current, timer: undefined })
+            return
+          }
+          pendingChats.set(actionId, { ...current, storageRetries: retries + 1, timer: undefined })
+          sendPendingChat(actionId)
+        }, delay)
+        pendingChats.set(actionId, { ...pending, cause, message, timer })
+        if (!pending.outsideTranscript) {
+          const idx = messages.value.findIndex((entry) => entry.id === actionId)
+          if (idx >= 0) messages.value[idx] = message
+        }
+        awaitingKp.value = false
+        return
+      }
+      cause = 'uncertain'
+    }
     clearTimeout(pending.timer)
     const message = { ...pending.message, sendError: reason }
     pendingChats.set(actionId, { ...pending, cause, message, timer: undefined })
@@ -578,7 +611,7 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
 
   function retryPendingChat(actionId: string): void {
     const pending = pendingChats.get(actionId)
-    if (!actionReceipts || connectionState.value !== 'joined' || !pending?.cause) return
+    if (!actionReceipts || connectionState.value !== 'joined' || !pending?.cause || !pending.message.sendError) return
     awaitingKp.value = phase.value === 'playing' && !kpSetupRequired.value && !kpPauseReason.value
     sendPendingChat(actionId)
   }
