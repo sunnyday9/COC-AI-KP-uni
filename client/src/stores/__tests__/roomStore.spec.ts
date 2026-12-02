@@ -361,6 +361,91 @@ describe('roomStore', () => {
     expect(sentFrames().filter((frame) => frame.type === 'room:action')).toHaveLength(6)
   })
 
+  describe('storage retry lifecycle', () => {
+    async function joinWithReceipts(phase = 'lobby'): Promise<void> {
+      await joinAndSync()
+      emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: { ...SNAP0, phase }, actionReceipts: true })
+    }
+
+    function chatFrames(): Record<string, unknown>[] {
+      return sentFrames().filter((frame) => frame.type === 'room:action')
+    }
+
+    function storageUnavailable(actionId: unknown): void {
+      emitFrame({ type: 'room:action:result', roomId: 'room_x', actionId,
+        status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达。' })
+    }
+
+    it('keeps manual retry available when a room error interrupts backoff before a snapshot restores the room', async () => {
+      await joinWithReceipts()
+      store.sendChat('调查档案')
+      const original = chatFrames()[0]
+      storageUnavailable(original.actionId)
+      const otherMessages = ['调查门厅', '调查书房'].map((content, index) => ({
+        id: `other-${index}`, timestamp: 1, role: 'player', playerName: 'alice', content,
+      }))
+      for (const message of otherMessages) store.sendChat(message.content)
+      const submitted = chatFrames()
+      otherMessages.forEach((message, index) => {
+        emitFrame({ type: 'room:action:result', roomId: 'room_x', actionId: submitted[index + 1].actionId,
+          status: 'completed', messageId: message.id })
+      })
+      expect(sentFrames().filter((frame) => frame.type === 'room:sync')).toHaveLength(2)
+      emitFrame({ type: 'room:error', roomId: 'room_x', error: 'room operation unavailable' })
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(chatFrames()).toEqual(submitted)
+
+      emitFrame({ type: 'room:state', roomId: 'room_x', seq: 2, actionReceipts: true, kpTurnPending: false,
+        snapshot: { ...SNAP0, seq: 2, messages: otherMessages } })
+      expect(store.connectionState).toBe('joined')
+      expect(store.chatRetryNotices).toMatchObject([{ id: original.actionId, sendError: expect.any(String) }])
+      store.retryPendingChat(String(original.actionId))
+      expect(chatFrames()).toEqual([...submitted, original])
+    })
+
+    it('does not resend while the explicit room leave request is in flight', async () => {
+      await joinWithReceipts()
+      store.sendChat('调查门厅')
+      const original = chatFrames()[0]
+      storageUnavailable(original.actionId)
+      let finishLeave!: (response: { statusCode: number; data: { ok: boolean } }) => void
+      state.requestResponder = () => new Promise((resolve) => { finishLeave = resolve })
+      const leaving = store.leaveAndClear()
+      expect(state.requests.at(-1)).toMatchObject({ method: 'POST', url: expect.stringMatching(/rooms\/room_x\/leave$/) })
+      await vi.advanceTimersByTimeAsync(1_000)
+      const sentDuringLeave = chatFrames()
+      finishLeave({ statusCode: 200, data: { ok: true } })
+      await leaving
+
+      expect(store.connectionState).toBe('idle')
+      expect(sentDuringLeave).toEqual([original])
+    })
+
+    it('keeps Keeper progress visible when the retry echo precedes the pending receipt', async () => {
+      await joinWithReceipts('playing')
+      const content = '查看书架'
+      store.sendChat(content)
+      const original = chatFrames()[0]
+      storageUnavailable(original.actionId)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(chatFrames()).toEqual([original, original])
+
+      emitFrame({ type: 'room:event', roomId: 'room_x', seq: 1, eventType: 'message_appended', payload: {
+        actionId: original.actionId, author: { userId: 1, roleName: 'alice' },
+        message: { id: 'player-message', timestamp: 1, role: 'player', playerName: 'alice', content },
+      } })
+      emitFrame({ type: 'room:action:result', roomId: 'room_x', actionId: original.actionId,
+        status: 'pending', messageId: 'player-message' })
+      expect(store.awaitingKp).toBe(true)
+
+      emitFrame({ type: 'room:event', roomId: 'room_x', seq: 2, eventType: 'message_appended', payload: {
+        message: { id: 'keeper-message', timestamp: 2, role: 'kp', content: '书架后有一扇暗门。' },
+      } })
+      expect(store.awaitingKp).toBe(false)
+      expect(chatFrames()).toEqual([original, original])
+    })
+  })
+
   it('reconciles a Keeper reply delivered in the snapshot after the receipt', async () => {
     await joinAndSync()
     const playing = { ...SNAP0, phase: 'playing' }
