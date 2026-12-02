@@ -298,6 +298,69 @@ describe('roomStore', () => {
     expect(store.messages.map((message) => [message.id, !!message.pending])).toEqual([[expect.any(String), true], [echo.id, false]])
   })
 
+  it('automatically retries an unavailable chat with the same action on the joined socket', async () => {
+    await joinAndSync()
+    emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true })
+    store.sendChat('调查故障后的档案')
+    const action = sentFrames().at(-1)!
+    emitFrame({ type: 'room:action:result', roomId: 'room_x', actionId: action.actionId,
+      status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达。' })
+
+    expect(sentFrames().filter((frame) => frame.type === 'room:action')).toEqual([action])
+    await vi.advanceTimersByTimeAsync(1500)
+
+    expect(store.connectionState).toBe('joined')
+    expect(state.sockets).toHaveLength(1)
+    expect(sentFrames().filter((frame) => frame.type === 'room:action')).toEqual([action, action])
+  })
+
+  it.each(['receipt', 'echo'] as const)('cancels a scheduled storage retry on a late %s', async (confirmation) => {
+    await joinAndSync()
+    emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true })
+    const content = '查阅档案'
+    store.sendChat(content)
+    const action = sentFrames().at(-1)!
+    const retry = { type: 'room:action:result', roomId: 'room_x', actionId: action.actionId,
+      status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达。' }
+    emitFrame(retry)
+    if (confirmation === 'receipt') {
+      emitFrame({ type: 'room:action:result', roomId: 'room_x', actionId: action.actionId,
+        status: 'pending', messageId: 'accepted' })
+    } else {
+      emitFrame({ type: 'room:event', roomId: 'room_x', seq: 1, eventType: 'message_appended', payload: {
+        actionId: action.actionId, author: { userId: 1, roleName: 'alice' },
+        message: { id: 'accepted', timestamp: 1, role: 'player', playerName: 'alice', content },
+      } })
+    }
+    emitFrame(retry)
+    await vi.advanceTimersByTimeAsync(5500)
+
+    expect(sentFrames().filter((frame) => frame.type === 'room:action')).toEqual([action])
+    expect(store.messages.filter((message) => message.pending || message.sendError)).toEqual([])
+  })
+
+  it('offers manual retry once an unavailable chat exhausts four automatic retries', async () => {
+    await joinAndSync()
+    emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true })
+    store.sendChat('继续调查')
+    const action = sentFrames().at(-1)!
+    const retry = { type: 'room:action:result', roomId: 'room_x', actionId: action.actionId,
+      status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达。' }
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      emitFrame(retry)
+      await vi.advanceTimersByTimeAsync(5500)
+      expect(sentFrames().filter((frame) => frame.type === 'room:action')).toEqual(Array(attempt + 1).fill(action))
+    }
+    emitFrame(retry)
+    await vi.advanceTimersByTimeAsync(5500)
+
+    expect(sentFrames().filter((frame) => frame.type === 'room:action')).toHaveLength(5)
+    expect(store.messages.at(-1)).toMatchObject({ id: action.actionId, sendError: retry.error })
+    store.retryPendingChat(String(action.actionId))
+    expect(sentFrames().at(-1)).toEqual(action)
+    expect(sentFrames().filter((frame) => frame.type === 'room:action')).toHaveLength(6)
+  })
+
   it('reconciles a Keeper reply delivered in the snapshot after the receipt', async () => {
     await joinAndSync()
     const playing = { ...SNAP0, phase: 'playing' }
