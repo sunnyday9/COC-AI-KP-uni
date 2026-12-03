@@ -4,23 +4,22 @@ import {
 
 const PACED_RESPONSE_POLL_MS = 75
 
-export async function waitForPacedResponse(read, limitMs, {
-  now = () => Date.now(),
+export async function waitForPacedResponse(read, deadlineAt, {
+  now = () => performance.now(),
   pause = (delayMs) => new Promise((resolve) => setTimeout(resolve, delayMs)),
 } = {}) {
-  const deadline = now() + limitMs
-  while (now() < deadline) {
-    const response = await read(deadline)
+  while (now() < deadlineAt) {
+    const response = await read()
     if (response !== undefined) return response
 
-    const remainingMs = deadline - now()
+    const remainingMs = deadlineAt - now()
     if (remainingMs <= 0) break
     await pause(Math.min(PACED_RESPONSE_POLL_MS, remainingMs))
   }
 
   // A response may have arrived during the final sleep. The reader owns the
   // deadline filter so a receipt timestamped after the deadline is rejected.
-  return read(deadline)
+  return read()
 }
 
 export async function runPacedChat(action, { send, waitForResponse, pause, isConnected }) {
@@ -30,18 +29,20 @@ export async function runPacedChat(action, { send, waitForResponse, pause, isCon
   for (let i = 0; i <= STORAGE_RETRY_DELAYS_MS.length; i++) {
     if (!isConnected() || confirmed()) return
     const replyIndex = action.replies.length
-    if (!send()) return
+    const dispatchAt = send()
+    if (!Number.isFinite(dispatchAt)) return
+    const deadlineAt = dispatchAt + CHAT_CONFIRMATION_TIMEOUT_MS
     const reply = await waitForResponse(
-      (deadline) => {
+      () => {
         if (confirmed()) return { status: 'pending' }
         const candidate = action.replies[replyIndex]
         const receiptTime = action.started + candidate?.ms
-        if (Number.isFinite(deadline) && Number.isFinite(receiptTime) && receiptTime > deadline) {
+        if (Number.isFinite(receiptTime) && receiptTime > deadlineAt) {
           return undefined
         }
         return candidate
       },
-      CHAT_CONFIRMATION_TIMEOUT_MS,
+      deadlineAt,
     )
     const backoff = STORAGE_RETRY_DELAYS_MS[i]
     if (backoff === undefined || !isStorageUnavailable(reply) || !isConnected() || confirmed()) return

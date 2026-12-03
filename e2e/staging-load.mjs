@@ -452,13 +452,14 @@ async function performReconnect(person, gateway, phase, started, cursor) {
 }
 
 function send(person, action) {
-  if (runCancellation.signal.aborted || person.socket?.readyState !== WebSocket.OPEN) return false
-  person.status.delete(action.id)
+  if (runCancellation.signal.aborted || person.socket?.readyState !== WebSocket.OPEN) return
   const frame = JSON.stringify({
     type: 'room:action', roomId: action.room, actionId: action.id,
     action: { type: 'chat', payload: { content: 'I examine the archive ' + action.id } },
   })
   const dispatchAt = performance.now()
+  if (action.phase === 'paced' && dispatchAt > pacedObservationDeadline) return
+  person.status.delete(action.id)
   person.socket.send(frame)
   if (action.firstDispatchAt === undefined) {
     action.firstDispatchAt = dispatchAt
@@ -469,7 +470,7 @@ function send(person, action) {
   } else {
     action.firstRetryDispatchAt ??= dispatchAt
   }
-  return true
+  return dispatchAt
 }
 
 function offer(person, phase, suffix, scheduledAt = performance.now()) {
@@ -485,7 +486,7 @@ function offer(person, phase, suffix, scheduledAt = performance.now()) {
 async function admit(person, action, budgetMs, retry = true) {
   const deadline = performance.now() + budgetMs
   while (performance.now() < deadline) {
-    if (send(person, action)) {
+    if (send(person, action) !== undefined) {
       action.attempts++
       action.sent = true
       const result = await until(() => person.status.get(action.id), Math.min(2400, deadline - performance.now()), 'receipt_timeout').catch(() => null)
@@ -502,14 +503,15 @@ function admitPacedClientChat(person, action) {
     && performance.now() <= pacedObservationDeadline
   return runPacedChat(action, {
     send() {
-      if (!send(person, action)) return false
+      const dispatchAt = send(person, action)
+      if (dispatchAt === undefined) return
       action.attempts++
       action.sent = true
-      return true
+      return dispatchAt
     },
-    waitForResponse: (read, limitMs) => waitForPacedResponse(
-      (deadline) => isConnected() ? read(deadline) : { status: 'disconnected' },
-      limitMs,
+    waitForResponse: (read, deadline) => waitForPacedResponse(
+      () => isConnected() ? read() : { status: 'disconnected' },
+      deadline,
       { now: () => performance.now(), pause: delay },
     ),
     pause: delay,
@@ -587,7 +589,9 @@ async function sampleDatabase() {
           GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
         ) waits) AS wait_breakdown
     `)
-    const active = [...actions.values()].filter((a) => a.ack !== undefined && a.turn === undefined && a.terminal === undefined)
+    const active = [...actions.values()].filter((action) =>
+      action.ack !== undefined && action.turn === undefined && action.replayTurn === undefined && action.terminal === undefined,
+    )
     const oldestUnfinishedEchoMs = active.length ? t - active[0].started : null
     const socketCounts = gates.map((g, gateway) => {
       const connected = clients.filter((c) => c.gateway === gateway && c.socket?.readyState === WebSocket.OPEN)

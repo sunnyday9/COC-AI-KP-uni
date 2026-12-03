@@ -6,9 +6,9 @@ test('reads at the deadline after the last sleep and excludes responses timestam
   async function resolveAt(arrivalMs) {
     let elapsedMs = 0
     const reads = []
-    const response = await waitForPacedResponse((deadline) => {
-      reads.push({ elapsedMs, deadline })
-      if (elapsedMs >= deadline && arrivalMs <= deadline) return { ms: arrivalMs }
+    const response = await waitForPacedResponse(() => {
+      reads.push({ elapsedMs, deadline: 8_000 })
+      if (elapsedMs >= 8_000 && arrivalMs <= 8_000) return { ms: arrivalMs }
       return undefined
     }, 8_000, {
       now: () => elapsedMs,
@@ -44,13 +44,14 @@ test('filters timestamped replies against the absolute deadline when a start tim
       await runPacedChat(action, {
         send() {
           sends += 1
-          return true
+          return 100
         },
-        async waitForResponse(read) {
+        async waitForResponse(read, deadlineAt) {
           if (action.replies.length === 0) {
             action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: replyMs })
           }
-          return read(8_100)
+          assert.equal(deadlineAt, 8_100)
+          return read()
         },
         async pause() {},
         isConnected: () => true,
@@ -69,6 +70,7 @@ test('anchors the retry cutoff to dispatch time despite send overhead and timer 
     await t.test(name, async () => {
       let elapsedMs = 100
       let sends = 0
+      let replyAdded = false
       const action = { started: 100, replies: [] }
 
       await runPacedChat(action, {
@@ -79,14 +81,18 @@ test('anchors the retry cutoff to dispatch time despite send overhead and timer 
           return dispatchAt
         },
         async waitForResponse(read, deadlineAt) {
-          if (action.replies.length === 0) {
-            action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: replyMs })
+          const addReplyWhenArrived = () => {
+            if (!replyAdded && elapsedMs >= action.started + replyMs) {
+              action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: replyMs })
+              replyAdded = true
+            }
           }
           return waitForPacedResponse(read, deadlineAt, {
             now: () => elapsedMs,
             async pause(delayMs) {
               elapsedMs += delayMs
               if (elapsedMs + 1 >= deadlineAt) elapsedMs += 2
+              addReplyWhenArrived()
             },
           })
         },
@@ -118,10 +124,10 @@ test('retries storage-unavailable chat results with bounded delays until confirm
   await runPacedChat(action, {
     send() {
       sends += 1
-      return true
+      return 100
     },
-    async waitForResponse(read, timeoutMs) {
-      confirmationWindows.push(timeoutMs)
+    async waitForResponse(read, deadlineAt) {
+      confirmationWindows.push(deadlineAt)
       const response = responses.shift()
       action.replies.push(response)
       if (response.status === 'completed') action.ack = 7_500
@@ -135,7 +141,7 @@ test('retries storage-unavailable chat results with bounded delays until confirm
 
   assert.equal(sends, 5)
   assert.deepEqual(delays, [750, 1_500, 3_000, 5_000])
-  assert.deepEqual(confirmationWindows, Array(5).fill(8_000))
+  assert.deepEqual(confirmationWindows, Array(5).fill(8_100))
 })
 
 test('stops after four automatic backoffs when all five attempts are unavailable', async () => {
@@ -146,10 +152,10 @@ test('stops after four automatic backoffs when all five attempts are unavailable
   await runPacedChat(action, {
     send() {
       sends += 1
-      return true
+      return 100
     },
-    async waitForResponse(read, timeoutMs) {
-      assert.equal(timeoutMs, 8_000)
+    async waitForResponse(read, deadlineAt) {
+      assert.equal(deadlineAt, 8_100)
       action.replies.push({ status: 'retry', code: 'storage_unavailable' })
       return read()
     },
@@ -173,10 +179,10 @@ test('does not resend when a late receipt or echo arrives before the next attemp
       await runPacedChat(action, {
         send() {
           sends += 1
-          return true
+          return 100
         },
-        async waitForResponse(read, timeoutMs) {
-          assert.equal(timeoutMs, 8_000)
+        async waitForResponse(read, deadlineAt) {
+          assert.equal(deadlineAt, 8_100)
           action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: 2_500 })
           return read()
         },
@@ -210,10 +216,10 @@ test('does not automatically retry busy, unrelated retry, rejected, or timeout o
       await runPacedChat(action, {
         send() {
           sends += 1
-          return true
+          return 100
         },
-        async waitForResponse(read, timeoutMs) {
-          assert.equal(timeoutMs, 8_000)
+        async waitForResponse(read, deadlineAt) {
+          assert.equal(deadlineAt, 8_100)
           if (!reply) return undefined
           action.replies.push(reply)
           return read()
@@ -239,10 +245,10 @@ test('stops a storage retry when the original socket is no longer connected', as
   await runPacedChat(action, {
     send() {
       sends += 1
-      return true
+      return 100
     },
-    async waitForResponse(read, timeoutMs) {
-      assert.equal(timeoutMs, 8_000)
+    async waitForResponse(read, deadlineAt) {
+      assert.equal(deadlineAt, 8_100)
       action.replies.push({ status: 'retry', code: 'storage_unavailable' })
       connected = false
       return read()
