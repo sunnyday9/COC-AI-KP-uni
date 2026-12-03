@@ -1,6 +1,65 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { runPacedChat } from './paced-chat.mjs'
+import { runPacedChat, waitForPacedResponse } from './paced-chat.mjs'
+
+test('reads at the deadline after the last sleep and excludes responses timestamped after it', async () => {
+  async function resolveAt(arrivalMs) {
+    let elapsedMs = 0
+    const reads = []
+    const response = await waitForPacedResponse((deadline) => {
+      reads.push({ elapsedMs, deadline })
+      if (elapsedMs >= deadline && arrivalMs <= deadline) return { ms: arrivalMs }
+      return undefined
+    }, 8_000, {
+      now: () => elapsedMs,
+      async pause(delayMs) {
+        elapsedMs += delayMs
+      },
+    })
+    return { response, reads }
+  }
+
+  const beforeDeadline = await resolveAt(7_990)
+  assert.deepEqual(beforeDeadline.response, { ms: 7_990 })
+  assert.equal(beforeDeadline.reads.at(-1).elapsedMs, 8_000)
+
+  const afterDeadline = await resolveAt(8_001)
+  assert.equal(afterDeadline.response, undefined)
+  assert.equal(afterDeadline.reads.at(-1).elapsedMs, 8_000)
+  assert.ok(afterDeadline.reads.every(({ deadline }) => deadline === 8_000))
+})
+
+test('filters timestamped replies against the absolute deadline when a start time is available', async (t) => {
+  for (const { name, replyMs, expectedSends } of [
+    { name: '7990ms receipt', replyMs: 7_990, expectedSends: 2 },
+    { name: '8001ms receipt', replyMs: 8_001, expectedSends: 1 },
+  ]) {
+    await t.test(name, async () => {
+      const action = {
+        started: 100,
+        replies: [],
+      }
+      let sends = 0
+
+      await runPacedChat(action, {
+        send() {
+          sends += 1
+          return true
+        },
+        async waitForResponse(read) {
+          if (action.replies.length === 0) {
+            action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: replyMs })
+          }
+          return read(8_100)
+        },
+        async pause() {},
+        isConnected: () => true,
+      })
+
+      assert.equal(sends, expectedSends)
+    })
+  }
+})
 
 test('retries storage-unavailable chat results with bounded delays until confirmation', async () => {
   const action = { replies: [] }
@@ -65,7 +124,7 @@ test('stops after four automatic backoffs when all five attempts are unavailable
 })
 
 test('does not resend when a late receipt or echo arrives before the next attempt', async (t) => {
-  for (const confirmation of ['ack', 'echo']) {
+  for (const confirmation of ['ack', 'echo', 'replayEcho']) {
     await t.test(confirmation, async () => {
       const action = { replies: [] }
       const delays = []
