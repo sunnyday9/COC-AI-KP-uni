@@ -20,6 +20,7 @@ import { computed, ref, shallowReactive } from 'vue'
 import type { KpPauseReason, RoomPhase, RoomMemberInfo, RoomServerFrame, RoomSnapshot, RoomEventType, RoomEventPayloadMap, RoomMessageAppendedPayload, RoomStatePatchPayload, RoomMetaPayload, RoomRemovedReason } from '../../../shared/types/room'
 import type { Message, DiceMessage } from '../../../shared/types/game'
 import type { COCCharacterSheet } from '../../../shared/types/character'
+import { CHAT_CONFIRMATION_TIMEOUT_MS, isStorageUnavailable, STORAGE_RETRY_DELAYS_MS } from '../../../shared/constants/roomChatRetry'
 import { getBridge } from '../platform'
 
 export type RoomConnectionState = 'idle' | 'joining' | 'joined' | 'error'
@@ -37,7 +38,6 @@ let frameBridgeWired = false
 let frameBridgeOff: (() => void) | null = null
 let reconnectOff: (() => void) | null = null
 let pendingSeq = 0
-const CHAT_CONFIRMATION_TIMEOUT_MS = 8_000
 
 export interface RoomMessageRecord {
   id: string
@@ -56,8 +56,6 @@ export interface RoomMessageRecord {
 }
 
 type ChatRetryCause = 'busy' | 'uncertain' | 'storage_unavailable'
-
-const STORAGE_RETRY_DELAYS_MS = [750, 1_500, 3_000, 5_000] as const
 
 interface PendingChat {
   message: RoomMessageRecord
@@ -365,7 +363,7 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
       case 'room:action:result': {
         if (frame.roomId !== roomId.value || !pendingChats.has(frame.actionId)) return
         if (frame.status === 'busy' || frame.status === 'retry') {
-          const storageUnavailable = frame.status === 'retry' && frame.code === 'storage_unavailable'
+          const storageUnavailable = isStorageUnavailable(frame)
           markChatForRetry(frame.actionId, frame.error,
             frame.status === 'busy' ? 'busy' : storageUnavailable ? 'storage_unavailable' : 'uncertain')
         } else if (frame.status === 'rejected') {

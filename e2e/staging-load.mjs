@@ -12,6 +12,8 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { isAcknowledgedActionStatus, observeActionResult } from './staging/action-results.mjs'
+import { runPacedChat, waitForPacedResponse } from './staging/paced-chat.mjs'
+import { observePacedActions, PACED_OBSERVATION_GRACE_MS, recordActionDelivery } from './staging/paced-observation.mjs'
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
 import {
   createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
@@ -30,6 +32,8 @@ const keeperFixture = new URL('./staging/keeper.mjs', import.meta.url).href
 const profile = process.env.STAGING_PROFILE ?? 'local'
 assert(['local', 'reference'].includes(profile), 'Unknown STAGING_PROFILE')
 const reference = profile === 'reference'
+const pacedChatRetry = process.env.STAGING_PACED_CHAT_RETRY ?? 'single'
+assert(['single', 'client'].includes(pacedChatRetry), 'Unknown STAGING_PACED_CHAT_RETRY')
 const integer = (name, local, full, min, max) => {
   const value = Number(process.env['STAGING_' + name] ?? (reference ? full : local))
   assert(Number.isSafeInteger(value) && value >= min && value <= max, name + ' is out of range')
@@ -37,6 +41,7 @@ const integer = (name, local, full, min, max) => {
 }
 const config = {
   profile,
+  pacedChatRetry,
   seed: integer('SEED', 126, 126, 0, 2 ** 32 - 1),
   gateways: integer('GATEWAYS', 2, 6, 2, 12),
   roomWorkers: integer('ROOM_WORKERS', 2, 5, 2, 12),
@@ -120,6 +125,7 @@ const runCancellation = new AbortController()
 const scheduledCallbacks = new Map()
 const delay = (ms, options) => wait(ms, undefined, { ...options, signal: runCancellation.signal })
 let trafficStarted
+let pacedObservationDeadline
 let workloadWindows
 let clientWaveTargets
 let setupFailure
@@ -331,12 +337,11 @@ function applyFrame(person, frame, gateway) {
     person.events.set(frame.seq, frame)
   }
   const message = frame.payload?.message
-  if (frame.eventType === 'message_appended' && typeof message?.content === 'string') {
+  if (!previous && frame.eventType === 'message_appended' && typeof message?.content === 'string') {
     for (const [, id] of message.content.matchAll(/\b(load-[\w-]+)\b/g)) {
       const action = actions.get(id)
-      if (!action || action.room !== person.room) continue
-      if (message.role === 'player' && person.id === action.userId) action.echo ??= performance.now() - action.started
-      if (message.role === 'kp' && person.id === action.userId) action.turn ??= performance.now() - action.started
+      if (!action || action.room !== person.room || person.id !== action.userId) continue
+      recordActionDelivery(action, message.role, person.replaying, performance.now())
     }
   }
   if (frame.eventType === 'state_patch' && frame.payload?.path === 'kpPauseReason') {
@@ -447,20 +452,25 @@ async function performReconnect(person, gateway, phase, started, cursor) {
 }
 
 function send(person, action) {
-  if (runCancellation.signal.aborted || person.socket?.readyState !== WebSocket.OPEN) return false
-  person.status.delete(action.id)
+  if (runCancellation.signal.aborted || person.socket?.readyState !== WebSocket.OPEN) return
   const frame = JSON.stringify({
     type: 'room:action', roomId: action.room, actionId: action.id,
     action: { type: 'chat', payload: { content: 'I examine the archive ' + action.id } },
   })
   const dispatchAt = performance.now()
+  if (action.phase === 'paced' && dispatchAt > pacedObservationDeadline) return
+  person.status.delete(action.id)
   person.socket.send(frame)
-  action.firstDispatchAt ??= dispatchAt
-  if (action.phase === 'paced') {
-    action.sentSinceMixedMs = performance.now() - trafficStarted
-    action.sentGateway = person.gateway
+  if (action.firstDispatchAt === undefined) {
+    action.firstDispatchAt = dispatchAt
+    if (action.phase === 'paced') {
+      action.sentSinceMixedMs = dispatchAt - trafficStarted
+      action.sentGateway = person.gateway
+    }
+  } else {
+    action.firstRetryDispatchAt ??= dispatchAt
   }
-  return true
+  return dispatchAt
 }
 
 function offer(person, phase, suffix, scheduledAt = performance.now()) {
@@ -476,7 +486,7 @@ function offer(person, phase, suffix, scheduledAt = performance.now()) {
 async function admit(person, action, budgetMs, retry = true) {
   const deadline = performance.now() + budgetMs
   while (performance.now() < deadline) {
-    if (send(person, action)) {
+    if (send(person, action) !== undefined) {
       action.attempts++
       action.sent = true
       const result = await until(() => person.status.get(action.id), Math.min(2400, deadline - performance.now()), 'receipt_timeout').catch(() => null)
@@ -485,6 +495,28 @@ async function admit(person, action, budgetMs, retry = true) {
     if (!retry) return
     await delay(150 + person.id % 113)
   }
+}
+
+function admitPacedClientChat(person, action) {
+  const socket = person.socket
+  const isConnected = () => person.socket === socket && socket?.readyState === WebSocket.OPEN
+    && performance.now() <= pacedObservationDeadline
+  return runPacedChat(action, {
+    send() {
+      const dispatchAt = send(person, action)
+      if (dispatchAt === undefined) return
+      action.attempts++
+      action.sent = true
+      return dispatchAt
+    },
+    waitForResponse: (read, deadline) => waitForPacedResponse(
+      () => isConnected() ? read() : { status: 'disconnected' },
+      deadline,
+      { now: () => performance.now(), pause: delay },
+    ),
+    pause: delay,
+    isConnected,
+  })
 }
 
 function schedule(count, durationMs, run, first = performance.now()) {
@@ -557,7 +589,9 @@ async function sampleDatabase() {
           GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
         ) waits) AS wait_breakdown
     `)
-    const active = [...actions.values()].filter((a) => a.ack !== undefined && a.turn === undefined && a.terminal === undefined)
+    const active = [...actions.values()].filter((action) =>
+      action.ack !== undefined && action.turn === undefined && action.replayTurn === undefined && action.terminal === undefined,
+    )
     const oldestUnfinishedEchoMs = active.length ? t - active[0].started : null
     const socketCounts = gates.map((g, gateway) => {
       const connected = clients.filter((c) => c.gateway === gateway && c.socket?.readyState === WebSocket.OPEN)
@@ -759,9 +793,29 @@ async function reconcile() {
   }
 }
 
-function summarizeActions() {
+function summarizePacedClientDelivery(rows) {
+  const dispatched = rows.filter((row) => row.firstDispatchAt !== undefined)
+  const retried = dispatched.filter((row) => row.firstRetryDispatchAt !== undefined)
+  const fromFirstSend = (field) => percentile(dispatched.map((row) =>
+    row[field] === undefined ? undefined : row.started + row[field] - row.firstDispatchAt))
+  return {
+    firstSendWithoutReceipt: dispatched.filter((row) => row.ack === undefined ||
+      (row.firstRetryDispatchAt !== undefined && row.started + row.ack >= row.firstRetryDispatchAt)).length,
+    retriedActions: retried.length,
+    retrySends: retried.reduce((total, row) => total + row.attempts - 1, 0),
+    retriedWithReceipt: retried.filter((row) => row.ack !== undefined).length,
+    retriedLiveCompleted: retried.filter((row) => row.turn !== undefined).length,
+    replayedCompletions: dispatched.filter((row) => row.replayTurn !== undefined && row.turn === undefined).length,
+    durableCompletedWithoutLive: dispatched.filter((row) => row.durableStatus === 'completed' && row.turn === undefined).length,
+    fromFirstSend: {
+      receipt: fromFirstSend('ack'), echo: fromFirstSend('echo'), keeper: fromFirstSend('turn'),
+    },
+  }
+}
+
+function summarizeActions(pacedActions) {
   return Object.fromEntries(['warmup', 'paced', 'burst', 'recovery'].map((phase) => {
-    const rows = [...actions.values()].filter((action) => action.phase === phase)
+    const rows = phase === 'paced' ? pacedActions : [...actions.values()].filter((action) => action.phase === phase)
     const duration = phase === 'burst' ? 1 : phase === 'paced' ? config.pacedSec : phase === 'warmup' ? config.warmupSec : null
     const accepted = rows.filter((row) => row.ack !== undefined).length
     const liveCompleted = rows.filter((row) => row.turn !== undefined).length
@@ -783,6 +837,7 @@ function summarizeActions() {
       offeredPerSec: duration ? rows.length / duration : null, acceptedPerOfferSecond: duration ? accepted / duration : null,
       completedPerOfferSecond: duration ? liveCompleted / duration : null,
       firstResponseCodes, allResponseCodes,
+      ...(phase === 'paced' ? { clientDelivery: summarizePacedClientDelivery(rows) } : {}),
       sentWithoutResponse: rows.filter((row) => row.sent && row.replies.length === 0).length,
       admission: percentile(rows.map((r) => r.ack)),
       echo: percentile(rows.map((r) => r.echo)), keeper: percentile(rows.map((r) => r.turn)),
@@ -864,7 +919,7 @@ function recordWorkloadWindows(windowDefinitions) {
   })
 }
 
-function budgets() {
+function budgets(pacedActions) {
   const { summary, catalog: catalogSummary, reconnect, integrity } = report
   const result = (measured, passed) => measured ? (passed ? 'passed' : 'missed') : 'unmeasured'
   const latency = (value, p95, p99) => result(value.count, value.p95 <= p95 && value.p99 <= p99)
@@ -879,7 +934,6 @@ function budgets() {
   const mixedCatalog = catalog.filter((row) => row.phase === 'mixed')
   const pacedImports = imports.filter((row) => row.phase === 'paced')
   const failureRate = (offered, failed) => ({ offered, failed, budget: result(offered, failed / offered <= .005) })
-  const pacedActions = [...actions.values()].filter((action) => action.phase === 'paced')
   const actionFailures = pacedActionFailureCounts(pacedActions)
   report.pacedFailures = {
     actions: failureRate(actionFailures.offered, actionFailures.failed),
@@ -1033,7 +1087,10 @@ try {
     const limit = phase === 'paced' && preferred.id % 8 === 1 && (index + Math.floor(index / config.rooms)) % 5 === 0
     const action = offer(owner ?? preferred, phase, (limit ? 'limit-' : '') + phase + '-' + index, at)
     if (disruption) Object.assign(action, { plannedDisruption: disruption, scheduledUserId: preferred.id })
-    if (owner) return admit(owner, action, 2800, false)
+    if (owner) {
+      if (phase === 'paced' && config.pacedChatRetry === 'client') return admitPacedClientChat(owner, action)
+      return admit(owner, action, 2800, false)
+    }
   }, first)
   occupancyPhase = 'warmup'
   const warmupStarted = performance.now()
@@ -1052,6 +1109,8 @@ try {
   workload.pacedStart = sampleOccupancy(occupancyPhase, trafficStarted)
   pacedTransports.established = workload.pacedStart.openSockets
   const duration = config.pacedSec * 1000
+  pacedObservationDeadline = trafficStarted + duration + PACED_OBSERVATION_GRACE_MS
+  report.pacedObservation = { cutoffMs: pacedObservationDeadline, graceMs: PACED_OBSERVATION_GRACE_MS }
   const importBurstStart = trafficStarted + Math.floor(duration * .18)
   const importBurstDuration = Math.min(60000, Math.floor(duration * .35))
   const actionBurstStart = trafficStarted + Math.floor(duration * .22)
@@ -1105,6 +1164,7 @@ try {
   console.log('Reconciling receipts, room events, and preparation jobs')
   await Promise.allSettled(pendingTimers)
   await Promise.all([
+    waitForWindowEnd(pacedObservationDeadline),
     checkImports(imports.filter((row) => row.phase !== 'fixture'), 45000),
     waitForDurable([...actions.values()].filter((a) => a.ack !== undefined && a.terminal === undefined), 10000, 'final_pending_receipts'),
   ])
@@ -1125,7 +1185,11 @@ try {
   occupancyPhase = undefined
   report.setupFailure = setupFailure
   if (workloadWindows) recordWorkloadWindows(workloadWindows)
-  report.summary = summarizeActions()
+  if (report.pacedObservation) report.pacedObservation.observedThroughMs = performance.now()
+  const pacedActions = observePacedActions(
+    [...actions.values()].filter((action) => action.phase === 'paced'), pacedObservationDeadline,
+  )
+  report.summary = summarizeActions(pacedActions)
   report.capacity = capacities()
   report.reconnect = Object.fromEntries(['client_wave', 'gateway_restart', 'worker_failover'].map((phase) => {
     const rows = reconnects.filter((row) => row.phase === phase)
@@ -1150,7 +1214,7 @@ try {
   report.provider = { calls: provider.length, rateLimits: provider.filter((call) => call.rateLimit).length,
     serviceLatency: percentile(provider.map((call) => call.ms)) }
   report.assets = assets
-  report.budgets = budgets()
+  report.budgets = budgets(pacedActions)
   report.workload = { ...workload, sampledOccupancy: summarizeOccupancy(occupancySamples), ...referenceScorecard({
     ...workload, formats, samples: occupancySamples, scope: report.scope, setupFailure,
   }) }
