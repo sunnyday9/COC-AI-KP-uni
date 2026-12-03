@@ -12,6 +12,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { isAcknowledgedActionStatus, observeActionResult } from './staging/action-results.mjs'
+import { runPacedChat } from './staging/paced-chat.mjs'
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
 import {
   createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
@@ -30,6 +31,8 @@ const keeperFixture = new URL('./staging/keeper.mjs', import.meta.url).href
 const profile = process.env.STAGING_PROFILE ?? 'local'
 assert(['local', 'reference'].includes(profile), 'Unknown STAGING_PROFILE')
 const reference = profile === 'reference'
+const pacedChatRetry = process.env.STAGING_PACED_CHAT_RETRY ?? 'single'
+assert(['single', 'client'].includes(pacedChatRetry), 'Unknown STAGING_PACED_CHAT_RETRY')
 const integer = (name, local, full, min, max) => {
   const value = Number(process.env['STAGING_' + name] ?? (reference ? full : local))
   assert(Number.isSafeInteger(value) && value >= min && value <= max, name + ' is out of range')
@@ -37,6 +40,7 @@ const integer = (name, local, full, min, max) => {
 }
 const config = {
   profile,
+  pacedChatRetry,
   seed: integer('SEED', 126, 126, 0, 2 ** 32 - 1),
   gateways: integer('GATEWAYS', 2, 6, 2, 12),
   roomWorkers: integer('ROOM_WORKERS', 2, 5, 2, 12),
@@ -455,10 +459,14 @@ function send(person, action) {
   })
   const dispatchAt = performance.now()
   person.socket.send(frame)
-  action.firstDispatchAt ??= dispatchAt
-  if (action.phase === 'paced') {
-    action.sentSinceMixedMs = performance.now() - trafficStarted
-    action.sentGateway = person.gateway
+  if (action.firstDispatchAt === undefined) {
+    action.firstDispatchAt = dispatchAt
+    if (action.phase === 'paced') {
+      action.sentSinceMixedMs = dispatchAt - trafficStarted
+      action.sentGateway = person.gateway
+    }
+  } else {
+    action.firstRetryDispatchAt ??= dispatchAt
   }
   return true
 }
@@ -485,6 +493,26 @@ async function admit(person, action, budgetMs, retry = true) {
     if (!retry) return
     await delay(150 + person.id % 113)
   }
+}
+
+function admitPacedClientChat(person, action) {
+  const socket = person.socket
+  const isConnected = () => person.socket === socket && socket?.readyState === WebSocket.OPEN
+  return runPacedChat(action, {
+    send() {
+      if (!send(person, action)) return false
+      action.attempts++
+      action.sent = true
+      return true
+    },
+    waitForResponse: (read, limitMs) => until(
+      () => isConnected() ? read() : { status: 'disconnected' }, limitMs, 'receipt_timeout',
+    ).catch((error) => {
+      if (error.code !== 'receipt_timeout') throw error
+    }),
+    pause: delay,
+    isConnected,
+  })
 }
 
 function schedule(count, durationMs, run, first = performance.now()) {
@@ -759,6 +787,25 @@ async function reconcile() {
   }
 }
 
+function summarizePacedClientDelivery(rows) {
+  const dispatched = rows.filter((row) => row.firstDispatchAt !== undefined)
+  const retried = dispatched.filter((row) => row.firstRetryDispatchAt !== undefined)
+  const fromFirstSend = (field) => percentile(dispatched.map((row) =>
+    row[field] === undefined ? undefined : row.started + row[field] - row.firstDispatchAt))
+  return {
+    firstSendWithoutReceipt: dispatched.filter((row) => row.ack === undefined ||
+      (row.firstRetryDispatchAt !== undefined && row.started + row.ack >= row.firstRetryDispatchAt)).length,
+    retriedActions: retried.length,
+    retrySends: retried.reduce((total, row) => total + row.attempts - 1, 0),
+    retriedWithReceipt: retried.filter((row) => row.ack !== undefined).length,
+    retriedLiveCompleted: retried.filter((row) => row.turn !== undefined).length,
+    durableCompletedWithoutLive: dispatched.filter((row) => row.durableStatus === 'completed' && row.turn === undefined).length,
+    fromFirstSend: {
+      receipt: fromFirstSend('ack'), echo: fromFirstSend('echo'), keeper: fromFirstSend('turn'),
+    },
+  }
+}
+
 function summarizeActions() {
   return Object.fromEntries(['warmup', 'paced', 'burst', 'recovery'].map((phase) => {
     const rows = [...actions.values()].filter((action) => action.phase === phase)
@@ -783,6 +830,7 @@ function summarizeActions() {
       offeredPerSec: duration ? rows.length / duration : null, acceptedPerOfferSecond: duration ? accepted / duration : null,
       completedPerOfferSecond: duration ? liveCompleted / duration : null,
       firstResponseCodes, allResponseCodes,
+      ...(phase === 'paced' ? { clientDelivery: summarizePacedClientDelivery(rows) } : {}),
       sentWithoutResponse: rows.filter((row) => row.sent && row.replies.length === 0).length,
       admission: percentile(rows.map((r) => r.ack)),
       echo: percentile(rows.map((r) => r.echo)), keeper: percentile(rows.map((r) => r.turn)),
@@ -1033,7 +1081,10 @@ try {
     const limit = phase === 'paced' && preferred.id % 8 === 1 && (index + Math.floor(index / config.rooms)) % 5 === 0
     const action = offer(owner ?? preferred, phase, (limit ? 'limit-' : '') + phase + '-' + index, at)
     if (disruption) Object.assign(action, { plannedDisruption: disruption, scheduledUserId: preferred.id })
-    if (owner) return admit(owner, action, 2800, false)
+    if (owner) {
+      if (phase === 'paced' && config.pacedChatRetry === 'client') return admitPacedClientChat(owner, action)
+      return admit(owner, action, 2800, false)
+    }
   }, first)
   occupancyPhase = 'warmup'
   const warmupStarted = performance.now()
