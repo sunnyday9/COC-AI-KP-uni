@@ -55,11 +55,14 @@ export interface RoomMessageRecord {
   result?: DiceMessage['result']
 }
 
-type ChatRetryCause = 'busy' | 'uncertain'
+type ChatRetryCause = 'busy' | 'uncertain' | 'storage_unavailable'
+
+const STORAGE_RETRY_DELAYS_MS = [750, 1_500, 3_000, 5_000] as const
 
 interface PendingChat {
   message: RoomMessageRecord
   cause?: ChatRetryCause
+  storageRetries?: number
   /** A server snapshot can already contain the accepted message under its server ID. */
   outsideTranscript?: boolean
   timer?: ReturnType<typeof setTimeout>
@@ -101,6 +104,7 @@ export const useRoomStore = defineStore('room', () => {
   const historyError = ref('')
   let transcriptGeneration = 0
   let actionReceipts = false
+  let leavingRoom: { roomId: string } | null = null
   const pendingChats = shallowReactive(new Map<string, PendingChat>())
   const chatRetryNotices = computed(() => [...pendingChats.values()].flatMap(({ message, outsideTranscript }) =>
     outsideTranscript && message.sendError ? [message] : [],
@@ -320,7 +324,7 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
   function finishJoin(retryChats: boolean): void {
     connectionState.value = 'joined'
     errorMessage.value = ''
-    if (!retryChats || !actionReceipts) return
+    if (!retryChats || !actionReceipts || leavingRoom?.roomId === roomId.value) return
     for (const [actionId, pending] of pendingChats) {
       if (pending.cause !== 'busy') sendPendingChat(actionId)
     }
@@ -361,7 +365,9 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
       case 'room:action:result': {
         if (frame.roomId !== roomId.value || !pendingChats.has(frame.actionId)) return
         if (frame.status === 'busy' || frame.status === 'retry') {
-          markChatForRetry(frame.actionId, frame.error, frame.status === 'busy' ? 'busy' : 'uncertain')
+          const storageUnavailable = frame.status === 'retry' && frame.code === 'storage_unavailable'
+          markChatForRetry(frame.actionId, frame.error,
+            frame.status === 'busy' ? 'busy' : storageUnavailable ? 'storage_unavailable' : 'uncertain')
         } else if (frame.status === 'rejected') {
           clearPendingChat(frame.actionId)
           awaitingKp.value = false
@@ -417,6 +423,7 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
 
   /** 加入房间并等待全量快照。同一房间重连时保留待确认的聊天。 */
   async function joinRoom(rid: string): Promise<void> {
+    if (leavingRoom?.roomId === rid) return
     if (roomId.value === rid) {
       if (connectionState.value === 'joining' || connectionState.value === 'joined') return
     } else {
@@ -431,7 +438,7 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
       // 审查修复 #2：断线自动重连成功后重新订阅房间（服务端 socket 订阅已丢）
       reconnectOff = getBridge().onReconnect(() => {
         const rid2 = roomId.value
-        if (!rid2 || (connectionState.value !== 'joined' && connectionState.value !== 'joining')) return
+        if (!rid2 || leavingRoom?.roomId === rid2 || (connectionState.value !== 'joined' && connectionState.value !== 'joining')) return
         connectionState.value = 'joining'
         isSyncing.value = true
         try {
@@ -466,6 +473,7 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
 
   /** 离开房间：发送 room:leave → 清理本地状态。 */
   function leaveRoom(): void {
+    leavingRoom = null
     const rid = roomId.value
     if (rid) {
       try {
@@ -508,11 +516,17 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
   async function leaveAndClear(): Promise<void> {
     const rid = roomId.value
     if (rid) {
+      if (leavingRoom?.roomId === rid) return
+      const leaveToken = { roomId: rid }
+      leavingRoom = leaveToken
       try {
         await getBridge().roomLeave(rid)
       } catch {
         // 服务端失败不阻塞离开：本地照常清理（REST 是尽力而为）
       }
+      if (leavingRoom === leaveToken && roomId.value === rid) leaveRoom()
+      if (leavingRoom === leaveToken) leavingRoom = null
+      return
     }
     leaveRoom()
   }
@@ -543,6 +557,43 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
   function markChatForRetry(actionId: string, reason: string, cause: ChatRetryCause): void {
     const pending = pendingChats.get(actionId)
     if (!pending) return
+    if (cause === 'storage_unavailable') {
+      if (pending.cause === 'storage_unavailable' && pending.timer !== undefined) return
+      const retries = pending.storageRetries ?? 0
+      const delay = STORAGE_RETRY_DELAYS_MS[retries]
+      if (delay !== undefined && roomId.value && leavingRoom?.roomId !== roomId.value && connectionState.value === 'joined' && removedReason.value === null) {
+        clearTimeout(pending.timer)
+        const roomAtSchedule = roomId.value
+        const message = { ...pending.message, sendError: undefined }
+        const timer = setTimeout(() => {
+          const current = pendingChats.get(actionId)
+          if (!current || current.timer !== timer) return
+          if (roomId.value !== roomAtSchedule) {
+            pendingChats.set(actionId, { ...current, timer: undefined })
+            return
+          }
+          if (connectionState.value !== 'joined' || removedReason.value !== null || leavingRoom?.roomId === roomAtSchedule) {
+            if (connectionState.value === 'error' || connectionState.value === 'joining') {
+              markChatForRetry(actionId, reason, 'uncertain')
+            } else {
+              pendingChats.set(actionId, { ...current, timer: undefined })
+            }
+            return
+          }
+          pendingChats.set(actionId, { ...current, storageRetries: retries + 1, timer: undefined })
+          awaitingKp.value = phase.value === 'playing' && !kpSetupRequired.value && !kpPauseReason.value
+          sendPendingChat(actionId)
+        }, delay)
+        pendingChats.set(actionId, { ...pending, cause, message, timer })
+        if (!pending.outsideTranscript) {
+          const idx = messages.value.findIndex((entry) => entry.id === actionId)
+          if (idx >= 0) messages.value[idx] = message
+        }
+        awaitingKp.value = false
+        return
+      }
+      cause = 'uncertain'
+    }
     clearTimeout(pending.timer)
     const message = { ...pending.message, sendError: reason }
     pendingChats.set(actionId, { ...pending, cause, message, timer: undefined })
@@ -578,7 +629,7 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
 
   function retryPendingChat(actionId: string): void {
     const pending = pendingChats.get(actionId)
-    if (!actionReceipts || connectionState.value !== 'joined' || !pending?.cause) return
+    if (!actionReceipts || leavingRoom?.roomId === roomId.value || connectionState.value !== 'joined' || !pending?.cause || !pending.message.sendError) return
     awaitingKp.value = phase.value === 'playing' && !kpSetupRequired.value && !kpPauseReason.value
     sendPendingChat(actionId)
   }
