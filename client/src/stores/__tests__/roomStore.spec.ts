@@ -421,6 +421,25 @@ describe('roomStore', () => {
       expect(sentDuringLeave).toEqual([original])
     })
 
+    it('keeps the new room joined after an earlier leave request finishes', async () => {
+      await joinWithReceipts()
+      const respond = state.requestResponder!
+      let finishLeave!: (response: { statusCode: number; data: { ok: boolean } }) => void
+      state.requestResponder = (request) => request.url.endsWith('/room_x/leave')
+        ? new Promise((resolve) => { finishLeave = resolve })
+        : respond(request)
+      const leaving = store.leaveAndClear()
+
+      await store.joinRoom('room_y')
+      emitFrame({ type: 'room:state', roomId: 'room_y', seq: 0, snapshot: SNAP0, actionReceipts: true })
+      finishLeave({ statusCode: 200, data: { ok: true } })
+      await leaving
+
+      expect(store.roomId).toBe('room_y')
+      expect(store.connectionState).toBe('joined')
+      expect(sentFrames().filter((frame) => frame.type === 'room:leave')).toEqual([{ type: 'room:leave', roomId: 'room_x' }])
+    })
+
     it('keeps Keeper progress visible when the retry echo precedes the pending receipt', async () => {
       await joinWithReceipts('playing')
       const content = '查看书架'
