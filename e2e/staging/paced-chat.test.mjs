@@ -61,6 +61,46 @@ test('filters timestamped replies against the absolute deadline when a start tim
   }
 })
 
+test('anchors the retry cutoff to dispatch time despite send overhead and timer overshoot', async (t) => {
+  for (const { name, replyMs, expectedSends } of [
+    { name: '7990ms receipt', replyMs: 7_990, expectedSends: 2 },
+    { name: '8001ms receipt', replyMs: 8_001, expectedSends: 1 },
+  ]) {
+    await t.test(name, async () => {
+      let elapsedMs = 100
+      let sends = 0
+      const action = { started: 100, replies: [] }
+
+      await runPacedChat(action, {
+        send() {
+          const dispatchAt = elapsedMs
+          sends += 1
+          elapsedMs += 2
+          return dispatchAt
+        },
+        async waitForResponse(read, deadlineAt) {
+          if (action.replies.length === 0) {
+            action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: replyMs })
+          }
+          return waitForPacedResponse(read, deadlineAt, {
+            now: () => elapsedMs,
+            async pause(delayMs) {
+              elapsedMs += delayMs
+              if (elapsedMs + 1 >= deadlineAt) elapsedMs += 2
+            },
+          })
+        },
+        async pause(delayMs) {
+          elapsedMs += delayMs
+        },
+        isConnected: () => true,
+      })
+
+      assert.equal(sends, expectedSends)
+    })
+  }
+})
+
 test('retries storage-unavailable chat results with bounded delays until confirmation', async () => {
   const action = { replies: [] }
   const storageUnavailable = { status: 'retry', code: 'storage_unavailable' }
