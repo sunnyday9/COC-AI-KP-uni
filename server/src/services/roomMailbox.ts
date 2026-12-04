@@ -121,7 +121,7 @@ export async function withRoomRelayDeadline<T>(
 }
 
 export async function sendRoomCommand(
-  roomId: string, userId: number, command: unknown, pending: AbortSignal, expiresAt: number,
+  roomId: string, userId: number, command: unknown, pending: AbortSignal, expiresAt: number, onEnqueued?: () => void,
 ): Promise<unknown> {
   const raw = JSON.stringify(command)
   if (pending.aborted || Buffer.byteLength(raw) > commandBytes) throw new RoomRelayUnavailable()
@@ -156,6 +156,13 @@ export async function sendRoomCommand(
   })
   try {
     if (!await admitted) throw new RoomRelayUnavailable()
+    // inPostgresTransaction resolves only after COMMIT, so callers can safely
+    // release ordered admission without allowing a successor to overtake it.
+    try {
+      onEnqueued?.()
+    } catch (error) {
+      logger.warn('room command enqueue callback failed', { error: postgresError(error).message })
+    }
     return await waitForRoomCommandResult(requestId, pending)
   } finally {
     // A deleted command cannot be started. If already executing, the actor may

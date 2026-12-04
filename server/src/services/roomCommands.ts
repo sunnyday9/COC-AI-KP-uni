@@ -72,10 +72,11 @@ function call<K extends RoomCommandName>(
 
 async function relay<K extends RoomCommandName>(
   name: K, userId: number, roomId: string, args: CommandArgs<K>, signal: AbortSignal, expiresAt: number,
+  onEnqueued?: () => void,
 ): Promise<CommandResult<K>> {
   // Mailbox rows are written by authenticated server processes only. The worker
   // rechecks room membership and invokes the same domain handlers as direct mode.
-  return await sendRoomCommand(roomId, userId, { name, args }, signal, expiresAt) as CommandResult<K>
+  return await sendRoomCommand(roomId, userId, { name, args }, signal, expiresAt, onEnqueued) as CommandResult<K>
 }
 
 export async function routeRoomMutation<K extends RestCommand>(
@@ -97,11 +98,11 @@ export async function routeRoomInvite(userId: number, code: string, signal?: Abo
 }
 
 export async function routeSocketCommand<K extends SocketCommand>(
-  name: K, userId: number, roomId: string, args: CommandArgs<K>, signal?: AbortSignal,
+  name: K, userId: number, roomId: string, args: CommandArgs<K>, signal?: AbortSignal, onEnqueued?: () => void,
 ): Promise<CommandResult<K> | null> {
   return withRoomRelayDeadline<CommandResult<K> | null>(signal, async (pending, expiresAt) => {
     if (!await isRoomMember(roomId, userId)) return null
-    return await relay(name, userId, roomId, args, pending, expiresAt)
+    return await relay(name, userId, roomId, args, pending, expiresAt, onEnqueued)
   })
 }
 
