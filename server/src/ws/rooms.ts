@@ -145,7 +145,9 @@ function sendReplay(socket: WebSocket, roomId: string, seq: number, events: { se
 }
 
 /** 处理 room:action — 聊天（触发 KP 回合）/ 表态，串行入队（RoomService.enqueue）。 */
-export async function handleRoomAction(socket: WebSocket, userId: number, raw: unknown, signal?: AbortSignal): Promise<void> {
+export async function handleRoomAction(
+  socket: WebSocket, userId: number, raw: unknown, signal?: AbortSignal, onEnqueued?: () => void,
+): Promise<void> {
   const roomId = String((raw as { roomId?: unknown }).roomId ?? '')
   const action = (raw as { action?: unknown }).action as { type?: string; payload?: unknown } | undefined
   const actionId = (raw as { actionId?: unknown }).actionId
@@ -165,7 +167,7 @@ export async function handleRoomAction(socket: WebSocket, userId: number, raw: u
     }
     try {
       if (ROOM_RUNTIME === 'gateway') {
-        const result = await routeSocketCommand('chat', userId, roomId, [rawContent.trim(), actionId], signal)
+        const result = await routeSocketCommand('chat', userId, roomId, [rawContent.trim(), actionId], signal, onEnqueued)
         sendResult(result ?? { status: 'rejected', code: 'not_member', error: '你已不在该房间内。' })
         return
       }
