@@ -180,8 +180,28 @@ A separate instrumented 24-second run traced the PostgreSQL command mailbox. Of 
 
 Raw report identifiers are `aikp-126-worker-receipt-fixed-original-e006986acd5d41b1939b98629065bd09.json`, `aikp-126-worker-receipt-fixed-exact-e1b0d86caf7342b7b4148f2789c78b14.json` and `aikp-126-worker-receipt-mailbox-corrected-trace-55a791efea464ca3ad52b128f7123f19.json`.
 
+## Local gateway queue regression after PR #147
+
+[PR #147](https://github.com/sunnyday9/COC-AI-KP-uni/pull/147) landed at `ae948e457d3b52d03a1f1380033b383187952313` and passed [main CI](https://github.com/sunnyday9/COC-AI-KP-uni/actions/runs/47368018294). Independent local WebSocket and PostgreSQL checks covered admission order after COMMIT, room lifecycle frames, timeout and disconnect cleanup, and reuse of the 64-frame limit.
+
+The local comparison used 12 rooms, 24 real WebSockets, a mock Keeper, and a shared 90-second cutoff. Each scenario ran once before and once after the fix. In the single-worker-fault case, fault-window p95 from first dispatch to the start of gateway handling fell from 2,737.20 ms to 1.65 ms. The fixed run completed all 3,200 paced actions live by the cutoff with zero duplicate commits. End-to-end Keeper p95 was 2.49 s in the no-fault run and 2.57 s in the worker-fault run, above the 2 s target. [Issue handoff](https://github.com/sunnyday9/COC-AI-KP-uni/issues/126#issuecomment-7438445295)
+
+## Adaptive gateway polling experiment
+
+On the separate `codex/126-keeper-tail` branch, [the polling change](https://github.com/sunnyday9/COC-AI-KP-uni/commit/3351ee771a7a0c2996b9646c28f0d086f224f984) waits 35 ms after a pass advances a subscription. Passes with no advancement wait 75 ms. The experiment used instrumented 12-room no-fault runs based on `1a840c8` with the same synthetic delay distribution, 24 WebSockets, and a 90-second cutoff. Each configuration ran once.
+
+| Measurement | Original polling | Adaptive polling |
+| --- | ---: | ---: |
+| Keeper commit to gateway send p95 | 77.98 ms | 68.35 ms |
+| First send to live Keeper turn p95 | 2,403.51 ms | 2,376.25 ms |
+| Paced actions completed live | 3,200/3,200 | 3,200/3,200 |
+| Duplicate commits and sequence regressions | 0 | 0 |
+| Peak PostgreSQL connections | 32 | 35 |
+
+The end-to-end p95 still exceeded 2 s. Busy gateways poll more often with this change. Distributed database load and capacity remain unmeasured.
+
 ## Sign-off
 
 The reference deployment, its 30-minute mixed test, PostgreSQL host resource telemetry and the separately authorized live BYOK check remain unmeasured. The local runs exercise isolated PostgreSQL and S3 fixtures and cannot establish production capacity. See the [staging plan](scale-out-staging.md) for the target workload and budgets.
 
-Capacity acceptance remains open under [#126](https://github.com/sunnyday9/COC-AI-KP-uni/issues/126). At the tested runtime revision, the room recovery and replay findings [#127](https://github.com/sunnyday9/COC-AI-KP-uni/issues/127) through [#130](https://github.com/sunnyday9/COC-AI-KP-uni/issues/130) were open, including the P1 first-resume room dissolution case.
+Capacity acceptance remains open under [#126](https://github.com/sunnyday9/COC-AI-KP-uni/issues/126). The room recovery and replay findings [#127](https://github.com/sunnyday9/COC-AI-KP-uni/issues/127) through [#130](https://github.com/sunnyday9/COC-AI-KP-uni/issues/130) are closed.

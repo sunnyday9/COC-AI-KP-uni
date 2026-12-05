@@ -40,7 +40,7 @@ A source with incomplete preparation remains in the catalog without a playable v
 
 ## Run the fixture rehearsal
 
-Install the checkout dependencies. Provision two new loopback PostgreSQL databases named with the `aikp_migration_` prefix and two private loopback object buckets whose names contain `migration`. Set `MIGRATION_FIXTURE_DB`, `MIGRATION_RESTORE_DB`, `STORY_S3_BUCKET`, `MIGRATION_RESTORE_BUCKET`, `STORY_S3_ENDPOINT`, `STORY_S3_REGION` and the matching AWS SDK credentials. Put the matching PostgreSQL client utilities on the path. The Windows WSL fixture can instead set `MIGRATION_PG_WSL_ROOT` to the isolated fixture root containing the PostgreSQL 16 client and libraries. Use a network reserved for fixture apps, and reserve the two consecutive HTTP ports starting at `MIGRATION_APP_PORT` (default 19425).
+Install the checkout dependencies. Provision two new loopback PostgreSQL databases named with the `aikp_migration_` prefix and two private loopback object buckets whose names contain `migration`. Set `MIGRATION_FIXTURE_DB`, `MIGRATION_RESTORE_DB`, `STORY_S3_BUCKET`, `MIGRATION_RESTORE_BUCKET`, `STORY_S3_ENDPOINT`, `STORY_S3_REGION` and the matching AWS SDK credentials. Put the PostgreSQL client utilities `pg_dump` and `pg_restore` on the path. Check their versions before starting the rehearsal. The Windows WSL fixture can instead set `MIGRATION_PG_WSL_ROOT` to the isolated fixture root containing the PostgreSQL 16 client and libraries. Use a network reserved for fixture apps, and reserve the two consecutive HTTP ports starting at `MIGRATION_APP_PORT` (default 19425).
 
 ```sh
 node --import tsx e2e/migration.rehearsal.mjs
@@ -56,3 +56,5 @@ The PostgreSQL 16 and SeaweedFS rehearsal transferred 3 accounts, 1 encrypted se
 The later checkpoint contained 19 objects. Its restored multiplayer history contained 136 messages. The restored application returned the new account, settings and private upload and returned the same completed receipt when the post-cutover action was retried.
 
 The same fixture rehearsal was rerun on runtime revision `9e83b513dddec99be344d544dad425111c07d2ef` on 2026-11-27. The idempotent import, corruption and conflict checks, matched restore and post-cutover reads and writes passed with the counts above. This result applies to the disposable fixture. Rehearse with a matched snapshot of the deployment being migrated before scheduling its cutover.
+
+A local rerun on `main` at `ae948e457d3b52d03a1f1380033b383187952313` passed on 2026-12-05 with PostgreSQL 16.15 and SeaweedFS. It reproduced the import counts, recovered the post-cutover account, settings, private upload and room action, and returned the original `completed` receipt and `messageId` when the client resent the same `actionId` over WebSocket. PostgreSQL stopped and the fixture application ports and temporary storage were released. [Rerun handoff](https://github.com/sunnyday9/COC-AI-KP-uni/issues/111#issuecomment-7440789698)
