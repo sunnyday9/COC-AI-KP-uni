@@ -112,6 +112,7 @@ export async function runGatewayRoomFanout(signal: AbortSignal): Promise<void> {
   const recovering = new Set<string>()
   let lastRecoveryRoom: string | undefined
   while (!signal.aborted) {
+    let advancedSubscription = false
     const activeRooms = gatewayRoomIds(lastRecoveryRoom)
     for (let first = 0; first < activeRooms.length && !signal.aborted; first += 16) {
       const page = activeRooms.slice(first, first + 16).flatMap((roomId) => {
@@ -152,7 +153,10 @@ export async function runGatewayRoomFanout(signal: AbortSignal): Promise<void> {
               if (socket.readyState !== 1) break
               deliveredSeq = event.seq
             }
-            if (deliveredSeq > seq) advanceGatewaySubscription(subscription, deliveredSeq)
+            if (deliveredSeq > seq) {
+              advanceGatewaySubscription(subscription, deliveredSeq)
+              advancedSubscription = true
+            }
           }
           if (gaps.length && recovering.size < MAX_CONCURRENT_GAP_RECOVERIES && !recovering.has(roomId)) {
             lastRecoveryRoom = roomId
@@ -164,6 +168,6 @@ export async function runGatewayRoomFanout(signal: AbortSignal): Promise<void> {
         logger.warn('Gateway room fanout unavailable', { error: errorMessage(error) })
       }
     }
-    await delay(75, undefined, { signal }).catch(() => {})
+    await delay(advancedSubscription ? 35 : 75, undefined, { signal }).catch(() => {})
   }
 }
