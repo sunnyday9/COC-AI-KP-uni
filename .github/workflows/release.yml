@@ -5,7 +5,11 @@ on:
     tags: ['v*']
 
 permissions:
+  actions: read
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
 
 jobs:
   build-and-release:
@@ -13,22 +17,58 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
 
+      - name: Verify tag and client version
+        run: |
+          node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs'
+
+          // Uni-app's manifest includes comments, so read its version field directly.
+          const manifest = readFileSync('client/src/manifest.json', 'utf8')
+          const version = manifest.match(/^\s*"versionName"\s*:\s*"([^"]+)"/m)?.[1]
+          const tag = process.env.GITHUB_REF_NAME
+          if (!version || tag !== 'v' + version) {
+            throw new Error('Release tag ' + tag + ' differs from client version ' + (version ?? 'missing'))
+          }
+          console.log('Client version matches ' + tag)
+          NODE
+
+      - name: Require successful CI on main for the tagged commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit="$(git rev-parse HEAD)"
+          conclusion="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml \
+            --branch main --event push --commit "$commit" --limit 1 \
+            --json conclusion --jq '.[0].conclusion // ""')"
+          if [ "$conclusion" != success ]; then
+            echo "::error::Wait for successful main CI on $commit before publishing. CI conclusion: ${conclusion:-none}."
+            exit 1
+          fi
+          echo "Main CI passed for $commit"
+
       - name: Install dependencies
-        # onnxruntime-node postinstall 下载 GPU 二进制偶发 ECONNRESET → 重试 3 次
+        # Match CI's CPU-only install on the hosted runner.
+        env:
+          npm_config_fund: 'false'
+          ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip'
         run: |
           for i in 1 2 3; do
             if npm ci; then exit 0; fi
             echo "npm ci attempt $i failed, retrying..."
             if [ "$i" -lt 3 ]; then sleep 5; fi
           done
-          echo "npm ci failed after 3 attempts" >&2
           exit 1
+
+      - name: Build server
+        run: npm run build --workspace=server
 
       - name: Build H5
         run: npm run build:h5
@@ -39,10 +79,13 @@ jobs:
 
       - name: Package release assets
         run: |
+          test -s client/dist/build/h5/index.html
+          test -s client/dist/build/mp-weixin/app.json
           mkdir -p dist-artifacts
           (cd client/dist/build/h5 && zip -qr ../../../../dist-artifacts/aikp-h5.zip .)
           (cd client/dist/build/mp-weixin && zip -qr ../../../../dist-artifacts/aikp-mp-weixin.zip .)
-          ls -lh dist-artifacts
+          unzip -tq dist-artifacts/aikp-h5.zip
+          unzip -tq dist-artifacts/aikp-mp-weixin.zip
 
       - name: Create or update GitHub Release
         env:
@@ -51,5 +94,12 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" dist-artifacts/*.zip --clobber
           else
-            gh release create "$GITHUB_REF_NAME" dist-artifacts/*.zip --generate-notes
+            notes="docs/releases/$GITHUB_REF_NAME.md"
+            if [ -f "$notes" ]; then
+              notes_args=(--notes-file "$notes")
+            else
+              notes_args=(--generate-notes)
+            fi
+            gh release create "$GITHUB_REF_NAME" dist-artifacts/*.zip \
+              --verify-tag --title "AI-COC-KP $GITHUB_REF_NAME" "${notes_args[@]}"
           fi
