@@ -6,6 +6,7 @@ This plan defines the reference workload and initial acceptance budgets for [#12
 | --- | --- |
 | Verify the measurement code without provisioning services | Run `node --test "e2e/staging/*.test.mjs"` |
 | Reproduce a small workload with synthetic accounts and isolated fixtures | [Local generator](#running-the-synthetic-load-generator) |
+| Check two explicit gateway replicas from a separate process | [Shared staging preflight](staging-preflight.md) |
 | Prepare target-network traffic, lifecycle controls and telemetry | [Distributed runner inputs](#preparing-the-distributed-runner) and [reference deployment](#reference-deployment) |
 | Review prior evidence or sign off a run | [Measured results](scale-out-staging-results.md) and [budgets](#initial-acceptance-budgets) |
 
