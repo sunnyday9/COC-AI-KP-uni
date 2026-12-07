@@ -1,0 +1,103 @@
+name: aikp-local-staging
+
+x-app: &app
+  image: aikp-local-staging:${AIKP_STAGING_REVISION:?run npm run staging:docker}
+  pull_policy: never
+
+x-gateway: &gateway
+  <<: *app
+  command: ["node", "server/dist/server/src/app.js"]
+  restart: unless-stopped
+  environment: &gateway-env
+    NODE_ENV: production
+    PORT: "3000"
+    MOCK_AI: "1"
+    DEPLOYMENT_MODE: shared-accounts
+    ENABLE_SHARED_ROOMS: "1"
+    ENABLE_ROOM_WORKER_FAILOVER: "1"
+    ROOM_RUNTIME: gateway
+    SHARED_ROOM_FIXTURE_DIR: /app/story-fixtures
+    DATABASE_URL: postgresql://aikp:${AIKP_STAGING_DB_PASSWORD:?run npm run staging:docker}@postgres:5432/aikp_staging
+    JWT_SECRET: ${AIKP_STAGING_JWT_SECRET:?run npm run staging:docker}
+  depends_on:
+    postgres:
+      condition: service_healthy
+  healthcheck:
+    test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health/ready').then(r=>{process.exitCode=r.ok?0:1}).catch(()=>{process.exitCode=1})"]
+    interval: 5s
+    timeout: 3s
+    retries: 12
+
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aikp
+      POSTGRES_DB: aikp_staging
+      POSTGRES_PASSWORD: ${AIKP_STAGING_DB_PASSWORD:?run npm run staging:docker}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "aikp", "-d", "aikp_staging"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+  gateway-a:
+    <<: *gateway
+    build:
+      context: ../..
+      dockerfile: deploy/local-staging/Dockerfile
+  gateway-b:
+    <<: *gateway
+  room-worker:
+    <<: *app
+    command: ["node", "server/dist/server/src/app.js"]
+    restart: unless-stopped
+    environment:
+      <<: *gateway-env
+      ROOM_RUNTIME: worker
+    depends_on:
+      postgres:
+        condition: service_healthy
+  edge:
+    <<: *app
+    command: ["node", "deploy/local-staging/tls-edge.mjs"]
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1::3443"
+      - "127.0.0.1::3444"
+    volumes:
+      - type: bind
+        source: ${AIKP_STAGING_HOME:?run npm run staging:docker}/tls
+        target: /tls
+        read_only: true
+  generator:
+    <<: *app
+    command: ["node", "deploy/local-staging/generator.mjs"]
+    environment:
+      NODE_EXTRA_CA_CERTS: /tls/cert.pem
+      AIKP_STAGING_REVISION: ${AIKP_STAGING_REVISION:?run npm run staging:docker}
+      AIKP_STAGING_OWNER_PASSWORD: ${AIKP_STAGING_OWNER_PASSWORD:?run npm run staging:docker}
+      STAGING_PREFLIGHT_USERNAME: staging_probe
+      STAGING_PREFLIGHT_PASSWORD: ${AIKP_STAGING_PROBE_PASSWORD:?run npm run staging:docker}
+    depends_on:
+      edge:
+        condition: service_started
+      gateway-a:
+        condition: service_healthy
+      gateway-b:
+        condition: service_healthy
+      room-worker:
+        condition: service_started
+    volumes:
+      - type: bind
+        source: ${AIKP_STAGING_HOME:?run npm run staging:docker}/tls
+        target: /tls
+        read_only: true
+      - type: bind
+        source: ${AIKP_STAGING_HOME:?run npm run staging:docker}/reports
+        target: /reports
+
+volumes:
+  database:

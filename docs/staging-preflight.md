@@ -2,6 +2,32 @@
 
 The preflight checks HTTP readiness, login, the WebSocket handshake, and a verified snapshot of the same room through two gateway origins. It requires both sockets to remain open at the end and both logins to resolve to the same account. The room may be a lobby.
 
+## Keep a local deployment in Docker Desktop
+
+With Docker Desktop running, build, create, and test the project from the repository root. The setup uses Git for Windows OpenSSL by default. On other hosts, make OpenSSL available or set `AIKP_OPENSSL`.
+
+```powershell
+npm run staging:docker
+```
+
+Open Docker Desktop's **Containers** view and find **aikp-local-staging**. Use the project controls to stop or start its containers. The PostgreSQL volume preserves the synthetic account data and room. The generator runs a preflight when it starts and exits with the result. An exit code of zero is expected. Open the generator's logs to see the latest result. When an existing room's subscription is temporarily rejected after restart, the generator retries within a bounded window and records the attempts in `reports/run.json`.
+
+Find both published ports in the `edge` container's **Ports** column, or run `docker port aikp-local-staging-edge-1`. Docker assigns the host ports on IPv4 loopback. Append `/health/ready` to each HTTPS origin for a readiness check. The generator trusts the local certificate automatically. On Windows, the setup stores configuration and reports under `%LOCALAPPDATA%/AI-COC-KP/docker-local-staging/`. Use `tls/cert.pem` from that directory for command-line HTTPS checks. The preflight writes `reports/preflight.json` and `reports/run.json`.
+
+This project runs a synthetic lobby with a mock Keeper. Use the temporary rehearsal below to check that the probe identifies an unavailable gateway and succeeds after its replacement.
+
+## Start and test the local deployment
+
+Run Docker locally, install the locked dependencies with `npm ci`, and make OpenSSL available. Git for Windows includes OpenSSL at its default installation path. Set `AIKP_OPENSSL` to use a different executable.
+
+```powershell
+npm run staging:local
+```
+
+This command starts a disposable PostgreSQL 16 container, two gateways, and one worker with a mock Keeper. It creates synthetic accounts and one lobby. A separate generator runs the same preflight over HTTPS and WSS. The command drains gateway B and restarts it at the original address. The expected probe exit codes are 0, 1, and 0. Child services and the PostgreSQL container stop after the rehearsal. The generator trusts the temporary certificate for this run.
+
+Read the printed path to `verification.json` and the three probe JSON files. The command places the report directory in the system temporary directory by default. Pass `-- --output <new-directory>` to choose a location. For a PostgreSQL fixture you already manage, use the manual entry below.
+
 ## Run the local rehearsal
 
 Use Node 24 and install the repository's locked dependencies with `npm ci`. Supply a new PostgreSQL 16 fixture on IPv4 loopback. The database and its role use the same `stage126_<10 hex digits>` name, and the `public` schema starts empty. Use a fresh database for every run. This example uses a disposable Docker container. The launcher also accepts a PostgreSQL fixture started by another local tool.
