@@ -30,10 +30,14 @@
     "playwright-core": "^1.62.1"
   },
   "overrides": {
-    "adm-zip": "0.6.0",
+    "adm-zip": "0.6.1",
     "epub2": {
-      "adm-zip": "0.6.0"
+      "adm-zip": "0.6.1"
     },
+    "express@5": {
+      "body-parser": "2.4.0"
+    },
+    "proxy-addr": "2.0.8",
     "sharp": "0.35.4",
     "@huggingface/transformers": {
       "sharp": "0.35.4"
