@@ -19,6 +19,7 @@
     "test:training:eval": "node --import ./training/eval/register-ts.ts --test \"training/eval/test/*.test.ts\"",
     "export:kp-context": "npm run export --workspace=training --",
     "test:e2e:h5": "node e2e/h5.journey.mjs",
+    "staging:local": "node e2e/staging-local.mjs",
     "test:all": "npm run test --workspace=server && npm run test --workspace=client && npm run test --workspace=training && npm run test:training:eval"
   },
   "engines": {
