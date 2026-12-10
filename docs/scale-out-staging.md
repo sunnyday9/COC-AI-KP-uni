@@ -51,6 +51,59 @@ Sample query pressure and process memory through the entire run. Report p95 and 
 
 Use a separately approved staging account, provider, credential, time window, and spending cap. Use two rooms and include a reconnect. Stop after five minutes, 20 completed turns, 50 provider requests, or the approved spending cap, whichever comes first. Record quota responses observed within that window. Record the provider request count, latency, retry or rate-limit counts, and any failures. Store only aggregate measurements and exclude endpoints, credentials, response text, and player data from the report. This check measures the approved provider and account at the tested rate.
 
+### Two-room BYOK rehearsal
+
+Run the mock rehearsal from a clean checkout with Node 24 and the workspace dependencies installed. The runner starts an isolated application with disposable SQLite data, one synthetic player account, and a local simulated provider. It opens two solo rooms through the regular WebSocket and Keeper paths, reconnects, and alternates actions until a limit stops the run. A full rehearsal requires a Keeper reply to a new action in each room after reconnecting.
+
+```powershell
+npm run --silent staging:byok -- --report mock-byok.json
+$LASTEXITCODE
+```
+
+To isolate each stopping rule, run the shortened mock scenarios with a fresh report path. The short scenarios can stop before the two-room and reconnect checkpoints.
+
+```powershell
+foreach ($scenario in 'guard-deadline', 'guard-turns', 'guard-requests', 'guard-spend') {
+  npm run --silent staging:byok -- --scenario $scenario --report "$scenario.json"
+  "$scenario exit code: $LASTEXITCODE"
+}
+```
+
+Run `node --test e2e/lib/byok-guard.test.mjs` to check the limit arithmetic and Keeper message deduplication. To check rate-limit reporting, set `STAGING_BYOK_MOCK_429_ONCE=1` and repeat the default mock rehearsal with a fresh report path. Inspect `metrics.rateLimits` and `metrics.httpStatuses` in the JSON.
+
+Complete these checks before the live rehearsal.
+
+- Agree on the staging provider account, HTTPS endpoint, Chat Completions model, credential, permitted time window, and total spending cap. Choose a model that accepts streaming and tool calls with the Chat Completions `max_tokens` field. Use a restricted test key and synthetic fixtures. Verify the approved account's quotas and billing limits in its provider console.
+- Have the provider account owner confirm a conservative cost bound per request for the model and the runner's request limits, including input, generated and billable reasoning tokens, and any fees. Approve a budget that can cover the intended two-room and reconnect checkpoints within the runner's limits.
+- Inject `STAGING_BYOK_API_KEY` into the runner process from the staging secret store or a masked local environment prompt. Keep it out of the command line, source files, chat, and the saved report. Release or revoke the staging test key after the small run according to the account owner's policy.
+- Save the aggregate JSON and exit code. Check both rooms, the reconnect, the stop reason, and any rate limits or failures before recording the result. Attach only aggregate metrics to staging sign-off.
+
+This small rehearsal measures the approved provider and account at the sampled rate. Capacity sign-off still uses the target staging deployment and reference workload.
+
+| Live input | What to supply |
+| --- | --- |
+| `STAGING_BYOK_APPROVED` | Set to `1` once the staging account owner approves the run |
+| `STAGING_BYOK_PROVIDER_URL` | Approved HTTPS base URL for OpenAI-compatible Chat Completions |
+| `STAGING_BYOK_MODEL` | Exact approved model ID |
+| `STAGING_BYOK_API_KEY` | Restricted provider test key, injected only into the runner |
+| `STAGING_BYOK_SPEND_CAP_MICROS` | Approved total cap as integer millionths of the billing currency |
+| `STAGING_BYOK_REQUEST_COST_MICROS` | Approved conservative cost upper bound for one request, in the same units |
+| `STAGING_BYOK_WINDOW_MS` | Optional shorter runtime ceiling in milliseconds, up to `300000` and within the approved window |
+
+The runner limits request bodies to 256 KiB and requests up to 128 output tokens. Confirm the cost bound for the approved model under those limits. Every dispatched attempt reserves its full cost bound, including failures and retries. The relay blocks further requests once a limit is reached and aborts any in-flight request when the time window ends. Use the provider's billing console to confirm the actual charge.
+
+During the approved window, inject the key without echoing it. This example assumes the other live inputs are already set for the runner process. The `--live` command starts provider traffic. Use a fresh report path.
+
+```powershell
+$env:STAGING_BYOK_API_KEY = Read-Host 'Staging test key' -MaskInput
+try {
+  npm run --silent staging:byok -- --live --report live-byok.json
+  $LASTEXITCODE
+} finally {
+  Remove-Item Env:STAGING_BYOK_API_KEY -ErrorAction SilentlyContinue
+}
+```
+
 ## Sign-off
 
 Record each budget as passed, missed, or unmeasured. Attach the migration and rollback rehearsal evidence and the deterministic and live BYOK results. A reference run is pending until staging is provisioned. See the [local measurements and raw report identifiers](scale-out-staging-results.md).
