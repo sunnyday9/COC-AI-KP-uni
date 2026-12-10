@@ -21,6 +21,7 @@
     "test:e2e:h5": "node e2e/h5.journey.mjs",
     "staging:local": "node e2e/staging-local.mjs",
     "staging:docker": "node deploy/local-staging/start.mjs",
+    "staging:docker:worker-takeover": "node deploy/local-staging/worker-takeover.mjs",
     "test:all": "npm run test --workspace=server && npm run test --workspace=client && npm run test --workspace=training && npm run test:training:eval"
   },
   "engines": {

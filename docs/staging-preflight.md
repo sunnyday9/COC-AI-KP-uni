@@ -16,6 +16,17 @@ Find both published ports in the `edge` container's **Ports** column, or run `do
 
 This project runs a synthetic lobby with a mock Keeper. Use the temporary rehearsal below to check that the probe identifies an unavailable gateway and succeeds after its replacement.
 
+## Verify a single-room worker takeover
+
+Use this opt-in check for the pending-receipt worker recovery regression. It creates a uniquely named Docker Compose project with its own PostgreSQL volume, image tag, runtime files, and loopback HTTPS port. It skips the generator and uses a mock Keeper. The existing `staging:docker` command keeps its persistent staging behavior.
+
+```powershell
+$report = Join-Path $env:TEMP ('aikp-worker-takeover-' + [guid]::NewGuid().ToString('N'))
+npm run staging:docker:worker-takeover -- --output $report
+```
+
+Give `--output` a new directory. The command compares the pending WebSocket receipt with PostgreSQL, stops only the fixture room worker, verifies the pending receipt while it is stopped, then checks lease takeover, live completion on the original WebSocket, and replay of the same action ID and content. It writes `verification.json`, `timeline.jsonl`, and `exit-code.txt`. It removes the disposable Compose project, PostgreSQL volume, image tag, credentials, and TLS files on success or failure. The command requires a local Docker context and verifies that the published HTTPS port binds to IPv4 loopback. Its mock data is synthetic and does not exercise capacity or real BYOK behavior.
+
 ## Start and test the local deployment
 
 Run Docker locally, install the locked dependencies with `npm ci`, and make OpenSSL available. Git for Windows includes OpenSSL at its default installation path. Set `AIKP_OPENSSL` to use a different executable.
