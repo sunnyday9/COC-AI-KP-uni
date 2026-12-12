@@ -89,6 +89,14 @@ A worker fault is armed at an acknowledged action or after an HP change has been
 
 ## Preparing the distributed runner
 
+For a local renewal-contention check, set `TEST_SHARED_ROOMS_DATABASE_URL` to a disposable PostgreSQL database and run:
+
+```powershell
+npm run test --workspace=server -- src/routes/sharedRooms.test.ts -t "row lock blocks a three-second lease renewal"
+```
+
+The test holds the target room's database row until its three-second lease expires. It checks that another room on the same worker still completes a turn, then reconnects to a replacement worker, checks the replayed receipt and verifies one committed rule effect.
+
 This repository's current generator owns local child processes and communicates with the synthetic Keeper over child-process IPC. Its database and object store contacts are IPv4 loopback fixtures. A run on the target network needs an adapter for the deployment's lifecycle controls as well as the gateway addresses.
 
 | Input | What to provide for a run |
