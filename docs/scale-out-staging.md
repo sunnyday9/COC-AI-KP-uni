@@ -51,6 +51,37 @@ Sample query pressure and process memory through the entire run. Report p95 and 
 
 Use a separately approved staging account, provider, credential, time window, and spending cap. Use two rooms and include a reconnect. Stop after five minutes, 20 completed turns, 50 provider requests, or the approved spending cap, whichever comes first. Record quota responses observed within that window. Record the provider request count, latency, retry or rate-limit counts, and any failures. Store only aggregate measurements and exclude endpoints, credentials, response text, and player data from the report. This check measures the approved provider and account at the tested rate.
 
+### Two-room BYOK rehearsal
+
+Run from a checkout with Node 24 and workspace dependencies installed. The default rehearsal creates disposable SQLite data and uses a simulated provider. It opens two solo rooms through real WebSockets, reconnects, and requires a new Keeper round in each room.
+
+```powershell
+npm run --silent staging:byok -- --report mock-byok.json
+foreach ($scenario in 'guard-deadline', 'guard-turns', 'guard-requests', 'guard-spend') {
+  npm run --silent staging:byok -- --scenario $scenario --report "$scenario.json"
+  "$scenario exit code $LASTEXITCODE"
+}
+node --test 'e2e/lib/byok-*.test.mjs'
+```
+
+Use a fresh output path per run. The shorter mock scenarios verify individual limits and may stop before the two-room checkpoint. The shutdown regression disconnects the client while the simulated 50th provider request is in flight and checks that the ledger reaches a terminal state before the report is read.
+
+For an approved live rehearsal, set `STAGING_BYOK_APPROVED=1`, `STAGING_BYOK_PROVIDER_URL`, `STAGING_BYOK_MODEL`, `STAGING_BYOK_SPEND_CAP_MICROS` and `STAGING_BYOK_REQUEST_COST_MICROS`. Spend values are integer millionths of the billing currency. Set `STAGING_BYOK_WINDOW_MS` to the approved runtime limit, up to 300,000 ms. The account owner supplies the exact Chat Completions model and a per-request upper bound covering billable input and output, including reasoning where applicable. Confirm provider pricing and quotas before setting these values.
+
+Inject `STAGING_BYOK_API_KEY` through the staging secret store or a masked local prompt. Run the following only inside the approved window after setting the other inputs.
+
+```powershell
+$env:STAGING_BYOK_API_KEY = Read-Host 'Staging test key' -MaskInput
+try {
+  npm run --silent staging:byok -- --live --report live-byok.json
+  $LASTEXITCODE
+} finally {
+  Remove-Item Env:STAGING_BYOK_API_KEY -ErrorAction SilentlyContinue
+}
+```
+
+The runner reserves the approved per-request upper bound before sending. With `STAGING_BYOK_GEMINI_USAGE=1`, the relay reconciles complete usage for the supported Gemini model and retains the reservation for unknown usage. The JSON contains an estimate, so use the provider billing console for actual charges. Save the aggregate JSON and exit code as rehearsal evidence.
+
 ## Sign-off
 
 Record each budget as passed, missed, or unmeasured. Attach the migration and rollback rehearsal evidence and the deterministic and live BYOK results. A reference run is pending until staging is provisioned. See the [local measurements and raw report identifiers](scale-out-staging-results.md).
