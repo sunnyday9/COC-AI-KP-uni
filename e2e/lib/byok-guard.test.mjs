@@ -1,0 +1,57 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { ByokStop, createByokGuard } from './byok-guard.mjs'
+
+test('deadline blocks a provider request before it is counted', () => {
+  let now = 10
+  const guard = createByokGuard({ now: () => now, startedAt: 10, durationMs: 5, requestLimit: 2,
+    turnLimit: 2, spendCapMicros: 10, requestCostMicros: 1 })
+  now = 15
+  assert.throws(() => guard.requestStarted(), error => error instanceof ByokStop && error.reason === 'time_limit')
+  assert.equal(guard.requests, 0)
+})
+
+test('duplicate Keeper messages do not count as additional completed turns', () => {
+  const guard = createByokGuard({ durationMs: 100, requestLimit: 2, turnLimit: 2, spendCapMicros: 10, requestCostMicros: 1 })
+  assert.equal(guard.completeKeeper('keeper-1'), 1)
+  assert.equal(guard.completeKeeper('keeper-1'), 1)
+  assert.equal(guard.reason, null)
+  assert.equal(guard.completeKeeper('keeper-2'), 2)
+  assert.equal(guard.reason, 'turn_limit')
+})
+
+test('provider request ceiling counts dispatched requests only', () => {
+  const guard = createByokGuard({ durationMs: 100, requestLimit: 2, turnLimit: 2, spendCapMicros: 10, requestCostMicros: 1 })
+  assert.equal(guard.requestStarted(), 1)
+  assert.equal(guard.requestStarted(), 2)
+  guard.requestFinished()
+  assert.equal(guard.reason, 'request_limit')
+  assert.throws(() => guard.requestStarted(), error => error.reason === 'request_limit')
+  assert.equal(guard.requests, 2)
+})
+
+test('spending cap admits only a request covered by the conservative cost bound', () => {
+  const guard = createByokGuard({ durationMs: 100, requestLimit: 4, turnLimit: 4, spendCapMicros: 5, requestCostMicros: 3 })
+  guard.requestStarted()
+  assert.equal(guard.spentMicros, 3)
+  assert.throws(() => guard.requestStarted(), error => error.reason === 'spending_cap')
+  assert.equal(guard.requests, 1)
+})
+
+test('request settlement is idempotent and preserves unknown reservations', () => {
+  const guard = createByokGuard({ durationMs: 100, requestLimit: 3, turnLimit: 3, spendCapMicros: 2_000_000, requestCostMicros: 480_000 })
+  const settled = guard.requestStarted()
+  const released = guard.requestStarted()
+  const unknown = guard.requestStarted()
+  assert.equal(guard.settleRequest(settled, 425), true)
+  assert.equal(guard.settleRequest(settled, 425), false)
+  assert.equal(guard.releaseRequest(released), true)
+  assert.equal(guard.releaseRequest(released), false)
+  assert.equal(guard.settleRequest(unknown, 480_001), false)
+  guard.requestFinished(unknown)
+  assert.deepEqual(guard.ledger, {
+    reservedMicros: 1_440_000, pendingMicros: 0, settledMicros: 425, unknownMicros: 480_000,
+    releasedMicros: 480_000, pendingRequests: 0, settledRequests: 1, unknownRequests: 1,
+    releasedRequests: 1, committedMicros: 480_425,
+  })
+})
