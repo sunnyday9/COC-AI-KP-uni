@@ -135,6 +135,7 @@ function keeperFixture(options: KeeperFixture): string {
       for (let index = 0; index < fragmentCount; index++) turn.handlers.onChunk?.('Narration chunk.');
       const narrative = damage ? 'The ledger was recovered.' : 'The archive is quiet.';
       turn.handlers.onEnd({ content: identity ? narrative + ' Keeper: ' + identity : narrative, displayMessages: [] });
+      if (damage && damageReleaseFile) process.stdout.write('keeper fixture returned after HP tool' + String.fromCharCode(10));
     }
   `
   return 'data:text/javascript,' + encodeURIComponent(`
@@ -358,7 +359,7 @@ function pressureProvider(directory: string): string {
   `)
 }
 
-async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'direct-lease-recovery' | 'governance' | 'membership' | 'opening' | 'split' | 'oversized-checkpoint' | 'history' | 'replay' | 'replay-pending' | 'pressure' | 'split-pressure' | 'split-governance' | 'dormant-governance'): Promise<void> {
+async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'direct-lease-recovery' | 'renewal-contention' | 'governance' | 'membership' | 'opening' | 'split' | 'oversized-checkpoint' | 'history' | 'replay' | 'replay-pending' | 'pressure' | 'split-pressure' | 'split-governance' | 'dormant-governance'): Promise<void> {
   const failover = scenario !== undefined
   const pressureScenario = scenario === 'pressure' || scenario === 'split-pressure'
 
@@ -373,6 +374,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
   const sockets: WebSocket[] = []
   const readyWorkers = new WeakSet<ChildProcess>()
   const pausedKeepers = new WeakSet<ChildProcess>()
+  const releasedKeepers = new WeakSet<ChildProcess>()
   const rejectedOpenings = new WeakSet<ChildProcess>()
   const heldOpeningSlots = new WeakSet<ChildProcess>()
   const staleCheckpoints = new WeakSet<ChildProcess>()
@@ -446,6 +448,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
         output = (output + data.toString()).slice(-4_096)
         if (output.includes('Room worker ready')) readyWorkers.add(child)
         if (output.includes('keeper fixture paused after HP tool')) pausedKeepers.add(child)
+        if (output.includes('keeper fixture returned after HP tool')) releasedKeepers.add(child)
         if (output.includes('keeper fixture rejected the opening checkpoint')) rejectedOpenings.add(child)
         if (output.includes('keeper fixture holding the only turn slot')) heldOpeningSlots.add(child)
         if (output.includes('chat fixture paused before commit')) pausedAcceptances.add(child)
@@ -1518,6 +1521,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
   }
 
   async function runDirectLeaseRecovery(): Promise<void> {
+    const renewalContention = scenario === 'renewal-contention'
     const release = join(root, 'release-direct-lease-turn')
     const direct = await launch({ pauseAfterTool: true, damageReleaseFile: release })
     await ready(direct)
@@ -1538,6 +1542,15 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     await request(`/api/rooms/${roomId}/start`, { method: 'POST', token: owner.token, body: { storyId } })
     await original.waitFor(isKpMessage)
 
+    const companion = renewalContention ? await request('/api/rooms/solo', {
+      method: 'POST', token: owner.token, body: { storyId, name: 'Renewal control room', sheet, workflow: 'dossier' },
+    }) : undefined
+    const control = companion ? await connect(owner.token) : undefined
+    if (control && companion) {
+      control.send({ type: 'room:join', roomId: companion.roomId })
+      await control.waitFor(isKpMessage)
+    }
+
     const content = 'Recover the damaged ledger'
     const actionId = randomUUID()
     const action = { ...chat(roomId, content), actionId }
@@ -1550,6 +1563,75 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     const db = new Pool({ connectionString: databaseUrl })
     try {
       const closed = original.closed()
+      if (control && companion) {
+        const leaseSql = 'SELECT worker_id, worker_epoch::text AS epoch, worker_expires_at > clock_timestamp() AS live FROM rooms WHERE room_id = $1'
+        const controlLease = (await db.query(leaseSql, [companion.roomId])).rows[0]
+        const initialLease = (await db.query(leaseSql, [roomId])).rows[0]
+        expect(initialLease).toMatchObject({ worker_id: controlLease.worker_id, live: true })
+        const lock = await db.connect()
+        try {
+          await lock.query('BEGIN')
+          await lock.query("SET LOCAL lock_timeout = '2000ms'")
+          expect((await lock.query(leaseSql + ' FOR NO KEY UPDATE', [roomId])).rows[0]).toEqual(initialLease)
+
+          const controlActionId = randomUUID()
+          const openingSeq = (await control.waitFor(isKpMessage)).seq!
+          control.send({ ...chat(companion.roomId, 'Check the unaffected room'), actionId: controlActionId })
+          expect(await control.waitFor((frame) => frame.actionId === controlActionId)).toMatchObject({ status: 'pending' })
+          await control.waitFor((frame) => isKpMessage(frame) && frame.seq! > openingSeq)
+
+          await expect.poll(async () => (await lock.query(leaseSql, [roomId])).rows[0], { timeout: 6_000 })
+            .toEqual({ ...initialLease, live: false })
+          const [code] = await Promise.race([closed, delay(6_000, [-1], { ref: false })])
+          expect(code).toBe(1006)
+          expect((await db.query(leaseSql, [companion.roomId])).rows[0]).toEqual({ ...controlLease, live: true })
+          expect(await detail(roomId, owner.token)).toMatchObject({
+            phase: 'playing',
+            state: { characters: { [characterId]: { derived: { hp: 10 } } } },
+          })
+        } finally {
+          // Destroying the connection releases the lock even on a failed assertion.
+          lock.release(true)
+        }
+
+        const recoveredRelease = join(root, 'release-recovered-contended-turn')
+        const replacement = await launch({ pauseAfterTool: true, damageReleaseFile: recoveredRelease })
+        await ready(replacement)
+        const resumed = await connect(owner.token)
+        resumed.send({ type: 'room:join', roomId, lastSeq: echo.seq })
+        await resumed.waitFor((frame) => frame.type === 'room:state' || frame.type === 'room:sync:done')
+        await expect.poll(() => pausedKeepers.has(replacement), { timeout: 7_000 }).toBe(true)
+        await writeFile(recoveredRelease, '')
+        await resumed.waitFor((frame) => frame.payload?.message?.content === 'The ledger was recovered.')
+
+        await writeFile(release, '')
+        await expect.poll(() => releasedKeepers.has(direct), { timeout: 7_000 }).toBe(true)
+        expect(direct.exitCode).toBe(null)
+        expect(original.frames.some((frame) => frame.payload?.message?.content === 'The ledger was recovered.')).toBe(false)
+        expect(await detail(roomId, owner.token)).toMatchObject({
+          ownerId: owner.user.id, phase: 'playing',
+          state: { characters: { [characterId]: { derived: { hp: 8 } } } },
+        })
+        resumed.send(action)
+        expect(await resumed.waitFor((frame) => frame.actionId === actionId))
+          .toMatchObject({ status: 'completed', messageId: accepted.messageId })
+
+        const persisted = await db.query(`
+          SELECT t.outcome, r.worker_id, t.epoch::text, r.worker_epoch::text AS current_epoch,
+            (SELECT count(*)::int FROM room_events e WHERE e.room_id = r.room_id
+              AND e.seq BETWEEN t.first_event_seq AND t.last_event_seq
+              AND e.event_type = 'state_patch' AND e.payload->>'path' = $3) AS hp_patches
+          FROM room_turns t JOIN rooms r USING (room_id)
+          WHERE t.room_id = $1 AND t.action_keys @> $2::jsonb
+        `, [roomId, JSON.stringify([{ userId: owner.user.id, actionId }]), 'characters.' + characterId])
+        const recoveredEpoch = (BigInt(initialLease.epoch) + 1n).toString()
+        expect(persisted.rows).toEqual([{
+          outcome: 'completed', worker_id: expect.any(String),
+          epoch: recoveredEpoch, current_epoch: recoveredEpoch, hp_patches: 1,
+        }])
+        expect(persisted.rows[0].worker_id).not.toBe(initialLease.worker_id)
+        return
+      }
       const expired = await db.query<{ worker_epoch: string }>(`
         UPDATE rooms SET worker_expires_at = clock_timestamp() - interval '1 second'
         WHERE room_id = $1 RETURNING worker_epoch::text
@@ -2041,7 +2123,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     if (scenario === 'membership') return await runMembershipRecovery()
     if (scenario === 'opening') return await runOpeningRetry()
     if (scenario === 'failover') return await runWorkerFailover()
-    if (scenario === 'direct-lease-recovery') return await runDirectLeaseRecovery()
+    if (scenario === 'direct-lease-recovery' || scenario === 'renewal-contention') return await runDirectLeaseRecovery()
     const beforeCommitId = randomUUID()
     let first = await launch({ pauseActionId: beforeCommitId })
     await ready(first)
@@ -2363,6 +2445,7 @@ describe('room protocol across a gameplay process restart', () => {
   it.skipIf(!databaseUrl)('runs the same solo and multiplayer investigations in PostgreSQL', () => journey('postgres'), 90_000)
   it.skipIf(!databaseUrl)('fences stale Keeper effects and recovers accepted turns across PostgreSQL workers', () => journey('postgres', 'failover'), 90_000)
   it.skipIf(!databaseUrl)('reconnects a subscribed direct client after its worker lease expires', () => journey('postgres', 'direct-lease-recovery'), 50_000)
+  it.skipIf(!databaseUrl)('recovers once after a PostgreSQL row lock blocks a three-second lease renewal', () => journey('postgres', 'renewal-contention'), 50_000)
   it.skipIf(!databaseUrl)('serializes competing REST authorizations on an inactive room', () => journey('postgres', 'governance'), 45_000)
   it.skipIf(!databaseUrl)('cancels the original recovered turn when a member was removed', () => journey('postgres', 'membership'), 45_000)
   it.skipIf(!databaseUrl)('holds accepted work on provider pressure and keeps unrelated rooms responsive', () => journey('postgres', 'pressure'), 45_000)

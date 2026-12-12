@@ -4,6 +4,7 @@ import { isMainThread } from 'node:worker_threads'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { keeperPressureMetrics, requestKeeper } from '../../server/src/services/kpAdmission.ts'
+import { roomWorkerId } from '../../server/src/services/roomStorage.ts'
 
 if (isMainThread && (process.env.AIKP_SYNTHETIC_CHILD !== '1' || process.env.MOCK_AI !== '1' || !process.send)) {
   throw new Error('Synthetic preload requires the isolated staging harness')
@@ -11,6 +12,7 @@ if (isMainThread && (process.env.AIKP_SYNTHETIC_CHILD !== '1' || process.env.MOC
 
 const loop = monitorEventLoopDelay({ resolution: 20 })
 if (isMainThread) loop.enable()
+if (isMainThread && process.env.ROOM_RUNTIME === 'worker') process.send({ type: 'worker-identity', roomWorkerId })
 if (isMainThread) process.on('message', (message) => {
   if (message === 'drain') process.emit('SIGTERM')
   if (message === 'sample') process.send({
