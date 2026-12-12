@@ -82,6 +82,10 @@ try {
 
 The runner reserves the approved per-request upper bound before sending. With `STAGING_BYOK_GEMINI_USAGE=1`, the relay reconciles complete usage for the supported Gemini model and retains the reservation for unknown usage. The JSON contains an estimate, so use the provider billing console for actual charges. Save the aggregate JSON and exit code as rehearsal evidence.
 
+On 2026-12-12, 11 BYOK tests and six mock scenarios passed. The ordinary two-room mock and the simulated 429 each completed six new Keeper rounds per room after reconnect. The four stop-rule scenarios reached their respective limits, and all six reports finished with zero pending requests. A live invocation without approval exited before provider startup.
+
+The [local Gemini rehearsal](https://github.com/sunnyday9/COC-AI-KP-uni/issues/126#issuecomment-7625906359) used a 2,560-token output cap and completed five new Keeper rounds per room after reconnect. The report contained 50 attempts, 39 HTTP 200 responses, 10 HTTP 400 responses and one pending reservation. The shutdown regression now requires the last request to reach a terminal state and keeps the reservation when its usage is unknown. This rehearsal used local SQLite. Target-environment provider validation remains pending.
+
 ## Sign-off
 
 Record each budget as passed, missed, or unmeasured. Attach the migration and rollback rehearsal evidence and the deterministic and live BYOK results. A reference run is pending until staging is provisioned. See the [local measurements and raw report identifiers](scale-out-staging-results.md).
