@@ -1,6 +1,36 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { runPacedChat, waitForPacedResponse } from './paced-chat.mjs'
+import { resendPacedChatsAfterReconnect, runPacedChat, waitForPacedResponse } from './paced-chat.mjs'
+
+test('resends only previously sent, unconfirmed actions after a verified reconnect', () => {
+  const sent = { attempts: 1, firstDispatchAt: 100, replies: [] }
+  const missing = { ...sent, id: 'load-missing', room: 'room-1' }
+  const closed = { ...sent, id: 'load-closed' }
+  const pending = new Set([
+    missing, closed,
+    { id: 'never-dispatched', attempts: 0, replies: [] },
+    { ...sent, id: 'has-receipt', ack: 20 },
+    { ...sent, id: 'has-live-echo', echo: 20 },
+    { ...sent, id: 'has-replay-echo', replayEcho: 20 },
+    { ...sent, id: 'has-replay-turn', replayTurn: 20 },
+    { ...sent, id: 'rejected', replies: [{ status: 'rejected' }] },
+    { ...sent, id: 'busy', replies: [{ status: 'busy' }] },
+  ])
+  const attempted = []
+  const count = resendPacedChatsAfterReconnect(pending, { phase: 'client_wave', gateway: 1, send(action) {
+    attempted.push(action)
+    return action === missing ? 250 : undefined
+  } })
+
+  assert.deepEqual(attempted, [missing, closed])
+  assert.equal(count, 1)
+  assert.deepEqual([...pending], [missing, closed])
+  assert.equal(missing.attempts, 2)
+  assert.equal(missing.firstDispatchAt, 100)
+  assert.deepEqual(missing.reconnectResends, [{ phase: 'client_wave', gateway: 1, dispatchAt: 250 }])
+  assert.equal(closed.attempts, 1)
+  assert.equal(closed.reconnectResends, undefined)
+})
 
 test('reads at the deadline after the last sleep and excludes responses timestamped after it', async () => {
   async function resolveAt(arrivalMs) {
