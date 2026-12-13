@@ -120,11 +120,22 @@ export type RoomActionResult =
 
 /** 服务端房间帧（room:*，统一入口，roomStore 按 type 分流）。 */
 export type RoomServerFrame =
-  | { type: 'room:state'; roomId: string; snapshot: RoomSnapshot; seq: number; actionReceipts?: true; kpTurnPending?: boolean; members?: RoomMemberInfo[] }
+  | { type: 'room:state'; roomId: string; snapshot: RoomSnapshot; seq: number; actionReceipts?: true; actionQueueAcks?: true; kpTurnPending?: boolean; members?: RoomMemberInfo[] }
   | { type: 'room:event'; roomId: string; seq: number; eventType: RoomEventType; payload: RoomEventFrame['payload'] }
-  | { type: 'room:sync:done'; roomId: string; seq: number; actionReceipts?: true }
+  | { type: 'room:sync:done'; roomId: string; seq: number; actionReceipts?: true; actionQueueAcks?: true }
+  | RoomActionQueuedFrame
   | ({ type: 'room:action:result'; roomId: string; actionId: string } & RoomActionResult)
   | { type: 'room:error'; roomId: string; error: string; removedReason?: RoomRemovedReason }
+
+/** 持久队列确认：邮箱已提交该行动（worker 尚未执行）；`expiresAt` = 服务端保留截止。 */
+export interface RoomActionQueuedFrame {
+  type: 'room:action:queued'
+  roomId: string
+  actionId: string
+  /** Row retention from the server's receipt time; clock-skew safe. */
+  ttlMs: number
+  expiresAt: number
+}
 
 /** REST /api/rooms 响应（roomService 客户端契约）。 */
 export interface RoomListItem {

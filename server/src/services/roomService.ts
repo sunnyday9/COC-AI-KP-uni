@@ -380,8 +380,26 @@ export class RoomService {
   getClues(): readonly { id: string; description: string }[] { return this.clues }
   getEnding(): unknown { return this.ending }
   isStale(): boolean {
-    return !this.turnFlushing && !this.openingInFlight && this.queuedClientActions === 0 &&
-      Date.now() - this.lastActivityAt > ROOM_TTL_MS
+    return this.isIdle() && Date.now() - this.lastActivityAt > ROOM_TTL_MS
+  }
+
+  /** No turn or client action is in flight, so a worker can hand the room back cleanly. */
+  isIdle(): boolean {
+    return !this.turnFlushing && !this.openingInFlight && this.queuedClientActions === 0 && this.turnBuffer.length === 0
+  }
+
+  /**
+   * Worker shutdown: release an idle room's lease instead of leaving it to
+   * expire. Crash paths (SIGKILL) still recover through the lease window.
+   */
+  async retireIdleWorker(): Promise<boolean> {
+    if (this.disposed || !this.workerLease || !this.isIdle()) return false
+    const lease = this.workerLease
+    this.retireWorker()
+    await roomStorage.releaseRoomLease(this.roomId, lease).catch((error) => {
+      logger.warn('room lease release on shutdown failed', { roomId: this.roomId, error: String(error) })
+    })
+    return true
   }
 
   /** 序列化快照（落库/重连全量）。 */
@@ -2630,9 +2648,19 @@ function activateRoomForMember(
   })
 }
 
+/** Worker shutdown: hand every idle room's lease back so another process takes it immediately. */
+export async function releaseIdleRoomLeases(): Promise<number> {
+  let released = 0
+  for (const [roomId, room] of [...roomRegistry]) {
+    if (getRoom(roomId) !== room) continue
+    if (await room.retireIdleWorker()) released++
+  }
+  return released
+}
+
 /** Recover committed openings and player turns even when every gateway replays directly. */
-export async function runPendingRoomRecovery(): Promise<never> {
-  for (;;) {
+export async function runPendingRoomRecovery(signal?: AbortSignal): Promise<void> {
+  while (!signal?.aborted) {
     try {
       if (hasRoomCapacity('')) {
         const rooms = await roomStorage.listPendingRoomRecoveries(8)
@@ -2650,7 +2678,7 @@ export async function runPendingRoomRecovery(): Promise<never> {
     } catch (error) {
       logger.warn('Pending room recovery scan failed', { error: String(error) })
     }
-    await delay(500)
+    await delay(500, undefined, { signal }).catch(() => {})
   }
 }
 
