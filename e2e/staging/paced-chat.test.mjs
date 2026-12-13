@@ -394,3 +394,134 @@ test('anchors a queue acknowledgement to its monotonic ttl instead of the epoch 
   assert.deepEqual(deadlines, [8_100, 30_100])
   assert.equal(action.ack, 100)
 })
+
+test('bounds durable retries to the initial window even when each retry is re-queued', async () => {
+  const action = { started: 0, replies: [] }
+  let now = 0
+  let sends = 0
+
+  const delivery = await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send() {
+      sends += 1
+      return now
+    },
+    async waitForResponse(read) {
+      if (sends > 12) return undefined
+      if (action.replies.length % 2 === 0) {
+        action.replies.push({ status: 'queued', ttlMs: 30_000, ms: now })
+        return read()
+      }
+      now += 6_000
+      action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: now })
+      return read()
+    },
+    async pause(delayMs) {
+      now += delayMs
+    },
+    isConnected: () => true,
+  })
+
+  assert.ok(sends <= 7, `expected bounded retries within 30s window, got ${sends} sends`)
+  assert.equal(delivery.state, 'exhausted')
+  assert.equal(delivery.cause, 'storage_unavailable')
+})
+
+test('surfaces a terminal reply queued in the same response poll window as queued', async () => {
+  const action = { started: 0, replies: [] }
+  let now = 0
+
+  const delivery = await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send: () => now,
+    async waitForResponse(read) {
+      if (action.replies.length === 0) {
+        action.replies.push(
+          { status: 'queued', ttlMs: 15_000, ms: 10 },
+          { status: 'busy', ms: 20 },
+        )
+      }
+      return read()
+    },
+    async pause(delayMs) {
+      now += delayMs
+    },
+    isConnected: () => true,
+  })
+
+  assert.equal(delivery.state, 'exhausted')
+  assert.equal(delivery.cause, 'busy')
+  assert.equal(now, 0, 'busy reply must resolve immediately instead of waiting for 15s queued timeout')
+})
+
+test('clears suspend hook on exit so a second disconnect falls back to resendPacedChatsAfterReconnect', async () => {
+  const action = { id: 'act-2swaps', attempts: 1, firstDispatchAt: 0, started: 0, replies: [] }
+  const pending = new Set([action])
+  let now = 0
+  let connected = false
+  let disconnectCount = 0
+  let sendCount = 0
+  let registeredResume
+
+  const running = runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send() {
+      sendCount += 1
+      return now
+    },
+    async waitForResponse(read) {
+      if (disconnectCount === 1) {
+        // Simulate a brief 2nd drop right while waitForResponse is polling between suspends.
+        connected = false
+        now += 10
+        connected = true
+        const count = resendPacedChatsAfterReconnect(pending, {
+          phase: 'reconnect_2',
+          gateway: 1,
+          send(target) {
+            sendCount += 1
+            return target === action ? now : undefined
+          },
+        })
+        assert.equal(count, 1, 'second reconnect must not be swallowed by stale suspend hook')
+        action.ack = now
+        action.replies.push({ status: 'completed', ms: now })
+        return read()
+      }
+      return read()
+    },
+    async pause(delayMs) {
+      now += delayMs
+    },
+    isConnected: () => connected,
+    onAwaitReconnect(resume) {
+      const hook = () => {
+        const dispatchAt = resume()
+        return Number.isFinite(dispatchAt) ? dispatchAt : undefined
+      }
+      registeredResume = hook
+      action.resume = hook
+      connected = false
+      disconnectCount += 1
+      queueMicrotask(() => {
+        connected = true
+        now += 100
+        const dispatchAt = hook()
+        assert.equal(typeof dispatchAt, 'number')
+      })
+      return () => {
+        if (action.resume === registeredResume) delete action.resume
+      }
+    },
+  })
+
+  const delivery = await running
+  assert.equal(delivery.state, 'settled')
+  assert.ok(sendCount >= 2)
+})

@@ -17,7 +17,7 @@ import {
   awaitRoomCommandResult, initializeRoomMailbox, RoomActionConflictError, RoomRelayUnavailable,
   runRoomMailbox, sendRoomCommand, withRoomRelayDeadline,
 } from '../roomMailbox.js'
-import { claimNextRoomCommand, roomWorkerId } from '../roomStorage.js'
+import { claimNextRoomCommand, RoomWorkerBusyError, roomWorkerId } from '../roomStorage.js'
 
 vi.mock('../../config.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../config.js')>(),
@@ -288,5 +288,160 @@ describe('durable room chat mailbox', () => {
       result: { ok: true, value: { status: 'pending', messageId: 'm_slow' } },
       expires_at: 41_000,
     })
+  })
+
+  it('preserves a live claimed durable row across expiry cleanup sweeps', async () => {
+    await sendRoomCommand(
+      'room_sweep', 7, chat('坚持等待', 'action-live-claim'), new AbortController().signal, 2_500,
+      undefined, durablePolicy('action-live-claim', 100),
+    )
+    const claimed = await claimNextRoomCommand(roomWorkerId, new Set())
+    expect(claimed?.command).toEqual(chat('坚持等待', 'action-live-claim'))
+
+    // Original expires_at elapses while claim_expires_at is still valid and execution is in flight.
+    db.rows[0]!.expires_at = 2_600
+    db.now = 2_700
+
+    const mailbox = new AbortController()
+    const running = runRoomMailbox('other-worker', async () => null, { signal: mailbox.signal, drainMs: 50 })
+    await sleep(30)
+    mailbox.abort()
+    await running
+
+    expect(db.rows).toHaveLength(1)
+    expect(db.rows[0]!.claimed_by).toBe(roomWorkerId)
+  })
+
+  it('fails awaitRoomCommandResult promptly when the mailbox row is missing instead of stalling', async () => {
+    const aborter = new AbortController()
+    const timer = setTimeout(() => aborter.abort(), 350)
+    try {
+      await expect(awaitRoomCommandResult('00000000-0000-4000-8000-000000000404', aborter.signal))
+        .rejects.toBeInstanceOf(RoomRelayUnavailable)
+      expect(aborter.signal.aborted).toBe(false)
+    } finally {
+      clearTimeout(timer)
+    }
+  })
+
+  it('keeps a durable claim exclusive for the 15s worker lease', async () => {
+    await sendRoomCommand(
+      'room_lease_15s', 7, chat('独占租约', 'action-lease-15s'), new AbortController().signal, 2_500,
+      undefined, durablePolicy('action-lease-15s', 100),
+    )
+    const first = await claimNextRoomCommand(roomWorkerId, new Set())
+    expect(first).toBeDefined()
+
+    // 6s is still well inside ROOM_WORKER_LEASE_MS (15s), so a peer worker must not reclaim early.
+    db.now = 6_000
+    expect(await claimNextRoomCommand('worker-peer', new Set())).toBeUndefined()
+  })
+
+  it('releases claim instead of committing { ok: false } when execute throws RoomWorkerBusyError on durable action', async () => {
+    await sendRoomCommand(
+      'room_busy', 7, chat('并发检查', 'action-busy'), new AbortController().signal, 2_500,
+      undefined, durablePolicy('action-busy', 100),
+    )
+
+    const mailbox = new AbortController()
+    const running = runRoomMailbox(roomWorkerId, async () => {
+      throw new RoomWorkerBusyError()
+    }, { signal: mailbox.signal, drainMs: 100 })
+    await sleep(60)
+    mailbox.abort()
+    await running
+
+    expect(db.rows[0]!.result).toBeNull()
+    expect(db.rows[0]!.claimed_by).toBeNull()
+    expect(db.rows[0]!.claim_expires_at).toBeNull()
+  })
+
+  it('folds retries of an existing active actionId even when the admission partition is full', async () => {
+    for (let index = 0; index < 32; index++) {
+      const actionId = `full-${index}`
+      await sendRoomCommand(
+        'room_full', 100 + index, chat(`内容 ${index}`, actionId), new AbortController().signal, 2_500,
+        undefined, durablePolicy(actionId, 100),
+      )
+    }
+    expect(db.rows).toHaveLength(32)
+
+    const reply = await sendRoomCommand(
+      'room_full', 100, chat('内容 0', 'full-0'), new AbortController().signal, 2_500,
+      undefined, durablePolicy('full-0', 50),
+    )
+    expect(reply).toMatchObject({ pending: true })
+    expect(db.rows).toHaveLength(32)
+  })
+
+  it('continues executing a claimed row whose original expires_at elapsed right before executeClaim checked', async () => {
+    db.now = 29_950
+    const transport = new AbortController()
+    const enqueued = deferred()
+    const sent = sendRoomCommand(
+      'room_claim_edge', 7, chat('临界认领', 'action-edge'), transport.signal, 2_500,
+      () => enqueued.resolve(), durablePolicy('action-edge', 50),
+    ).then((value) => value, (error: unknown) => error)
+    await enqueued.promise
+    db.rows[0]!.expires_at = 30_000
+
+    const claimed = await claimNextRoomCommand(roomWorkerId, new Set())
+    expect(claimed?.request_id).toBe(db.rows[0]!.request_id)
+
+    // Clock crosses original row expiry right after claim; executeClaim still has a live 15s claim fence.
+    db.rows[0]!.claimed_by = null
+    db.rows[0]!.claim_expires_at = null
+    db.rows[0]!.expires_at = 30_100
+    db.now = 30_050
+    const origClaim = db.query.bind(db)
+    let bumped = false
+    vi.spyOn(db, 'query').mockImplementation(async (sql, params) => {
+      const res = await origClaim(sql, params)
+      if (!bumped && typeof sql === 'string' && sql.startsWith('WITH command AS') && res.rows.length > 0) {
+        bumped = true
+        db.now = 30_150
+      }
+      return res
+    })
+
+    const mailbox = new AbortController()
+    const running = runRoomMailbox(roomWorkerId, async () => ({ status: 'completed', messageId: 'm_edge' }), {
+      signal: mailbox.signal, drainMs: 100,
+    })
+    await Promise.race([db.waitForStatementCount('UPDATE room_commands SET result', 1), sleep(120)])
+    mailbox.abort()
+    await running
+    transport.abort()
+    await sent
+
+    expect(db.rows[0]!.result).toEqual({ ok: true, value: { status: 'completed', messageId: 'm_edge' } })
+  })
+
+  it('clears an expired unclaimed slot before rejection when partition is at limit', async () => {
+    db.now = 0
+    for (let index = 0; index < 32; index++) {
+      await sendRoomCommand(
+        'room_part_exp', 200 + index, chat(`填充 ${index}`, `fill-${index}`), new AbortController().signal, 2_500,
+        undefined, durablePolicy(`fill-${index}`, 50),
+      )
+    }
+    const target = await sendRoomCommand(
+      'other_room_part_exp', 999, chat('过期旧槽', 'stale-slot'), new AbortController().signal, 2_500,
+      undefined, durablePolicy('stale-slot', 50),
+    )
+    expect(target).toMatchObject({ pending: true })
+    // Force stale-slot onto the same room/partition as room_part_exp and expire it.
+    const expiredRow = db.rows.at(-1)!
+    expiredRow.room_id = 'room_part_exp'
+    expiredRow.admission_partition = db.rows[0]!.admission_partition
+    expiredRow.expires_at = 100
+    db.now = 500
+
+    await expect(sendRoomCommand(
+      'room_part_exp', 999, chat('过期旧槽', 'stale-slot'), new AbortController().signal, 2_500,
+      undefined, durablePolicy('stale-slot', 50),
+    )).rejects.toBeInstanceOf(RoomRelayUnavailable)
+    expect(db.rows.some((row) => row.action_id === 'stale-slot')).toBe(false)
+    expect(db.rows).toHaveLength(32)
   })
 })
