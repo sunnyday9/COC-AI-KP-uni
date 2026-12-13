@@ -646,7 +646,7 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
     if (!actionReceipts || leavingRoom?.roomId === roomId.value || connectionState.value !== 'joined' ||
         pending?.delivery.state !== 'exhausted' || !pending.message.sendError) return
     awaitingKp.value = phase.value === 'playing' && !kpSetupRequired.value && !kpPauseReason.value
-    advanceChat(actionId, { type: 'dispatch', at: Date.now() })
+    advanceChat(actionId, { type: 'dispatch', at: Date.now(), budgetMs: chatWindowMs() })
   }
 
   /** 发送聊天消息：本地乐观追加，收到送达回执或服务端回显后对齐。 */

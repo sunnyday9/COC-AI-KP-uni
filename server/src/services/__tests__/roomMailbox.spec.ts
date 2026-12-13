@@ -126,7 +126,7 @@ describe('durable room chat mailbox', () => {
       'room_c', 7, chat('另一条完全不同的消息', 'action-c'), second.signal, 2_500,
       undefined, durablePolicy('action-c'),
     ).then((value) => value, (error: unknown) => error)
-    await db.waitForStatementCount('INSERT INTO room_commands', 2)
+    await db.waitForStatementCount('UPDATE room_commands SET expires_at = CASE WHEN', 2)
     second.abort()
 
     const conflict = await conflictReply
@@ -150,7 +150,7 @@ describe('durable room chat mailbox', () => {
 
   it('reclaims a claimed durable action once its claim and room lease expire', async () => {
     db.now = 1_000
-    db.addRoom('room_reclaim', { worker_id: 'worker-a', worker_expires_at: 7_000 })
+    db.addRoom('room_reclaim', { worker_id: 'worker-a', worker_expires_at: 16_000 })
     const first = new AbortController()
     const firstEnqueued = deferred()
     const firstReply = sendRoomCommand(
@@ -171,9 +171,9 @@ describe('durable room chat mailbox', () => {
     // While the claim is live the wedged row fences every later command in the room.
     expect(await claimNextRoomCommand('worker-b', new Set())).toBeUndefined()
 
-    // The claim (6s) and the room lease (7s) are both gone: the recovered worker
+    // The claim (16s) and the room lease (16s) are both gone: the recovered worker
     // must take the wedged durable row first, which unblocks the room behind it.
-    db.now = 8_000
+    db.now = 16_001
     expect(await claimNextRoomCommand('worker-b', new Set()))
       .toMatchObject({ room_id: 'room_reclaim', request_id: db.rows[0]?.request_id })
 
@@ -197,10 +197,10 @@ describe('durable room chat mailbox', () => {
 
     expect(await claimNextRoomCommand('worker-a', new Set())).toMatchObject({ room_id: 'room_finished' })
     db.rows[0]!.result = { ok: true, value: { status: 'pending', messageId: 'm_finished' } }
-    db.rows[0]!.expires_at = 10_000
-    // The claim window (5s) passed, but the finished row is still readable and
+    db.rows[0]!.expires_at = 20_000
+    // The claim window (15s) passed, but the finished row is still readable and
     // must not be executed a second time just because its claim lapsed.
-    db.now = 6_000
+    db.now = 16_000
     expect(await claimNextRoomCommand('worker-a', new Set())).toBeUndefined()
   })
 
@@ -389,6 +389,7 @@ describe('durable room chat mailbox', () => {
     expect(claimed?.request_id).toBe(db.rows[0]!.request_id)
 
     // Clock crosses original row expiry right after claim; executeClaim still has a live 15s claim fence.
+    db.now = 30_050
     db.rows[0]!.claimed_by = null
     db.rows[0]!.claim_expires_at = null
     db.rows[0]!.expires_at = 30_100
@@ -408,7 +409,7 @@ describe('durable room chat mailbox', () => {
     const running = runRoomMailbox(roomWorkerId, async () => ({ status: 'completed', messageId: 'm_edge' }), {
       signal: mailbox.signal, drainMs: 100,
     })
-    await Promise.race([db.waitForStatementCount('UPDATE room_commands SET result', 1), sleep(120)])
+    await db.waitForStatementCount('UPDATE room_commands SET result', 1)
     mailbox.abort()
     await running
     transport.abort()

@@ -129,7 +129,8 @@ export class MailboxDatabase {
     if (sql.startsWith('DELETE FROM room_commands WHERE sequence IN') && sql.includes('admission_partition')) {
       const partition = Number(params[0])
       const expired = this.rows
-        .filter((row) => row.admission_partition === partition && row.expires_at <= this.now)
+        .filter((row) => row.admission_partition === partition && !row.presence_loss && row.expires_at <= this.now &&
+          (row.result !== null || row.claimed_by === null || row.claim_expires_at === null || row.claim_expires_at <= this.now))
         .sort((left, right) => left.expires_at - right.expires_at)
         .slice(0, 32)
       const removed = new Set(expired.map((row) => row.sequence))
@@ -140,8 +141,24 @@ export class MailboxDatabase {
       const [roomId, rawUserId, actionId] = params
       const before = this.rows.length
       this.rows = this.rows.filter((row) => !(row.room_id === roomId && row.user_id === Number(rawUserId) &&
-        row.action_id === actionId && !row.presence_loss && row.result === null && row.expires_at <= this.now))
+        row.action_id === actionId && !row.presence_loss && row.result === null && row.expires_at <= this.now &&
+        (row.claimed_by === null || row.claim_expires_at === null || row.claim_expires_at <= this.now)))
       return { rows: [], rowCount: before - this.rows.length }
+    }
+    if (sql.startsWith('UPDATE room_commands SET expires_at = CASE WHEN')) {
+      const [roomId, rawUserId, actionId, ttl, rawCommand] = params
+      const active = this.rows.find((row) => row.room_id === roomId && row.user_id === Number(rawUserId) &&
+        row.action_id === actionId && !row.presence_loss && row.result === null)
+      if (!active) return { rows: [], rowCount: 0 }
+      const samePayload = JSON.stringify(active.command) === String(rawCommand)
+      if (samePayload) active.expires_at = Math.max(active.expires_at, this.now + Number(ttl))
+      return {
+        rows: [{
+          request_id: active.request_id,
+          same_payload: samePayload,
+        }],
+        rowCount: 1,
+      }
     }
     if (sql.startsWith('SELECT count(*)::int AS total FROM room_commands')) {
       const partition = Number(params[0])
@@ -154,10 +171,17 @@ export class MailboxDatabase {
     if (sql.startsWith('SELECT request_id, result FROM room_commands')) return this.selectResults(params)
     if (sql.startsWith('SELECT 1 FROM room_commands WHERE request_id = $1 AND claimed_by = $2')) {
       const row = this.rows.find((entry) => entry.request_id === params[0] && entry.claimed_by === params[1])
-      const live = row !== undefined && row.expires_at > this.now
+      const live = row !== undefined && row.result === null && row.claim_expires_at !== null && row.claim_expires_at > this.now
       return { rows: live ? [{ '?column?': 1 }] : [], rowCount: live ? 1 : 0 }
     }
     if (sql.startsWith('UPDATE room_commands SET result = $3')) return this.writeResult(params)
+    if (sql.startsWith('UPDATE room_commands SET claimed_by = NULL, claim_expires_at = NULL')) {
+      const row = this.rows.find((entry) => entry.request_id === params[0] && entry.claimed_by === params[1] && entry.result === null)
+      if (!row) return { rows: [], rowCount: 0 }
+      row.claimed_by = null
+      row.claim_expires_at = null
+      return { rows: [], rowCount: 1 }
+    }
     if (sql.startsWith('DELETE FROM room_commands WHERE request_id = $1')) {
       const before = this.rows.length
       this.rows = this.rows.filter((row) => row.request_id !== params[0])
@@ -165,7 +189,8 @@ export class MailboxDatabase {
     }
     if (sql.startsWith('DELETE FROM room_commands WHERE sequence IN') && sql.includes('expires_at <= clock_timestamp()')) {
       const before = this.rows.length
-      this.rows = this.rows.filter((row) => row.expires_at > this.now)
+      this.rows = this.rows.filter((row) => row.expires_at > this.now ||
+        (row.result === null && row.claimed_by !== null && row.claim_expires_at !== null && row.claim_expires_at > this.now))
       return { rows: [], rowCount: before - this.rows.length }
     }
     if (sql.startsWith('WITH command AS')) return this.claim(sql, params)
@@ -222,7 +247,10 @@ export class MailboxDatabase {
   private selectResults(params: unknown[]): QueryResult {
     const ids = new Set(parseUuidArray(params[0]))
     const rows = this.rows
-      .filter((row) => ids.has(row.request_id) && (row.expires_at > this.now || row.result !== null))
+      .filter((row) => ids.has(row.request_id) && (
+        row.result !== null || row.expires_at > this.now ||
+        (row.claimed_by !== null && row.claim_expires_at !== null && row.claim_expires_at > this.now)
+      ))
       .map((row) => ({ request_id: row.request_id, result: row.result }))
     return { rows, rowCount: rows.length }
   }
@@ -252,11 +280,11 @@ export class MailboxDatabase {
     const row = claimable[0]
     if (!row) return { rows: [], rowCount: 0 }
     row.claimed_by = String(params[2])
-    row.claim_expires_at = this.now + 5_000
+    row.claim_expires_at = this.now + Number(params[3])
     return {
       rows: [{
         request_id: row.request_id, room_id: row.room_id, user_id: row.user_id,
-        command: row.command, presence_loss: row.presence_loss,
+        action_id: row.action_id, command: row.command, presence_loss: row.presence_loss,
       }],
       rowCount: 1,
     }

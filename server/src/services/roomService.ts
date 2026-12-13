@@ -204,6 +204,19 @@ export type RoomStoryContext = {
 /**
  * 房间实例。所有状态变更必须经 enqueue（串行），事件按 seq 全序广播。
  */
+async function waitWithTimeout(work: Promise<unknown>, ms: number): Promise<void> {
+  if (ms <= 0) return
+  const ac = new AbortController()
+  try {
+    await Promise.race([
+      work,
+      delay(ms, undefined, { signal: ac.signal, ref: false }).catch(() => undefined),
+    ])
+  } finally {
+    ac.abort()
+  }
+}
+
 export class RoomService {
   readonly roomId: string
   readonly workerLease?: roomStorage.RoomWorkerLease
@@ -269,6 +282,9 @@ export class RoomService {
   private activeTurnBatch: PendingTurnMessage[] = []
   private turnTimer: NodeJS.Timeout | null = null
   private turnFlushing = false
+  private shuttingDown = false
+  private flushPromise: Promise<void> | null = null
+  private openingPromise: Promise<void> | null = null
 
   constructor(private readonly opts: RoomOptions) {
     this.roomId = opts.roomId
@@ -388,14 +404,42 @@ export class RoomService {
     return !this.turnFlushing && !this.openingInFlight && this.queuedClientActions === 0 && this.turnBuffer.length === 0
   }
 
-  /**
-   * Worker shutdown: release an idle room's lease instead of leaving it to
-   * expire. Crash paths (SIGKILL) still recover through the lease window.
-   */
-  async retireIdleWorker(): Promise<boolean> {
-    if (this.disposed || !this.workerLease || !this.isIdle()) return false
+  prepareShutdownDrain(): void {
+    this.shuttingDown = true
+    if (this.turnTimer) {
+      clearTimeout(this.turnTimer)
+      this.turnTimer = null
+    }
+  }
+
+  /** Wait briefly for active turns, cancel idle turn windows, and release the room lease cleanly. */
+  async drainWorkerOnShutdown(deadlineAt: number): Promise<boolean> {
+    this.prepareShutdownDrain()
     const lease = this.workerLease
-    this.retireWorker()
+    if (this.disposed || !lease) return false
+
+    const activeWork = () => [
+      this.flushPromise,
+      this.openingPromise,
+      this.queuedClientActions > 0 ? this.queue : null,
+    ].filter((pending): pending is Promise<unknown> => pending !== null)
+
+    for (;;) {
+      const pending = activeWork()
+      if (pending.length === 0) break
+      const remainingMs = deadlineAt - Date.now()
+      if (remainingMs <= 0) break
+      await waitWithTimeout(Promise.allSettled(pending), remainingMs)
+    }
+
+    const overdue = activeWork()
+    if (overdue.length > 0) {
+      this.retireWorker()
+      await waitWithTimeout(Promise.allSettled(overdue), 500)
+    } else if (!this.disposed) {
+      this.retireWorker()
+    }
+
     await roomStorage.releaseRoomLease(this.roomId, lease).catch((error) => {
       logger.warn('room lease release on shutdown failed', { roomId: this.roomId, error: String(error) })
     })
@@ -451,7 +495,7 @@ export class RoomService {
   }
 
   enqueueClientAction<T>(task: () => Promise<T>): Promise<T> | null {
-    if (this.disposed || this.queuedClientActions >= MAX_PENDING_PLAYER_ACTIONS) return null
+    if (this.disposed || this.shuttingDown || this.queuedClientActions >= MAX_PENDING_PLAYER_ACTIONS) return null
     this.queuedClientActions++
     return this.enqueue(task).finally(() => { this.queuedClientActions-- })
   }
@@ -801,6 +845,7 @@ export class RoomService {
   }
 
   private scheduleBufferedTurn(): void {
+    if (this.disposed || this.shuttingDown) return
     if (this.turnWindowMs <= 0) {
       this.startBufferedTurn()
       return
@@ -815,6 +860,7 @@ export class RoomService {
   }
 
   private startBufferedTurn(): void {
+    if (this.disposed || this.shuttingDown) return
     void this.flushTurn().catch((error: unknown) => {
       logger.warn('room turn interrupted', { roomId: this.roomId, error: String(error) })
     })
@@ -944,7 +990,7 @@ export class RoomService {
 
   /** 合并缓冲内玩家消息 → 一次 KP 回合（窗口超时/严格排队时调用）。 */
   async flushTurn(): Promise<void> {
-    if (this.turnFlushing || this.openingInFlight || this.disposed || this.kpPauseReason) return
+    if (this.turnFlushing || this.openingInFlight || this.disposed || this.shuttingDown || this.kpPauseReason) return
     // 结束态是终态（#54）：end_game 之后不再消费任何缓冲消息。
     if (this.isEnded()) {
       this.turnBuffer = []
@@ -953,6 +999,14 @@ export class RoomService {
     if (this.turnBuffer.length === 0) return
 
     this.turnFlushing = true
+    const run = this.executeFlushTurn().finally(() => {
+      if (this.flushPromise === run) this.flushPromise = null
+    })
+    this.flushPromise = run
+    return run
+  }
+
+  private async executeFlushTurn(): Promise<void> {
     let release: (() => void) | null = null
     let interrupted = false
     let blockedOnStory = false
@@ -1050,11 +1104,13 @@ export class RoomService {
       if (!this.disposed && this.activeTurnBatch.length > 0) {
         this.turnBuffer = [...this.activeTurnBatch, ...this.turnBuffer]
         this.activeTurnBatch = []
-        void this.persistSnapshot().catch((error) => logger.warn('room interrupted turn recovery persistence failed', { roomId: this.roomId, error: String(error) }))
+        const rollback = this.persistSnapshot().catch((error) => logger.warn('room interrupted turn recovery persistence failed', { roomId: this.roomId, error: String(error) }))
+        if (this.shuttingDown) await rollback
+        else void rollback
       }
       if (this.disposed || this.isEnded()) {
         this.turnBuffer = []
-      } else if (!blockedOnStory && !this.kpPauseReason && !this.kpSetupRequired && this.turnBuffer.length > 0) {
+      } else if (!this.shuttingDown && !blockedOnStory && !this.kpPauseReason && !this.kpSetupRequired && this.turnBuffer.length > 0) {
         // Messages arriving while a healthy turn is running are flushed next.
         if (!interrupted && this.turnWindowMs <= 0) {
           this.startBufferedTurn()
@@ -1561,11 +1617,14 @@ export class RoomService {
 
   /** opening（ADR-0002）：startRoom / 首次 join 时触发一次，失败不阻塞进入。 */
   beginOpeningIfPending(): void {
-    if (this.disposed || this.kpPauseReason || this.openingStarted || this.openingCheckpointed || this.openingInFlight || this.turnFlushing || this.phase !== 'playing' ||
+    if (this.disposed || this.shuttingDown || this.kpPauseReason || this.openingStarted || this.openingCheckpointed || this.openingInFlight || this.turnFlushing || this.phase !== 'playing' ||
         (!this.openingRequired && (this.hasNarrative || this.messages.some(isNarrative)))) return
     this.openingStarted = true
     this.openingInFlight = true
-    void this.runOpeningTurn()
+    const run = this.runOpeningTurn().finally(() => {
+      if (this.openingPromise === run) this.openingPromise = null
+    })
+    this.openingPromise = run
   }
 
   /**
@@ -1661,8 +1720,8 @@ export class RoomService {
     } finally {
       release?.()
       this.openingInFlight = false
-      if (retryOpening && !this.kpSetupRequired) this.beginOpeningIfPending()
-      if (this.turnBuffer.length > 0 && !this.kpPauseReason && !this.kpSetupRequired && !this.turnTimer) {
+      if (retryOpening && !this.kpSetupRequired && !this.shuttingDown) this.beginOpeningIfPending()
+      if (!this.shuttingDown && this.turnBuffer.length > 0 && !this.kpPauseReason && !this.kpSetupRequired && !this.turnTimer) {
         this.startBufferedTurn()
       }
     }
@@ -1760,6 +1819,8 @@ export class RoomService {
 
 const roomRegistry = new Map<string, RoomService>()
 const roomsActivating = new Set<string>()
+const inFlightActivations = new Set<Promise<unknown>>()
+let workerShutdownDraining = false
 const roomCommands = new Map<string | symbol, Promise<unknown>>()
 const roomCreationSlot = Symbol('room creation')
 
@@ -1934,6 +1995,11 @@ async function materializeRoom(
       room.dispose()
       if (workerLease) await roomStorage.releaseRoomLease(roomId, workerLease).catch(() => {})
       throw error
+    }
+    if (workerShutdownDraining) {
+      room.dispose()
+      if (workerLease) await roomStorage.releaseRoomLease(roomId, workerLease).catch(() => {})
+      throw new roomStorage.RoomWorkerBusyError()
     }
     roomRegistry.set(roomId, room)
   }
@@ -2627,7 +2693,9 @@ export async function joinRoom(roomId: string, userId: number, username: string)
 function activateRoomForMember(
   roomId: string, userId: number, username: string, recover = false,
 ): Promise<RoomService | null> {
-  return withRoomCommand(roomId, async () => {
+  if (workerShutdownDraining) return Promise.resolve(null)
+  const activation = withRoomCommand(roomId, async () => {
+    if (workerShutdownDraining) return null
     if (!await roomStorage.isRoomMember(roomId, userId)) return null
     const active = getRoom(roomId)
     if (active && (!active.workerLease || await active.renewWorkerLease())) {
@@ -2645,15 +2713,30 @@ function activateRoomForMember(
     } finally {
       roomsActivating.delete(roomId)
     }
-  })
+  }).finally(() => { inFlightActivations.delete(activation) })
+  inFlightActivations.add(activation)
+  return activation
 }
 
-/** Worker shutdown: hand every idle room's lease back so another process takes it immediately. */
-export async function releaseIdleRoomLeases(): Promise<number> {
+/** Worker shutdown: drain active turns briefly, cancel buffered timers, and hand leases back immediately. */
+export async function releaseIdleRoomLeases(drainMs = 2_000): Promise<number> {
+  workerShutdownDraining = true
+  const deadlineAt = Date.now() + drainMs
   let released = 0
-  for (const [roomId, room] of [...roomRegistry]) {
-    if (getRoom(roomId) !== room) continue
-    if (await room.retireIdleWorker()) released++
+  for (;;) {
+    const activations = [...inFlightActivations]
+    const rooms = [...roomRegistry.entries()].filter(([roomId, room]) => getRoom(roomId) === room).map(([, room]) => room)
+    if (rooms.length === 0 && activations.length === 0) break
+    for (const room of rooms) room.prepareShutdownDrain()
+    const [outcomes] = await Promise.all([
+      Promise.all(rooms.map((room) => room.drainWorkerOnShutdown(deadlineAt))),
+      activations.length > 0
+        ? waitWithTimeout(Promise.allSettled(activations), Math.max(0, deadlineAt - Date.now()))
+        : Promise.resolve(),
+    ])
+    released += outcomes.filter(Boolean).length
+    if (inFlightActivations.size === 0 && roomRegistry.size === 0) break
+    if (roomRegistry.size === 0 && Date.now() >= deadlineAt) break
   }
   return released
 }
@@ -2723,6 +2806,8 @@ export function startRoomReaper(intervalMs = 60_000, canEvict?: (roomId: string)
 
 /** 供测试：清空注册表。 */
 export function _clearRoomRegistryForTests(): void {
+  workerShutdownDraining = false
+  inFlightActivations.clear()
   for (const room of roomRegistry.values()) room.dispose()
   roomRegistry.clear()
 }

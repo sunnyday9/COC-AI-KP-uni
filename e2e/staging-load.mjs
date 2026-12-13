@@ -12,7 +12,9 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
 import { isAcknowledgedActionStatus, observeActionQueued, observeActionResult } from './staging/action-results.mjs'
-import { canResendPacedChat, resendPacedChatsAfterReconnect, runPacedChat, waitForPacedResponse } from './staging/paced-chat.mjs'
+import {
+  bindReconnectResumeHook, canResendPacedChat, resendPacedChatsAfterReconnect, runPacedChat, waitForPacedResponse,
+} from './staging/paced-chat.mjs'
 import { durableChatWindowMs } from '../shared/constants/chatRetryMachine.ts'
 import { observePacedActions, PACED_OBSERVATION_GRACE_MS, recordActionDelivery } from './staging/paced-observation.mjs'
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
@@ -536,16 +538,7 @@ function admitPacedClientChat(person, action) {
     ),
     pause: delay,
     isConnected,
-    onAwaitReconnect(resume) {
-      // The reconnect path pokes this hook; the loop remains the only sender.
-      action.resume = (info) => {
-        const attempt = resume()
-        if (!attempt) return undefined
-        action.reconnectResends ??= []
-        action.reconnectResends.push({ phase: info.phase, gateway: info.gateway, dispatchAt: attempt.dispatchAt })
-        return attempt.dispatchAt
-      }
-    },
+    onAwaitReconnect: bindReconnectResumeHook(action),
   }).finally(() => { delete action.resume })
 }
 

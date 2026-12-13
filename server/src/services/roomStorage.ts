@@ -109,7 +109,9 @@ export type RoomWorkerLease = { epoch: string }
 const workerId = randomUUID()
 export { workerId as roomWorkerId }
 
-export type ClaimedRoomCommand = { request_id: string; room_id: string; user_id: number; command: unknown; presence_loss: boolean }
+export type ClaimedRoomCommand = {
+  request_id: string; room_id: string; user_id: number; action_id: string | null; command: unknown; presence_loss: boolean
+}
 
 /** Do not claim a later command while this room has an unexpired in-flight command. */
 export async function claimNextRoomCommand(worker: string, active: ReadonlySet<string>): Promise<ClaimedRoomCommand | undefined> {
@@ -123,9 +125,10 @@ export async function claimNextRoomCommand(worker: string, active: ReadonlySet<s
     ' AND NOT EXISTS (SELECT 1 FROM room_commands earlier WHERE earlier.room_id = c.room_id' +
     '   AND earlier.sequence < c.sequence AND earlier.result IS NULL AND earlier.expires_at > clock_timestamp())' +
     ' ORDER BY c.sequence LIMIT 1 FOR UPDATE OF c SKIP LOCKED' +
-    ") UPDATE room_commands c SET claimed_by = ?, claim_expires_at = clock_timestamp() + interval '5 seconds'" +
+    ") UPDATE room_commands c SET claimed_by = ?, claim_expires_at = clock_timestamp() + ? * interval '1 millisecond'" +
     ' FROM command WHERE c.sequence = command.sequence' +
-    ' RETURNING c.request_id, c.room_id, c.user_id, c.command, c.presence_loss', '{' + [...active].join(',') + '}', worker, worker,
+    ' RETURNING c.request_id, c.room_id, c.user_id, c.action_id, c.command, c.presence_loss',
+    '{' + [...active].join(',') + '}', worker, worker, ROOM_WORKER_LEASE_MS,
   )
 }
 

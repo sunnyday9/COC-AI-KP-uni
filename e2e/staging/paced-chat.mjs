@@ -40,6 +40,23 @@ export function canResendPacedChat(action) {
     && lastStatus !== 'rejected' && lastStatus !== 'busy'
 }
 
+export function bindReconnectResumeHook(action) {
+  return (resume) => {
+    const hook = (info) => {
+      if (action.resume === hook) delete action.resume
+      const dispatchAt = resume()
+      if (!Number.isFinite(dispatchAt)) return undefined
+      action.reconnectResends ??= []
+      action.reconnectResends.push({ phase: info.phase, gateway: info.gateway, dispatchAt })
+      return dispatchAt
+    }
+    action.resume = hook
+    return () => {
+      if (action.resume === hook) delete action.resume
+    }
+  }
+}
+
 /**
  * Resend after a verified reconnect. An action with a `resume` hook is owned by
  * its `runPacedChat` loop: the hook performs the single controlled resend so
@@ -128,14 +145,18 @@ export async function runPacedChat(action, {
       settle(attempt)
       return attempt.dispatchAt
     }
-    onAwaitReconnect(resume)
-    while (settle) {
-      if (connected()) { resume(); break }
-      const remainingMs = delivery.windowEndsAt - now()
-      if (remainingMs <= 0) { settle(undefined); break }
-      await pause(Math.min(RECONNECT_POLL_MS, remainingMs))
+    const clearReconnectHook = onAwaitReconnect(resume)
+    try {
+      while (settle) {
+        if (connected()) { resume(); break }
+        const remainingMs = delivery.windowEndsAt - now()
+        if (remainingMs <= 0) { settle(undefined); break }
+        await pause(Math.min(RECONNECT_POLL_MS, remainingMs))
+      }
+      return await resumed
+    } finally {
+      if (typeof clearReconnectHook === 'function') clearReconnectHook()
     }
-    return resumed
   }
 
   let attempt
@@ -165,7 +186,7 @@ export async function runPacedChat(action, {
       const at = now()
       const expiresAt = reply.ttlMs !== undefined ? at + reply.ttlMs : reply.expiresAt
       apply({ type: 'queued', at, expiresAt })
-      attempt = { ...attempt, replyIndex: action.replies.length }
+      attempt = { ...attempt, replyIndex: attempt.replyIndex + 1 }
       continue
     }
     if (reply === undefined) {

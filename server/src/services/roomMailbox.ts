@@ -5,7 +5,7 @@ import { getPostgresPool, inPostgresTransaction, postgresError } from '../db/pos
 import { CapacityError } from '../utils/errors.js'
 import { logger } from '../utils/logging.js'
 import { durableChatWindowMs } from '../../../shared/constants/chatRetryMachine.js'
-import { claimNextRoomCommand, type ClaimedRoomCommand } from './roomStorage.js'
+import { claimNextRoomCommand, RoomWorkerBusyError, type ClaimedRoomCommand } from './roomStorage.js'
 
 /** Gateway transport wait for a room command. */
 export const ROOM_RELAY_WAIT_MS = 2_500
@@ -82,11 +82,17 @@ async function pollRoomCommandResults(): Promise<void> {
       try {
         const response = await getPostgresPool().query<{ request_id: string; result: CommandResult | null }>(
           'SELECT request_id, result FROM room_commands WHERE request_id = ANY($1::uuid[])' +
-          ' AND (result IS NOT NULL OR expires_at > clock_timestamp())',
+          ' AND (result IS NOT NULL OR expires_at > clock_timestamp() OR (claimed_by IS NOT NULL AND claim_expires_at > clock_timestamp()))',
           [requests.map(([requestId]) => requestId)],
         )
         const results = new Map(response.rows.map((row) => [row.request_id, row.result]))
         for (const [requestId, waiters] of requests) {
+          if (!results.has(requestId)) {
+            for (const settle of [...waiters]) {
+              if (waiters.has(settle)) settle(undefined)
+            }
+            continue
+          }
           const result = results.get(requestId)
           if (result === null || result === undefined) continue
           for (const settle of [...waiters]) {
@@ -130,13 +136,19 @@ export function awaitRoomCommandResult(requestId: string, signal: AbortSignal): 
 
 /** Include membership lookup and admission in the same transport deadline. */
 export async function withRoomRelayDeadline<T>(
-  caller: AbortSignal | undefined, run: (signal: AbortSignal, expiresAt: number) => Promise<T>,
+  caller: AbortSignal | undefined, run: (signal: AbortSignal, expiresAt: number, disarmDeadline: () => void) => Promise<T>,
   timeoutMs = ROOM_RELAY_WAIT_MS,
 ): Promise<T> {
   const expiresAt = Date.now() + timeoutMs
-  const timeout = AbortSignal.timeout(timeoutMs)
-  const signal = caller ? AbortSignal.any([caller, timeout]) : timeout
-  if (signal.aborted || activeGatewayCalls >= 128) throw new RoomRelayUnavailable()
+  const timeout = new AbortController()
+  const timer = setTimeout(() => timeout.abort(), timeoutMs)
+  timer.unref?.()
+  const disarm = () => clearTimeout(timer)
+  const signal = caller ? AbortSignal.any([caller, timeout.signal]) : timeout.signal
+  if (signal.aborted || activeGatewayCalls >= 128) {
+    disarm()
+    throw new RoomRelayUnavailable()
+  }
   let abort = () => {}
   const cancelled = new Promise<never>((_resolve, reject) => {
     abort = () => reject(new RoomRelayUnavailable())
@@ -144,13 +156,14 @@ export async function withRoomRelayDeadline<T>(
   })
   try {
     activeGatewayCalls++
-    const operation = Promise.resolve().then(() => run(signal, expiresAt))
+    const operation = Promise.resolve().then(() => run(signal, expiresAt, disarm))
       .finally(() => { activeGatewayCalls-- })
     return await Promise.race([operation, cancelled])
   } catch (error) {
     if (error instanceof RoomActionConflictError) throw error
     throw new RoomRelayUnavailable()
   } finally {
+    disarm()
     signal.removeEventListener('abort', abort)
   }
 }
@@ -164,6 +177,8 @@ export interface RelayPolicy {
   persistPastWait?: boolean
   /** How long the gateway waits before detaching a persistent command. */
   waitMs?: number
+  /** Disarm the pre-commit admission deadline once the durable row commits. */
+  disarmDeadline?: () => void
 }
 
 /** A committed command whose worker result the gateway still wants. */
@@ -224,13 +239,14 @@ async function settleDurableCommand(
  */
 export function enqueueDurableRoomChat(
   roomId: string, userId: number, actionId: string, command: unknown, transport: AbortSignal, expiresAt: number,
-  onEnqueued?: (expiresAt: number) => void,
+  onEnqueued?: (expiresAt: number) => void, disarmDeadline?: () => void,
 ): Promise<RoomCommandReply> {
   return sendRoomCommand(roomId, userId, command, transport, expiresAt, onEnqueued, {
     actionId,
     commandTtlMs: durableCommandTtlMs(),
     persistPastWait: true,
     waitMs: ROOM_RELAY_WAIT_MS,
+    disarmDeadline,
   })
 }
 
@@ -262,22 +278,34 @@ export async function sendRoomCommand(
     await client.query(
       'DELETE FROM room_commands WHERE sequence IN (SELECT sequence FROM room_commands' +
       ' WHERE NOT presence_loss AND admission_partition = $1 AND expires_at <= clock_timestamp()' +
+      ' AND (result IS NOT NULL OR claimed_by IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= clock_timestamp())' +
       ' ORDER BY expires_at LIMIT 32 FOR UPDATE SKIP LOCKED)', [partition],
     )
+    if (actionId !== null) {
+      if (transport.aborted) return null
+      // The 32-row expiry sweep above cannot be trusted to reach this action's
+      // slot, and an expired unclaimed slot still collides with the active-action index.
+      await client.query(
+        'DELETE FROM room_commands WHERE NOT presence_loss AND room_id = $1 AND user_id = $2 AND action_id = $3' +
+        ' AND result IS NULL AND expires_at <= clock_timestamp()' +
+        ' AND (claimed_by IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= clock_timestamp())',
+        [roomId, userId, actionId],
+      )
+      const folded = await client.query<{ request_id: string; same_payload: boolean }>(
+        'UPDATE room_commands' +
+        ' SET expires_at = CASE WHEN command = $5::jsonb' +
+        " THEN GREATEST(expires_at, clock_timestamp() + $4 * interval '1 millisecond') ELSE expires_at END" +
+        ' WHERE NOT presence_loss AND room_id = $1 AND user_id = $2 AND action_id = $3 AND result IS NULL' +
+        ' RETURNING request_id, command = $5::jsonb AS same_payload',
+        [roomId, userId, actionId, ttlMs, raw],
+      )
+      if (folded.rows[0]) return folded.rows[0]
+    }
     const { rows: [{ total }] } = await client.query<{ total: number }>(
       'SELECT count(*)::int AS total FROM room_commands' +
       ' WHERE NOT presence_loss AND result IS NULL AND admission_partition = $1 AND expires_at > clock_timestamp()', [partition],
     )
     if (total >= partitionLimit || transport.aborted) return null
-    // The 32-row expiry sweep above cannot be trusted to reach this action's
-    // slot, and an expired slot still collides with the active-action index.
-    if (actionId !== null) {
-      await client.query(
-        'DELETE FROM room_commands WHERE NOT presence_loss AND room_id = $1 AND user_id = $2 AND action_id = $3' +
-        ' AND result IS NULL AND expires_at <= clock_timestamp()',
-        [roomId, userId, actionId],
-      )
-    }
     const inserted = await client.query<{ request_id: string; same_payload: boolean }>(
       'INSERT INTO room_commands (request_id, room_id, user_id, action_id, command, expires_at)' +
       " VALUES ($1, $2, $3, $4, $5, clock_timestamp() + $6 * interval '1 millisecond')" +
@@ -291,6 +319,8 @@ export async function sendRoomCommand(
   try {
     if (!committed) throw new RoomRelayUnavailable()
     if (!committed.same_payload) throw new RoomActionConflictError()
+    if (transport.aborted) throw new RoomRelayUnavailable()
+    policy.disarmDeadline?.()
     const rowExpiresAt = Date.now() + ttlMs
     // inPostgresTransaction resolves only after COMMIT, so callers can safely
     // release ordered admission without allowing a successor to overtake it.
@@ -318,7 +348,7 @@ async function executeClaim(
 ): Promise<void> {
   const pool = getPostgresPool()
   const live = await pool.query(
-    'SELECT 1 FROM room_commands WHERE request_id = $1 AND claimed_by = $2 AND expires_at > clock_timestamp()',
+    'SELECT 1 FROM room_commands WHERE request_id = $1 AND claimed_by = $2 AND result IS NULL AND claim_expires_at > clock_timestamp()',
     [row.request_id, workerId],
   )
   if (!live.rowCount) return
@@ -328,6 +358,14 @@ async function executeClaim(
   } catch (error) {
     logger.warn('Relayed room command failed', { error: postgresError(error).message })
     if (row.presence_loss) return // A worker can reclaim the durable intent.
+    if (error instanceof RoomWorkerBusyError && row.action_id !== null) {
+      await pool.query(
+        'UPDATE room_commands SET claimed_by = NULL, claim_expires_at = NULL' +
+        ' WHERE request_id = $1 AND claimed_by = $2 AND result IS NULL',
+        [row.request_id, workerId],
+      )
+      return
+    }
     result = { ok: false }
   }
   if (row.presence_loss) {
@@ -372,7 +410,9 @@ export async function runRoomMailbox(
       if (Date.now() >= cleanAfter) {
         await getPostgresPool().query(
           'DELETE FROM room_commands WHERE sequence IN (SELECT sequence FROM room_commands' +
-          ' WHERE expires_at <= clock_timestamp() ORDER BY expires_at LIMIT 512)',
+          ' WHERE expires_at <= clock_timestamp()' +
+          ' AND (result IS NOT NULL OR claimed_by IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= clock_timestamp())' +
+          ' ORDER BY expires_at LIMIT 512)',
         )
         cleanAfter = Date.now() + ROOM_RELAY_WAIT_MS
       }
@@ -394,11 +434,16 @@ export async function runRoomMailbox(
     await delay(pollMs, undefined, { signal: options.signal }).catch(() => {})
   }
   if (activeClaims === 0) return
-  await Promise.race([
-    new Promise<void>((resolve) => {
-      drainWaiters.push(resolve)
-      if (activeClaims === 0) resolve()
-    }),
-    delay(options.drainMs ?? 2_000),
-  ])
+  const drainTimeout = new AbortController()
+  try {
+    await Promise.race([
+      new Promise<void>((resolve) => {
+        drainWaiters.push(resolve)
+        if (activeClaims === 0) resolve()
+      }),
+      delay(options.drainMs ?? 2_000, undefined, { signal: drainTimeout.signal, ref: false }).catch(() => {}),
+    ])
+  } finally {
+    drainTimeout.abort()
+  }
 }
