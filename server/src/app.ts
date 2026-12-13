@@ -10,7 +10,7 @@ import { logger } from './utils/logging.js'
 import { CapacityError, sendError } from './utils/errors.js'
 import { getDb } from './db/index.js'
 import { getPostgresPool, initializePostgres } from './db/postgres.js'
-import { initializePostgresRooms } from './db/postgresRoomsSchema.js'
+import { initializePostgresRooms, releasePostgresRoomGuard } from './db/postgresRoomsSchema.js'
 import { keeperPressureMetrics } from './services/kpAdmission.js'
 import { releaseIdleRoomLeases, runPendingRoomRecovery, startRoomReaper } from './services/roomService.js'
 import { roomWorkerId } from './services/roomStorage.js'
@@ -179,9 +179,9 @@ async function startServer(): Promise<void> {
   }
   if (ROOM_RUNTIME === 'worker') {
     const metrics = await listenForWorkerMetrics()
-    startRoomReaper()
+    const reaper = startRoomReaper()
     const shutdown = new AbortController()
-    void runPendingRoomRecovery(shutdown.signal)
+    const recovery = runPendingRoomRecovery(shutdown.signal)
     const drain = () => shutdown.abort()
     process.once('SIGTERM', drain)
     process.once('SIGINT', drain)
@@ -189,12 +189,16 @@ async function startServer(): Promise<void> {
     try {
       // Stop claiming, finish in-flight commands briefly, then hand idle leases back.
       await runRoomMailbox(roomWorkerId, executeRoomCommand, { signal: shutdown.signal, drainMs: 2_000 })
+      await recovery
       const released = await releaseIdleRoomLeases()
       if (released) logger.info('Room worker released idle leases', { released })
     } finally {
+      clearInterval(reaper)
       process.off('SIGTERM', drain)
       process.off('SIGINT', drain)
       metrics?.close()
+      releasePostgresRoomGuard()
+      await getPostgresPool().end().catch(() => {})
     }
     return
   }
