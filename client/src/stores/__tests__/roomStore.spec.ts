@@ -786,4 +786,51 @@ describe('roomStore', () => {
     expect(store.chatRetryNotices).toEqual([])
     expect(store.messages.filter((message) => message.pending)).toEqual([])
   })
+
+  it('exhausts durable chat retries at the initial window despite repeated queue acks', async () => {
+    await joinAndSync()
+    emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true, actionQueueAcks: true })
+
+    store.sendChat('确认窗格边界')
+    const sentActions = () => sentFrames().filter((frame) => frame.type === 'room:action')
+    const action = sentActions().at(-1)!
+    emitFrame({ type: 'room:action:queued', roomId: 'room_x', actionId: action.actionId, expiresAt: Date.now() + 30_000, ttlMs: 30_000 })
+
+    for (let step = 0; step < 6; step++) {
+      emitFrame({
+        type: 'room:action:result', roomId: 'room_x', actionId: action.actionId,
+        status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达。',
+      })
+      await vi.advanceTimersByTimeAsync(6_000)
+      if (store.messages.some((message) => message.sendError)) break
+      emitFrame({ type: 'room:action:queued', roomId: 'room_x', actionId: action.actionId, expiresAt: Date.now() + 30_000, ttlMs: 30_000 })
+    }
+
+    emitFrame({
+      type: 'room:action:result', roomId: 'room_x', actionId: action.actionId,
+      status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达。',
+    })
+
+    expect(store.messages.filter((message) => message.sendError)).toHaveLength(1)
+
+    const countAtExhaustion = sentActions().length
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(sentActions()).toHaveLength(countAtExhaustion)
+
+    // Manual retry after exhaustion gets its own bounded retry budget instead of stalling on the expired window.
+    store.retryPendingChat(String(action.actionId))
+    expect(sentActions()).toHaveLength(countAtExhaustion + 1)
+    expect(store.messages.filter((message) => message.sendError)).toEqual([])
+    emitFrame({ type: 'room:action:queued', roomId: 'room_x', actionId: action.actionId, expiresAt: Date.now() + 30_000, ttlMs: 30_000 })
+    emitFrame({
+      type: 'room:action:result', roomId: 'room_x', actionId: action.actionId,
+      status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达。',
+    })
+    expect(store.messages.filter((message) => message.sendError)).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(6_000)
+    expect(sentActions()).toHaveLength(countAtExhaustion + 2)
+    emitFrame({ type: 'room:action:result', roomId: 'room_x', actionId: action.actionId, status: 'completed', messageId: 'm_manual_recovered' })
+    expect(store.messages.filter((message) => message.pending)).toEqual([])
+  })
 })
