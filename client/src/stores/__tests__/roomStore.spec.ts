@@ -732,4 +732,58 @@ describe('roomStore', () => {
     expect(store.messages).toHaveLength(0)
     expect(store.roomId).toBeNull()
   })
+
+  it('holds a queued chat past the ambiguity timer and settles on the late durable result', async () => {
+    await joinAndSync()
+    emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true, actionQueueAcks: true })
+    store.sendChat('调查地窖')
+    const action = sentFrames().at(-1)!
+    // The server clock is 15s behind the client; only the relative ttl is safe.
+    emitFrame({ type: 'room:action:queued', roomId: 'room_x', actionId: action.actionId, expiresAt: Date.now() + 1_000, ttlMs: 16_000 })
+
+    // The 8s ambiguity timer must not fail a chat the server has queued.
+    await vi.advanceTimersByTimeAsync(8_100)
+    expect(store.messages.filter((message) => message.sendError)).toEqual([])
+    expect(store.chatRetryNotices).toEqual([])
+    expect(sentFrames().filter((frame) => frame.type === 'room:sync')).toEqual([])
+    expect(store.messages.at(-1)).toMatchObject({ content: '调查地窖', pending: true })
+    expect(sentFrames().filter((frame) => frame.type === 'room:action')).toHaveLength(1)
+
+    // A late durable result still settles the optimistic entry.
+    emitFrame({ type: 'room:action:result', roomId: 'room_x', actionId: action.actionId, status: 'pending', messageId: 'm_queued' })
+    expect(store.messages.filter((message) => message.pending)).toEqual([])
+  })
+
+  it('resends a queued chat once after reconnect and outlives fast storage retries', async () => {
+    await joinAndSync()
+    emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true, actionQueueAcks: true })
+    store.sendChat('检查留声机')
+    const action = sentFrames().at(-1)!
+    emitFrame({ type: 'room:action:queued', roomId: 'room_x', actionId: action.actionId, expiresAt: Date.now() + 16_000, ttlMs: 16_000 })
+
+    state.sockets[0].emitClose()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const reconnect = state.sockets[1]
+    reconnect.emitOpen()
+    reconnect.emitMessage({ type: 'room:state', roomId: 'room_x', seq: 1, snapshot: { ...SNAP0, seq: 1 }, actionReceipts: true, actionQueueAcks: true })
+    const resent = reconnect.sent.map((frame) => JSON.parse(frame) as Record<string, unknown>)
+    expect(resent.filter((frame) => frame.type === 'room:action')).toEqual([action])
+
+    // Fast storage failures must not exhaust the four-delay budget before the server hold.
+    const retry = {
+      type: 'room:action:result', roomId: 'room_x', actionId: action.actionId,
+      status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达。',
+    }
+    for (let attempt = 0; attempt < 5; attempt++) {
+      reconnect.emitMessage(retry)
+      await vi.advanceTimersByTimeAsync(6_000)
+    }
+    // The snapshot kept the unconfirmed chat outside the transcript; it must stay retryable.
+    expect(store.chatRetryNotices).toEqual([])
+    expect(store.messages.filter((message) => message.sendError)).toEqual([])
+
+    reconnect.emitMessage({ type: 'room:action:result', roomId: 'room_x', actionId: action.actionId, status: 'completed', messageId: 'm_durable' })
+    expect(store.chatRetryNotices).toEqual([])
+    expect(store.messages.filter((message) => message.pending)).toEqual([])
+  })
 })
