@@ -38,6 +38,8 @@ export interface ChatDeliverySnapshot {
   attempts: number
   /** Automatic storage retries scheduled so far. */
   retries: number
+  /** Wall-clock / monotonic timestamp when the delivery budget started. */
+  startedAt: number
   /** Absolute time the in-flight attempt becomes ambiguous (0 = no timer). */
   deadlineAt: number
   /** Absolute end of the automatic retry budget. */
@@ -51,7 +53,7 @@ export interface ChatDeliverySnapshot {
 }
 
 export type ChatDeliveryEvent =
-  | { type: 'dispatch'; at: number }
+  | { type: 'dispatch'; at: number; budgetMs?: number }
   | { type: 'result'; at: number; status: string; code?: string; error?: string }
   | { type: 'queued'; at: number; expiresAt: number }
   | { type: 'timer'; at: number }
@@ -91,7 +93,7 @@ export function durableChatWindowMs(leaseMs: number): number {
 }
 
 export function initialChatDelivery(at: number, maxWindowMs: number): ChatDeliverySnapshot {
-  return { state: 'sending', attempts: 0, retries: 0, deadlineAt: 0, windowEndsAt: at + maxWindowMs }
+  return { state: 'sending', attempts: 0, retries: 0, startedAt: at, deadlineAt: 0, windowEndsAt: at + maxWindowMs }
 }
 
 function unchanged(current: ChatDeliverySnapshot): ChatDeliveryStep {
@@ -122,6 +124,7 @@ export function transitionChatDelivery(
           ...current,
           state: 'sending',
           attempts: current.attempts + 1,
+          ...(event.budgetMs !== undefined ? { startedAt: event.at, windowEndsAt: event.at + event.budgetMs } : {}),
           deadlineAt: event.at + policy.confirmationMs,
           retryAt: undefined,
           expiresAt: undefined,
@@ -133,6 +136,7 @@ export function transitionChatDelivery(
 
     case 'queued': {
       if (terminal(current)) return unchanged(current)
+      const ttlMs = Math.max(0, event.expiresAt - event.at)
       return {
         state: {
           ...current,
@@ -141,7 +145,8 @@ export function transitionChatDelivery(
           expiresAt: event.expiresAt,
           retryAt: undefined,
           cause: undefined,
-          windowEndsAt: Math.max(current.windowEndsAt, event.expiresAt),
+          // Anchor durable budget expansion to the initial send rather than sliding on every retry.
+          windowEndsAt: Math.max(current.windowEndsAt, current.startedAt + ttlMs),
         },
         dispatch: false,
         timerAt: event.expiresAt,

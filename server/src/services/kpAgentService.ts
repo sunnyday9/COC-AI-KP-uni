@@ -156,6 +156,7 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
   let timer: NodeJS.Timeout | undefined
   const timeout = new Promise<never>((_resolve, reject) => {
     timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    timer.unref?.()
   })
   try {
     return await Promise.race([promise, timeout])

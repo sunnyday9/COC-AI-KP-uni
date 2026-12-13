@@ -61,12 +61,18 @@ export const LLM_REQUEST_TIMEOUT_MS = Number(process.env.LLM_TIMEOUT_MS) >= 5_00
 
 /** Race a promise against the request timeout (exported for tests). */
 export async function withRequestTimeout<T>(p: Promise<T>, label: string): Promise<T> {
-  return Promise.race([
-    p,
-    new Promise<never>((_resolve, reject) => {
-      setTimeout(() => reject(new Error(`${label} timed out after ${LLM_REQUEST_TIMEOUT_MS}ms`)), LLM_REQUEST_TIMEOUT_MS)
-    }),
-  ])
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      p,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => reject(new Error(`${label} timed out after ${LLM_REQUEST_TIMEOUT_MS}ms`)), LLM_REQUEST_TIMEOUT_MS)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /* ═══════════════════ Config resolution & dispatch ═══════════════════ */

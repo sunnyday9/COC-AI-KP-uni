@@ -188,9 +188,9 @@ async function startServer(): Promise<void> {
     logger.info('Room worker ready')
     try {
       // Stop claiming, finish in-flight commands briefly, then hand idle leases back.
-      await runRoomMailbox(roomWorkerId, executeRoomCommand, { signal: shutdown.signal, drainMs: 2_000 })
+      await runRoomMailbox(roomWorkerId, executeRoomCommand, { signal: shutdown.signal, drainMs: 3_000 })
       await recovery
-      const released = await releaseIdleRoomLeases()
+      const released = await releaseIdleRoomLeases(5_000)
       if (released) logger.info('Room worker released idle leases', { released })
     } finally {
       clearInterval(reaper)

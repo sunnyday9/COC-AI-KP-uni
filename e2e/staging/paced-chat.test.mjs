@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { resendPacedChatsAfterReconnect, runPacedChat, waitForPacedResponse } from './paced-chat.mjs'
+import { bindReconnectResumeHook, resendPacedChatsAfterReconnect, runPacedChat, waitForPacedResponse } from './paced-chat.mjs'
 
 test('resends only previously sent, unconfirmed actions after a verified reconnect', () => {
   const sent = { attempts: 1, firstDispatchAt: 100, replies: [] }
@@ -524,4 +524,70 @@ test('clears suspend hook on exit so a second disconnect falls back to resendPac
   const delivery = await running
   assert.equal(delivery.state, 'settled')
   assert.ok(sendCount >= 2)
+})
+
+test('bindReconnectResumeHook records numeric dispatchAt and removes stale hook after resume', () => {
+  const action = { replies: [], attempts: 1, firstDispatchAt: 100 }
+  const register = bindReconnectResumeHook(action)
+  const cleanup = register(() => 420)
+  assert.equal(typeof action.resume, 'function')
+
+  const pending = new Set([action])
+  const sent = resendPacedChatsAfterReconnect(pending, { phase: 'client_wave', gateway: 1, send: () => 999 })
+  assert.equal(sent, 1)
+  assert.equal(action.resume, undefined)
+  assert.deepEqual(action.reconnectResends, [{ phase: 'client_wave', gateway: 1, dispatchAt: 420 }])
+
+  cleanup()
+  const staleRegister = bindReconnectResumeHook(action)
+  const staleCleanup = staleRegister(() => undefined)
+  assert.equal(typeof action.resume, 'function')
+  staleCleanup()
+  assert.equal(action.resume, undefined)
+})
+
+test('runPacedChat with bindReconnectResumeHook completes across queued ack and disconnect', async () => {
+  const action = { id: 'act-real-hook', started: 0, attempts: 1, firstDispatchAt: 0, replies: [] }
+  const pending = new Set([action])
+  let now = 0
+  let connected = true
+  let sends = 0
+
+  const running = runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send() {
+      sends += 1
+      return now
+    },
+    async waitForResponse(read) {
+      if (action.replies.length === 0) {
+        action.replies.push({ status: 'queued', ttlMs: 15_000, ms: now })
+        return read()
+      }
+      if (sends === 1) {
+        connected = false
+        return read()
+      }
+      action.ack = now
+      action.replies.push({ status: 'completed', ms: now })
+      return read()
+    },
+    async pause(delayMs) {
+      now += delayMs
+      if (!connected && sends === 1) {
+        connected = true
+        resendPacedChatsAfterReconnect(pending, { phase: 'client_wave', gateway: 1, send: () => now })
+      }
+    },
+    isConnected: () => connected,
+    onAwaitReconnect: bindReconnectResumeHook(action),
+  })
+
+  const delivery = await running
+  assert.equal(delivery.state, 'settled')
+  assert.equal(sends, 2)
+  assert.equal(action.resume, undefined)
+  assert.deepEqual(action.reconnectResends, [{ phase: 'client_wave', gateway: 1, dispatchAt: 50 }])
 })

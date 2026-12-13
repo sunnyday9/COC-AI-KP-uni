@@ -75,13 +75,13 @@ function call<K extends RoomCommandName>(
 
 async function relay<K extends RoomCommandName>(
   name: K, userId: number, roomId: string, args: CommandArgs<K>, signal: AbortSignal, expiresAt: number,
-  onEnqueued?: (expiresAt: number) => void, durableActionId?: string,
+  onEnqueued?: (expiresAt: number) => void, durableActionId?: string, disarmDeadline?: () => void,
 ): Promise<RoomCommandReply> {
   // Mailbox rows are written by authenticated server processes only. The worker
   // rechecks room membership and invokes the same domain handlers as direct mode.
   const command = { name, args }
   if (durableActionId !== undefined) {
-    return await enqueueDurableRoomChat(roomId, userId, durableActionId, command, signal, expiresAt, onEnqueued)
+    return await enqueueDurableRoomChat(roomId, userId, durableActionId, command, signal, expiresAt, onEnqueued, disarmDeadline)
   }
   return await sendRoomCommand(roomId, userId, command, signal, expiresAt, onEnqueued)
 }
@@ -122,11 +122,11 @@ export async function routeSocketCommand<K extends SocketCommand>(
   onEnqueued?: (expiresAt: number) => void, durableActionId?: string,
 ): Promise<CommandResult<K> | PendingRoomCommand | null> {
   const durable = durableActionId !== undefined
-  return withRoomRelayDeadline<CommandResult<K> | PendingRoomCommand | null>(signal, async (pending, expiresAt) => {
+  return withRoomRelayDeadline<CommandResult<K> | PendingRoomCommand | null>(signal, async (pending, expiresAt, disarm) => {
     if (!await isRoomMember(roomId, userId)) return null
-    const reply = await relay(name, userId, roomId, args, pending, expiresAt, onEnqueued, durableActionId)
+    const reply = await relay(name, userId, roomId, args, pending, expiresAt, onEnqueued, durableActionId, durable ? disarm : undefined)
     return settled<CommandResult<K>>(reply)
-  }, durable ? ROOM_RELAY_WAIT_MS + 250 : ROOM_RELAY_WAIT_MS)
+  }, ROOM_RELAY_WAIT_MS)
 }
 
 export async function executeRoomCommand(roomId: string, userId: number, raw: unknown): Promise<unknown> {
