@@ -116,7 +116,8 @@ export async function claimNextRoomCommand(worker: string, active: ReadonlySet<s
   return readOne<ClaimedRoomCommand>(
     'WITH command AS (' +
     ' SELECT c.sequence FROM room_commands c LEFT JOIN rooms r USING (room_id)' +
-    ' WHERE (c.claimed_by IS NULL OR (c.presence_loss AND c.claim_expires_at <= clock_timestamp()))' +
+    ' WHERE (c.claimed_by IS NULL OR (c.result IS NULL AND (c.presence_loss OR c.action_id IS NOT NULL)' +
+    ' AND c.claim_expires_at <= clock_timestamp()))' +
     ' AND c.expires_at > clock_timestamp() AND c.request_id != ALL(?::uuid[])' +
     ' AND (r.worker_id = ? OR r.worker_expires_at IS NULL OR r.worker_expires_at <= clock_timestamp())' +
     ' AND NOT EXISTS (SELECT 1 FROM room_commands earlier WHERE earlier.room_id = c.room_id' +

@@ -1,6 +1,9 @@
 import { ROOM_RUNTIME } from '../config.js'
 import type { RoomActionResult } from '../../../shared/types/room.js'
-import { RoomRelayUnavailable, sendRoomCommand, withRoomRelayDeadline } from './roomMailbox.js'
+import {
+  enqueueDurableRoomChat, RoomRelayUnavailable, ROOM_RELAY_WAIT_MS, sendRoomCommand,
+  type PendingRoomCommand, type RoomCommandReply, withRoomRelayDeadline,
+} from './roomMailbox.js'
 import {
   bindRoomCharacter, deleteRoomAsOwner, endRoom, handleOwnerWsDisconnect, hasRoomCapacity, isRoomMember, joinRoom,
   joinRoomByInviteCode, kickRoomMember, leaveRoomAsMember, resolveRoomInvite,
@@ -72,11 +75,19 @@ function call<K extends RoomCommandName>(
 
 async function relay<K extends RoomCommandName>(
   name: K, userId: number, roomId: string, args: CommandArgs<K>, signal: AbortSignal, expiresAt: number,
-  onEnqueued?: () => void,
-): Promise<CommandResult<K>> {
+  onEnqueued?: (expiresAt: number) => void, durableActionId?: string,
+): Promise<RoomCommandReply> {
   // Mailbox rows are written by authenticated server processes only. The worker
   // rechecks room membership and invokes the same domain handlers as direct mode.
-  return await sendRoomCommand(roomId, userId, { name, args }, signal, expiresAt, onEnqueued) as CommandResult<K>
+  const command = { name, args }
+  if (durableActionId !== undefined) {
+    return await enqueueDurableRoomChat(roomId, userId, durableActionId, command, signal, expiresAt, onEnqueued)
+  }
+  return await sendRoomCommand(roomId, userId, command, signal, expiresAt, onEnqueued)
+}
+
+function settled<T>(reply: RoomCommandReply): T | PendingRoomCommand {
+  return reply.pending ? reply.command : reply.value as T
 }
 
 export async function routeRoomMutation<K extends RestCommand>(
@@ -85,7 +96,9 @@ export async function routeRoomMutation<K extends RestCommand>(
   if (ROOM_RUNTIME !== 'gateway') return call(name, userId, roomId, args)
   return withRoomRelayDeadline<CommandResult<K> | typeof missing>(signal, async (pending, expiresAt) => {
     if (!await isRoomMember(roomId, userId)) return missing
-    return await relay(name, userId, roomId, args, pending, expiresAt)
+    const reply = await relay(name, userId, roomId, args, pending, expiresAt)
+    if (reply.pending) throw new RoomRelayUnavailable()
+    return reply.value as CommandResult<K>
   })
 }
 
@@ -93,17 +106,27 @@ export async function routeRoomInvite(userId: number, code: string, signal?: Abo
   if (ROOM_RUNTIME !== 'gateway') return joinRoomByInviteCode(userId, code)
   return withRoomRelayDeadline(signal, async (pending, expiresAt) => {
     const roomId = await resolveRoomInvite(code)
-    return roomId ? relay('invite', userId, roomId, [code], pending, expiresAt) : missing
+    if (!roomId) return missing
+    const reply = await relay('invite', userId, roomId, [code], pending, expiresAt)
+    if (reply.pending) throw new RoomRelayUnavailable()
+    return reply.value as CommandResult<'invite'>
   })
 }
 
+/**
+ * Socket commands keep the typed chat durable: a mailbox commit outlives the
+ * gateway wait and resolves as a `PendingRoomCommand` for stage-two delivery.
+ */
 export async function routeSocketCommand<K extends SocketCommand>(
-  name: K, userId: number, roomId: string, args: CommandArgs<K>, signal?: AbortSignal, onEnqueued?: () => void,
-): Promise<CommandResult<K> | null> {
-  return withRoomRelayDeadline<CommandResult<K> | null>(signal, async (pending, expiresAt) => {
+  name: K, userId: number, roomId: string, args: CommandArgs<K>, signal?: AbortSignal,
+  onEnqueued?: (expiresAt: number) => void, durableActionId?: string,
+): Promise<CommandResult<K> | PendingRoomCommand | null> {
+  const durable = durableActionId !== undefined
+  return withRoomRelayDeadline<CommandResult<K> | PendingRoomCommand | null>(signal, async (pending, expiresAt) => {
     if (!await isRoomMember(roomId, userId)) return null
-    return await relay(name, userId, roomId, args, pending, expiresAt, onEnqueued)
-  })
+    const reply = await relay(name, userId, roomId, args, pending, expiresAt, onEnqueued, durableActionId)
+    return settled<CommandResult<K>>(reply)
+  }, durable ? ROOM_RELAY_WAIT_MS + 250 : ROOM_RELAY_WAIT_MS)
 }
 
 export async function executeRoomCommand(roomId: string, userId: number, raw: unknown): Promise<unknown> {

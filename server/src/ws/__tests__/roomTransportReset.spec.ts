@@ -38,7 +38,9 @@ it.each([
     const joined = once(client, 'message')
     client.send(JSON.stringify({ type: 'room:join', roomId }))
     const [data] = await joined
-    expect(JSON.parse(data.toString())).toMatchObject({ type: 'room:state', roomId })
+    const frame = JSON.parse(data.toString()) as Record<string, unknown>
+    expect(frame).toMatchObject({ type: 'room:state', roomId })
+    expect(frame.actionQueueAcks).toBeUndefined()
     return { client, peer }
   }
 

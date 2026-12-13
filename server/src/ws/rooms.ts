@@ -19,6 +19,7 @@
 import type { WebSocket } from 'ws'
 import { ROOM_RUNTIME, ROOM_WORKER_FAILOVER_ENABLED } from '../config.js'
 import { routeSocketCommand } from '../services/roomCommands.js'
+import { awaitRoomCommandResult, isPendingRoomCommand, RoomActionConflictError, RoomRelayUnavailable, ROOM_RESULT_RETENTION_MS, type PendingRoomCommand } from '../services/roomMailbox.js'
 import { releaseGatewayPresence, releaseGatewaySocketPresence } from './gatewayPresence.js'
 import { resumeGatewaySocket } from './gatewayRooms.js'
 import type { RoomActionResult, RoomServerFrame } from '../../../shared/types/room.js'
@@ -30,6 +31,9 @@ import { logger } from '../utils/logging.js'
 import { isTransportReset, markTransportReset, roomEventFrame, sendFrame, type FrameRecipient } from './sendFrame.js'
 
 const directUsers = new WeakMap<object, number>()
+/** Per-socket stage-two waiters, bounded so a stuck worker cannot grow the socket state. */
+const pendingActionResults = new WeakMap<object, Set<AbortController>>()
+const maxPendingActionResults = 64
 
 function send(socket: WebSocket, obj: unknown): void {
   if (socket.readyState !== 1 /* WebSocket.OPEN */) return
@@ -144,6 +148,56 @@ function sendReplay(socket: WebSocket, roomId: string, seq: number, events: { se
   send(socket, { type: 'room:sync:done', roomId, seq, actionReceipts: true })
 }
 
+/**
+ * Keep a committed chat's result for a socket that already left the gateway
+ * wait. The durable row belongs to the worker; closing the socket only stops
+ * this waiter, so a recovered worker can still finish the command.
+ */
+function trackPendingActionResult(
+  socket: WebSocket, roomId: string, actionId: string, command: PendingRoomCommand,
+): void {
+  const active = pendingActionResults.get(socket) ?? new Set<AbortController>()
+  if (active.size >= maxPendingActionResults) return
+  const controller = new AbortController()
+  const deadline = new AbortController()
+  const timer = setTimeout(
+    () => deadline.abort(),
+    Math.max(1, command.expiresAt + ROOM_RESULT_RETENTION_MS - Date.now()),
+  )
+  timer.unref?.()
+  active.add(controller)
+  pendingActionResults.set(socket, active)
+  void awaitRoomCommandResult(command.requestId, AbortSignal.any([controller.signal, deadline.signal]))
+    .then((value) => {
+      const result = value as RoomActionResult | undefined
+      if (!result || typeof result !== 'object' || !('status' in result)) return
+      send(socket, { type: 'room:action:result', roomId, actionId, ...result })
+    })
+    .catch((error: unknown) => {
+      // A closed socket owns no waiter. Any other failure, including a row
+      // swept before this waiter saw a result, is a result the client must see
+      // now instead of waiting out its fallback window on an open socket.
+      if (controller.signal.aborted || !(error instanceof RoomRelayUnavailable)) return
+      send(socket, {
+        type: 'room:action:result', roomId, actionId,
+        status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达，请重试。',
+      })
+    })
+    .finally(() => {
+      clearTimeout(timer)
+      active.delete(controller)
+      if (!active.size) pendingActionResults.delete(socket)
+    })
+}
+
+/** Socket close: abort stage-two waiters without touching the durable rows. */
+function abortPendingActionResults(socket: WebSocket): void {
+  const active = pendingActionResults.get(socket)
+  if (!active) return
+  pendingActionResults.delete(socket)
+  for (const controller of active) controller.abort()
+}
+
 /** 处理 room:action — 聊天（触发 KP 回合）/ 表态，串行入队（RoomService.enqueue）。 */
 export async function handleRoomAction(
   socket: WebSocket, userId: number, raw: unknown, signal?: AbortSignal, onEnqueued?: () => void,
@@ -167,7 +221,21 @@ export async function handleRoomAction(
     }
     try {
       if (ROOM_RUNTIME === 'gateway') {
-        const result = await routeSocketCommand('chat', userId, roomId, [rawContent.trim(), actionId], signal, onEnqueued)
+        const enqueue = (expiresAt: number) => {
+          // The mailbox committed the row; acknowledge before the worker runs.
+          send(socket, {
+            type: 'room:action:queued', roomId, actionId,
+            ttlMs: Math.max(0, Math.round(expiresAt - Date.now())), expiresAt,
+          })
+          onEnqueued?.()
+        }
+        const result = await routeSocketCommand(
+          'chat', userId, roomId, [rawContent.trim(), actionId], signal, enqueue, actionId,
+        )
+        if (isPendingRoomCommand(result)) {
+          trackPendingActionResult(socket, roomId, actionId, result)
+          return
+        }
         sendResult(result ?? { status: 'rejected', code: 'not_member', error: '你已不在该房间内。' })
         return
       }
@@ -183,6 +251,10 @@ export async function handleRoomAction(
       const task = plan.room.queuePlayerChat(userId, rawContent.trim(), actionId)
       sendResult(task ? await task : { status: 'busy', code: 'room_busy', error: '房间待处理的操作已满，请稍后重试。' })
     } catch (error) {
+      if (error instanceof RoomActionConflictError) {
+        sendResult({ status: 'rejected', code: 'action_conflict', error: '此行动编号已用于另一条消息。' })
+        return
+      }
       logger.warn('room action failed', { roomId, error: errorMessage(error) })
       sendResult({ status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达，请重试。' })
     }
@@ -259,6 +331,7 @@ export async function handleRoomAction(
 export async function cleanupSocketRooms(socket: WebSocket, userId?: number | null): Promise<void> {
   const roomIds = roomIdsOfSocket(socket)
   if (ROOM_RUNTIME === 'gateway') {
+    abortPendingActionResults(socket)
     releaseGatewaySocketPresence(socket, !isTransportReset(socket))
     for (const roomId of roomIds) unsubscribeGatewaySocket(socket, roomId)
     return

@@ -15,6 +15,7 @@ import { PostgresOperationError } from '../db/postgres.js'
 import type { RoomEvent, RoomService } from '../services/roomService.js'
 import { getRoom, hasRoomCapacity, isRoomMember, joinRoom, planCommittedRoomReplay, RoomWorkerBusyError } from '../services/roomService.js'
 import { routeSocketCommand } from '../services/roomCommands.js'
+import { isPendingRoomCommand } from '../services/roomMailbox.js'
 import { encodeRoomReplay, type FrameRecipient } from './sendFrame.js'
 
 /** 订阅者的最小传输面（WebSocket 的结构子集）。readyState === 1 = OPEN。 */
@@ -163,7 +164,7 @@ export async function planGatewayResume(
     if (replay.kind === 'delta') {
       const frames = encodeRoomReplay(roomId, replay.events, MAX_GATEWAY_REPLAY_BYTES)
       if (frames) {
-        const terminal = { type: 'room:sync:done', roomId, seq: replay.seq, actionReceipts: true }
+        const terminal = { type: 'room:sync:done', roomId, seq: replay.seq, actionReceipts: true, actionQueueAcks: true }
         return { kind: 'ready', frames, terminal, seq: replay.seq } as const
       }
     }
@@ -176,7 +177,9 @@ export async function planGatewayResume(
 
 export async function planGatewaySnapshot(roomId: string, userId: number, signal?: AbortSignal) {
   const snapshot = await routeSocketCommand('snapshot', userId, roomId, [], signal)
-  return snapshot ? { type: 'room:state', roomId, actionReceipts: true, ...snapshot } as const : null
+  // Snapshots never use the durable chat policy; a pending reply would mean the transport gave up.
+  if (!snapshot || isPendingRoomCommand(snapshot)) return null
+  return { type: 'room:state', roomId, actionReceipts: true, actionQueueAcks: true, ...snapshot } as const
 }
 
 /** action 规划：成员 gate → 活跃实例（动作串行入队由调用方在实例上执行）。 */
