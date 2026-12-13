@@ -292,3 +292,105 @@ test('stops a storage retry when the original socket is no longer connected', as
   assert.equal(sends, 1)
   assert.deepEqual(delays, [])
 })
+
+test('keeps a durable chat retrying across a socket swap until the worker lease window', async () => {
+  const action = { started: 0, replies: [] }
+  let now = 0
+  let connected = true
+  let swaps = 0
+  const sendsAt = []
+
+  await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send() {
+      sendsAt.push(now)
+      return now
+    },
+    async waitForResponse(read) {
+      now += 200
+      action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: now - action.started })
+      if (sendsAt.length === 2 && swaps === 0) {
+        swaps++
+        connected = false
+      }
+      return read()
+    },
+    async pause(delayMs) {
+      now += delayMs
+    },
+    isConnected: () => connected,
+    onAwaitReconnect(resume) {
+      connected = true
+      now += 500
+      queueMicrotask(() => { resume() })
+    },
+  })
+
+  assert.ok(Math.max(...sendsAt) > 15_000, 'the client must still be retrying after the 15s lease window')
+  assert.ok(sendsAt.length > 5, 'a fast-failing gateway must not exhaust the bounded four-delay budget')
+})
+
+test('waits for the durable result after a queue acknowledgement', async () => {
+  const action = { started: 0, replies: [] }
+  let now = 0
+  let sends = 0
+
+  await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send() {
+      sends += 1
+      return now
+    },
+    async waitForResponse(read) {
+      if (action.replies.length === 0) {
+        action.replies.push({ status: 'queued', expiresAt: now + 15_000, ms: now })
+        return read()
+      }
+      now = 14_900
+      action.ack = now
+      action.replies.push({ status: 'pending', ms: now })
+      return read()
+    },
+    async pause(delayMs) {
+      now += delayMs
+    },
+    isConnected: () => true,
+  })
+
+  assert.equal(sends, 1)
+  assert.equal(action.ack, 14_900, 'the queued chat must keep waiting for its durable result')
+})
+
+test('anchors a queue acknowledgement to its monotonic ttl instead of the epoch expiry', async () => {
+  const action = { started: 0, replies: [] }
+  let now = 100
+  let deadlines = []
+
+  await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 40_000,
+    send() {
+      return now
+    },
+    async waitForResponse(read, deadlineAt) {
+      deadlines.push(deadlineAt)
+      if (action.replies.length === 0) {
+        action.replies.push({ status: 'queued', ttlMs: 30_000, expiresAt: 1_797_000_000_000, ms: now })
+        return read()
+      }
+      action.ack = now
+      action.replies.push({ status: 'pending', ms: now })
+      return read()
+    },
+    async pause() {},
+    isConnected: () => true,
+  })
+
+  assert.deepEqual(deadlines, [8_100, 30_100])
+  assert.equal(action.ack, 100)
+})
