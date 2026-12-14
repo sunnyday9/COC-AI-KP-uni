@@ -54,6 +54,7 @@ import * as kpTurnService from '../kpTurnService.js'
 import { executeRoomCommand } from '../roomCommands.js'
 import * as roomServiceModule from '../roomService.js'
 import * as roomStorage from '../roomStorage.js'
+import * as roomStoryRevision from '../roomStoryRevision.js'
 
 const {
   _clearRoomRegistryForTests,
@@ -69,7 +70,9 @@ function deferred() {
   return { promise, resolve }
 }
 
-function seedRoomRow(roomId: string, ownerId: number, inviteCode: string, state: Record<string, unknown>) {
+function seedRoomRow(
+  roomId: string, ownerId: number, inviteCode: string, state: Record<string, unknown>, storyId: string | null = null,
+) {
   getDb().prepare("INSERT OR IGNORE INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'x', 1)")
     .run(ownerId, `user_${ownerId}`)
   getDb().prepare(
@@ -81,13 +84,15 @@ function seedRoomRow(roomId: string, ownerId: number, inviteCode: string, state:
     room_id: roomId,
     owner_id: ownerId,
     invite_code: inviteCode,
-    story_id: null,
-    story_owner_id: null,
+    story_id: storyId,
+    story_owner_id: storyId ? ownerId : null,
     kind: 'multi',
     phase: 'playing',
     state: JSON.stringify(state),
     created_at: 1,
     transcript_archived: true,
+    story_preparation_revision: storyId ? 'rev-1' : null,
+    story_source_revision: storyId ? 'src-1' : null,
   })
 }
 
@@ -522,6 +527,31 @@ try {
 
     await expect(
       executeRoomCommand('room_retire_activate', 14, { name: 'chat', args: ['retired during activate', 'act-retire-act'] }),
+    ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+  })
+
+  it('rejects durable chat with RoomWorkerBusyError when retired mid-loadTurnStory instead of letting AbortError poison the row', async () => {
+    vi.spyOn(roomStorage, 'claimRoomLease').mockResolvedValue({ epoch: '15' })
+    vi.spyOn(roomStorage, 'releaseRoomLease').mockResolvedValue(undefined)
+    vi.spyOn(roomStorage, 'renewRoomLease').mockResolvedValueOnce(true).mockResolvedValue(false)
+    vi.spyOn(roomStorage, 'updateRoomStateSnapshot').mockResolvedValue(undefined)
+    vi.spyOn(roomStoryRevision, 'loadRoomStory').mockImplementationOnce(async (_owner, _storyId, _pin, signal) => {
+      const active = roomServiceModule.getRoom('room_retire_story')
+      await active?.renewWorkerLease()
+      signal.throwIfAborted()
+      throw new Error('expected lifetime signal abort on retireWorker')
+    })
+
+    seedRoomRow('room_retire_story', 15, 'RETS1', {
+      hasNarrative: true,
+      turnWindowMs: 0,
+      storyId: 'story-retire',
+      storyRevision: { revision: 'rev-1', sourceRevision: 'src-1' },
+    }, 'story-retire')
+    await joinRoom('room_retire_story', 15, 'iris')
+
+    await expect(
+      executeRoomCommand('room_retire_story', 15, { name: 'chat', args: ['inspect secret door', 'act-retire-story'] }),
     ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
   })
 })
