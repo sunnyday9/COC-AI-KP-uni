@@ -62,7 +62,7 @@ const commandHandlers = {
       return busy
     }
     const room = await joinRoom(roomId, userId, 'user_' + userId)
-    if (!room) return hasRoomCapacity(roomId) ? notMember : busy
+    if (!room) return ROOM_WORKER_FAILOVER_ENABLED ? notMember : (hasRoomCapacity(roomId) ? notMember : busy)
     room.assertWorkerOwnsRoom()
     return await room.queuePlayerChat(userId, content, actionId) ?? busy
   },
