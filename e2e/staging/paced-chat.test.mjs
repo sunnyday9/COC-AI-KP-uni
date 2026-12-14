@@ -1029,3 +1029,71 @@ test('adopts the latest resend reply index after multiple reconnects in backoff'
   assert.equal(action.attempts, 3)
   assert.equal(delivery.state, 'settled')
 })
+
+test('does not skip retry or extend timeout when poll-ack stub absorbs a reconnect during waitForResponse', async () => {
+  const action = { id: 'act-poll-stub-retry', started: 0, attempts: 0, replies: [] }
+  const pending = new Set([action])
+  let now = 0
+  let connected = true
+  let waitCalls = 0
+  let stubRecorded = 0
+  const sentAt = []
+
+  const send = () => {
+    if (!connected) return undefined
+    sentAt.push(now)
+    action.attempts += 1
+    action.firstDispatchAt ??= now
+    pending.add(action)
+    return now
+  }
+
+  const delivery = await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send,
+    waitForResponse(read, deadlineAt) {
+      waitCalls += 1
+      if (waitCalls === 1) {
+        connected = false
+        return read()
+      }
+      if (waitCalls === 2) {
+        return waitForPacedResponse(read, deadlineAt, {
+          now: () => now,
+          pause: async (delayMs) => {
+            if (stubRecorded === 0) {
+              now += 15
+              stubRecorded = resendPacedChatsAfterReconnect(pending, { phase: 'overlap', gateway: 2, send })
+              action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: now })
+              return
+            }
+            now += delayMs
+          },
+        })
+      }
+      return waitForPacedResponse(read, deadlineAt, {
+        now: () => now,
+        pause: async (delayMs) => {
+          now += delayMs
+          if (action.ack === undefined) {
+            action.ack = now
+            action.replies.push({ status: 'completed', ms: now })
+          }
+        },
+      })
+    },
+    async pause(delayMs) {
+      connected = true
+      now += delayMs
+    },
+    isConnected: () => connected,
+    onAwaitReconnect: bindReconnectResumeHook(action),
+  })
+
+  assert.equal(stubRecorded, 1, 'poll acknowledgement absorbs the overlapping reconnect without extra wire send')
+  assert.deepEqual(sentAt, [0, 50, 815], 'storage_unavailable must still trigger the 750ms backoff retry send')
+  assert.equal(delivery.state, 'settled')
+  assert.equal(delivery.retries, 1)
+})
