@@ -221,6 +221,49 @@ describe('postgres pool shutdown and cancellable queries', () => {
     ])
     expect(removeSpy).toHaveBeenCalledTimes(1)
   })
+
+  it('rejects a checkout aborted in the microtask turn before the query is issued', async () => {
+    const postgres = await import('./postgres.js') as typeof import('./postgres.js') & {
+      queryPostgresWithSignal: (config: { text: string }, signal?: AbortSignal) => Promise<{ rows: unknown[] }>
+      closePostgresPool: (graceMs?: number) => Promise<void>
+    }
+    const pool = postgres.getPostgresPool()
+    const fakePool = pgState.lastPool
+    if (!fakePool) throw new Error('expected the fake pool to be created')
+
+    const ac = new AbortController()
+    let acquired: FakeClient | undefined
+    pool.once('acquire', (client) => {
+      acquired = client as FakeClient
+      // Mirrors the repro: the abort lands in the microtask turn between the
+      // checkout resolving and queryPostgresWithSignal() resuming, after
+      // connectWithSignal() has already detached its own abort listener.
+      queueMicrotask(() => queueMicrotask(() => queueMicrotask(() => ac.abort())))
+    })
+
+    const start = performance.now()
+    const pending = postgres.queryPostgresWithSignal({ text: 'SELECT 1' }, ac.signal)
+    const outcome = pending.then(
+      () => 'resolved',
+      (error: Error) => error,
+    )
+    const raced = await Promise.race([
+      outcome,
+      new Promise<'still_pending'>((resolve) => setTimeout(() => resolve('still_pending'), 200)),
+    ])
+    const elapsedMs = performance.now() - start
+
+    expect(raced).toBeInstanceOf(postgres.PostgresOperationError)
+    expect((raced as Error).message).toBe('PostgreSQL query aborted')
+    expect(elapsedMs).toBeLessThan(200)
+    expect(ac.signal.aborted).toBe(true)
+    expect(acquired?.query).not.toHaveBeenCalled()
+    expect(pgState.cancelCalls).toHaveLength(0)
+    expect(fakePool.checkedOut.size).toBe(0)
+
+    await postgres.closePostgresPool(50)
+    expect(fakePool.ended).toBe(true)
+  })
 })
 
 const SERVER_ROOT = fileURLToPath(new URL('../../', import.meta.url))
