@@ -1180,3 +1180,36 @@ test('exits immediately without extra confirmation polling when a late queued ac
   assert.equal(pollsAfterExhausted, 0)
   assert.equal(now, 1_000)
 })
+
+test('transitions to exhausted when windowEndsAt expires while suspended waiting for reconnect', async () => {
+  const action = { id: 'act-suspend-expiry', started: 0, attempts: 0, replies: [] }
+  let now = 0
+  let connected = true
+
+  const delivery = await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    stopAt: 60_000,
+    send() {
+      action.attempts += 1
+      action.firstDispatchAt ??= now
+      return now
+    },
+    waitForResponse(read) {
+      if (action.replies.length === 0) {
+        now = 29_500
+        connected = false
+      }
+      return read()
+    },
+    pause: async (ms) => { now += ms },
+    isConnected: () => connected,
+    onAwaitReconnect: bindReconnectResumeHook(action),
+  })
+
+  assert.equal(now, 30_000)
+  assert.equal(delivery.state, 'exhausted')
+  assert.equal(delivery.cause, 'uncertain')
+  assert.equal(action.exhausted, true)
+})
