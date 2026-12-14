@@ -534,6 +534,48 @@ describe('durable room chat mailbox', () => {
     await worker2
   })
 
+  it.each([
+    ['RoomWorkerBusyError', () => new RoomWorkerBusyError()],
+    ['RoomLeaseLostError', () => new RoomLeaseLostError()],
+  ])('releases claim immediately when execute throws %s on presence_loss so a peer worker can process it', async (label, makeError) => {
+    db.now = Date.now()
+    db.rows.push({
+      sequence: 1,
+      request_id: `11111111-1111-4111-8111-${label === 'RoomWorkerBusyError' ? '000000000001' : '000000000002'}`,
+      room_id: `room_presence_${label}`,
+      user_id: 7,
+      action_id: null,
+      command: { name: 'disconnected', args: [`req-${label}`] },
+      expires_at: db.now + 60_000,
+      claimed_by: null,
+      claim_expires_at: null,
+      presence_loss: true,
+      result: null,
+      admission_partition: 0,
+    })
+
+    const mailbox1 = new AbortController()
+    const worker1 = runRoomMailbox(roomWorkerId, async () => {
+      throw makeError()
+    }, { signal: mailbox1.signal, drainMs: 50 })
+    await sleep(60)
+    mailbox1.abort()
+    await worker1
+
+    expect(db.rows).toHaveLength(1)
+    expect(db.rows[0]!.result).toBeNull()
+    expect(db.rows[0]!.claimed_by).toBeNull()
+    expect(db.rows[0]!.claim_expires_at).toBeNull()
+
+    const mailbox2 = new AbortController()
+    const worker2 = runRoomMailbox('peer-worker-presence', async () => null, { signal: mailbox2.signal, drainMs: 50 })
+    await sleep(60)
+    mailbox2.abort()
+    await worker2
+
+    expect(db.rows).toHaveLength(0)
+  })
+
   it('folds retries of an existing active actionId even when the admission partition is full', async () => {
     for (let index = 0; index < 32; index++) {
       const actionId = `full-${index}`
