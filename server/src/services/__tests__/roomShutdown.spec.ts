@@ -662,4 +662,36 @@ try {
       error: '你已不在该房间内。',
     })
   })
+
+  it('rejects retry with RoomWorkerBusyError instead of false when the per-room action queue is full', async () => {
+    vi.spyOn(roomStorage, 'claimRoomLease').mockResolvedValue({ epoch: '19' })
+    vi.spyOn(roomStorage, 'releaseRoomLease').mockResolvedValue(undefined)
+    vi.spyOn(roomStorage, 'renewRoomLease').mockResolvedValue(true)
+    vi.spyOn(roomStorage, 'updateRoomStateSnapshot').mockResolvedValue(undefined)
+
+    seedRoomRow('room_retry_queue_full', 19, 'RQF19', { hasNarrative: true, turnWindowMs: 0 })
+    const room = await joinRoom('room_retry_queue_full', 19, 'nora')
+    expect(room).not.toBeNull()
+
+    const gate = deferred()
+    const queued: Promise<unknown>[] = []
+    for (let index = 0; index < 32; index++) {
+      const task = room!.enqueueClientAction(() => gate.promise)
+      expect(task).not.toBeNull()
+      queued.push(task!)
+    }
+
+    try {
+      await expect(
+        executeRoomCommand('room_retry_queue_full', 19, { name: 'retry', args: [] }),
+      ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+    } finally {
+      gate.resolve()
+      await Promise.all(queued)
+    }
+
+    await expect(
+      executeRoomCommand('room_retry_queue_full', 19, { name: 'retry', args: [] }),
+    ).resolves.toBe(true)
+  })
 })
