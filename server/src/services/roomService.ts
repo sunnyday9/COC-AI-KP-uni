@@ -1627,21 +1627,32 @@ export class RoomService {
 
   /** Current owner can resume the preserved opening or queued player actions after setup. */
   async retryKpTurn(userId: number): Promise<boolean> {
-    if (this.shuttingDown || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
-    if (!await roomStorage.isRoomMember(this.roomId, userId) || userId !== this.ownerId || this.phase !== 'playing') return false
-    if (this.shuttingDown || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
-    const ownershipVersion = this.ownershipVersion
-    if (!(await this.refreshOwnerAiSetupStatus())) return true
-    if (this.shuttingDown || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
-    if (this.kpPauseReason) {
-      if (Date.now() < this.kpRetryAt) return true
-      await this.setKpPressure(null, ownershipVersion)
-      if (this.shuttingDown || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+    const assertActive = () => {
+      if (workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+      this.assertWorkerOwnsRoom()
     }
-    if (this.ownershipVersion !== ownershipVersion) return false
-    if (this.workerLease || this.turnBuffer.length === 0) this.beginOpeningIfPending()
-    if (this.turnBuffer.length > 0) this.startBufferedTurn()
-    return true
+    assertActive()
+    try {
+      const isMember = await roomStorage.isRoomMember(this.roomId, userId)
+      assertActive()
+      if (!isMember || userId !== this.ownerId || this.phase !== 'playing') return false
+      const ownershipVersion = this.ownershipVersion
+      const setupOk = await this.refreshOwnerAiSetupStatus()
+      assertActive()
+      if (!setupOk) return true
+      if (this.kpPauseReason) {
+        if (Date.now() < this.kpRetryAt) return true
+        await this.setKpPressure(null, ownershipVersion)
+        assertActive()
+      }
+      if (this.ownershipVersion !== ownershipVersion) return false
+      if (this.workerLease || this.turnBuffer.length === 0) this.beginOpeningIfPending()
+      if (this.turnBuffer.length > 0) this.startBufferedTurn()
+      return true
+    } catch (error) {
+      if (!(error instanceof roomStorage.RoomLeaseLostError)) assertActive()
+      throw error
+    }
   }
 
   /** opening（ADR-0002）：startRoom / 首次 join 时触发一次，失败不阻塞进入。 */
