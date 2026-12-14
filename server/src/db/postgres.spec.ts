@@ -275,38 +275,66 @@ const READY_IDLE = Buffer.from([0x5a, 0, 0, 0, 5, 0x49])
 const COMMAND_COMPLETE_BEGIN = Buffer.from([0x43, 0, 0, 0, 10, 66, 69, 71, 73, 78, 0])
 const READY_IN_TRANSACTION = Buffer.from([0x5a, 0, 0, 0, 5, 0x54])
 
+type CancelBehavior = 'refuse' | 'dropMidQuery'
+
 interface UnresponsivePostgres {
   connectionString: string
   close(): Promise<void>
 }
 
+interface ServerBehavior {
+  answerBegin?: boolean
+  cancelBehavior?: CancelBehavior
+  dropSecondQuery?: boolean
+}
+
 /**
- * Minimal PostgreSQL wire server: accepts one query connection, greets it, then
- * holds every query forever and refuses the cancel connection, forcing
- * closePostgresPool() to destroy the checked-out client's socket.
+ * Minimal PostgreSQL wire server: accepts one query connection, greets it, and
+ * simulates hung queries, refused/dropped cancel connections, or mid-query socket drops.
  */
-async function startUnresponsivePostgres(answerBegin: boolean): Promise<UnresponsivePostgres> {
+async function startUnresponsivePostgres({
+  answerBegin = false,
+  cancelBehavior = 'refuse',
+  dropSecondQuery = false,
+}: ServerBehavior = {}): Promise<UnresponsivePostgres> {
   const sockets = new Set<net.Socket>()
   let connections = 0
   const server = net.createServer((socket) => {
     sockets.add(socket)
+    socket.on('error', () => {})
     socket.on('close', () => sockets.delete(socket))
     connections += 1
     if (connections > 1) {
-      socket.destroy()
+      if (cancelBehavior === 'refuse') {
+        socket.destroy()
+        return
+      }
+      let cancelGreeted = false
+      socket.on('data', () => {
+        if (!cancelGreeted) {
+          cancelGreeted = true
+          socket.write(Buffer.concat([AUTH_OK, BACKEND_KEY_DATA, READY_IDLE]))
+          return
+        }
+        setTimeout(() => socket.destroy(), 20)
+      })
       return
     }
     let greeted = false
-    let began = false
+    let queriesSeen = 0
     socket.on('data', () => {
       if (!greeted) {
         greeted = true
         socket.write(Buffer.concat([AUTH_OK, BACKEND_KEY_DATA, READY_IDLE]))
         return
       }
-      if (answerBegin && !began) {
-        began = true
+      queriesSeen += 1
+      if (answerBegin && queriesSeen === 1) {
         socket.write(Buffer.concat([COMMAND_COMPLETE_BEGIN, READY_IN_TRANSACTION]))
+        return
+      }
+      if (dropSecondQuery && queriesSeen >= 2) {
+        setTimeout(() => socket.destroy(), 20)
       }
     })
   })
@@ -324,7 +352,7 @@ async function startUnresponsivePostgres(answerBegin: boolean): Promise<Unrespon
   }
 }
 
-type TeardownMode = 'pool' | 'signal' | 'transaction'
+type TeardownMode = 'pool' | 'signal' | 'transaction' | 'checkout' | 'cancelDrop'
 
 const TEARDOWN_SNIPPETS: Record<TeardownMode, string> = {
   pool: `const pending = getPostgresPool().query('SELECT 1').catch((error) => console.log('rejected:', error.message))`,
@@ -334,6 +362,11 @@ const TEARDOWN_SNIPPETS: Record<TeardownMode, string> = {
   transaction: `const pending = inPostgresTransaction(async (client) => {
       await client.query('UPDATE rooms SET worker_id = NULL')
     }).catch((error) => console.log('rejected:', error.message))`,
+  checkout: `const client = await getPostgresPool().connect();
+    await client.query('BEGIN');
+    const hold = setTimeout(() => { try { client.release(true) } catch {} }, 500);
+    const pending = new Promise((resolve) => setTimeout(() => { clearTimeout(hold); console.log('rejected: checkout torn down'); resolve(undefined) }, 120))`,
+  cancelDrop: `const pending = getPostgresPool().query('SELECT 1').catch((error) => console.log('rejected:', error.message))`,
 }
 
 interface TeardownRun {
@@ -356,6 +389,10 @@ function runTeardown(mode: TeardownMode, connectionString: string): Promise<Tear
       setTimeout(() => process.exit(0), 100)
     }, 100)
   `
+  return runChildScript(script, connectionString)
+}
+
+function runChildScript(script: string, connectionString: string): Promise<TeardownRun> {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
       cwd: SERVER_ROOT,
@@ -378,19 +415,50 @@ function runTeardown(mode: TeardownMode, connectionString: string): Promise<Tear
   })
 }
 
-describe('real pg pool teardown when the cancel connection is refused', () => {
-  it.each<[string, TeardownMode]>([
-    ['getPostgresPool().query()', 'pool'],
-    ['queryPostgresWithSignal()', 'signal'],
-    ['inPostgresTransaction()', 'transaction'],
-  ])('%s rejects cleanly instead of crashing on an unhandled error event', async (_label, mode) => {
-    const backend = await startUnresponsivePostgres(mode === 'transaction')
+describe('real pg pool teardown when the cancel connection is refused or dropped', () => {
+  it.each<[string, TeardownMode, ServerBehavior, string]>([
+    ['getPostgresPool().query()', 'pool', {}, 'rejected: PostgreSQL pool shutdown timeout'],
+    ['queryPostgresWithSignal()', 'signal', {}, 'rejected: PostgreSQL pool shutdown timeout'],
+    ['inPostgresTransaction()', 'transaction', { answerBegin: true }, 'rejected: PostgreSQL pool shutdown timeout'],
+    ['getPostgresPool().connect()', 'checkout', { answerBegin: true }, 'rejected: checkout torn down'],
+    ['cancelBackendPids() mid-query drop', 'cancelDrop', { cancelBehavior: 'dropMidQuery' }, 'rejected: PostgreSQL pool shutdown timeout'],
+  ])('%s rejects cleanly instead of crashing on an unhandled error event', async (_label, mode, behavior, expected) => {
+    const backend = await startUnresponsivePostgres(behavior)
     try {
       const run = await runTeardown(mode, backend.connectionString)
 
       expect(run.code, run.stderr).toBe(0)
       expect(run.stderr).toBe('')
-      expect(run.stdout).toContain('rejected: PostgreSQL pool shutdown timeout')
+      expect(run.stdout).toContain(expected)
+      expect(run.stdout).toContain('clean')
+    } finally {
+      await backend.close()
+    }
+  }, 60_000)
+
+  it('guards raw pool.connect() clients against spontaneous mid-query socket drops', async () => {
+    const backend = await startUnresponsivePostgres({ answerBegin: true, dropSecondQuery: true })
+    try {
+      const script = `
+        import { getPostgresPool } from ${JSON.stringify(POSTGRES_MODULE_URL)}
+        const client = await getPostgresPool().connect()
+        let discard = false
+        try {
+          await client.query('BEGIN')
+          await client.query('INSERT INTO story_catalog VALUES (1)')
+        } catch (error) {
+          discard = true
+          console.log('rejected:', error.message)
+        } finally {
+          client.release(discard)
+        }
+        setTimeout(() => { console.log('clean'); process.exit(0) }, 100)
+      `
+      const run = await runChildScript(script, backend.connectionString)
+
+      expect(run.code, run.stderr).toBe(0)
+      expect(run.stderr).toBe('')
+      expect(run.stdout).toContain('rejected: Connection terminated unexpectedly')
       expect(run.stdout).toContain('clean')
     } finally {
       await backend.close()
