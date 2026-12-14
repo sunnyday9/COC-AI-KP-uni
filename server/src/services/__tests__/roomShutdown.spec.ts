@@ -483,4 +483,45 @@ try {
     hold.resolve()
     await draining
   })
+
+  it('rejects durable chat with RoomLeaseLostError when retired mid-execution before checkpoint commit', async () => {
+    vi.spyOn(roomStorage, 'claimRoomLease').mockResolvedValue({ epoch: '13' })
+    vi.spyOn(roomStorage, 'releaseRoomLease').mockResolvedValue(undefined)
+    vi.spyOn(roomStorage, 'renewRoomLease').mockResolvedValueOnce(true).mockResolvedValue(false)
+    vi.spyOn(roomStorage, 'getRoomMember').mockImplementationOnce(async () => {
+      // Peer renewal fails and retires the worker instance while getRoomMember is in flight.
+      const active = roomServiceModule.getRoom('room_retire_checkpoint')
+      await active?.renewWorkerLease()
+      return { user_id: 13, role: 'owner', character_id: null, ready: 0, username: 'alice' }
+    })
+
+    seedRoomRow('room_retire_checkpoint', 13, 'RETC1', { hasNarrative: true, turnWindowMs: 0 })
+    await joinRoom('room_retire_checkpoint', 13, 'alice')
+
+    await expect(
+      executeRoomCommand('room_retire_checkpoint', 13, { name: 'chat', args: ['lost mid-flight', 'act-retire-ckpt'] }),
+    ).rejects.toBeInstanceOf(roomStorage.RoomLeaseLostError)
+  })
+
+  it('rejects durable chat with RoomWorkerBusyError instead of room_busy when worker retires during post-materialize membership check', async () => {
+    vi.spyOn(roomStorage, 'claimRoomLease').mockResolvedValue({ epoch: '14' })
+    vi.spyOn(roomStorage, 'releaseRoomLease').mockResolvedValue(undefined)
+    vi.spyOn(roomStorage, 'renewRoomLease').mockResolvedValue(false)
+    let memberCalls = 0
+    const origIsMember = roomStorage.isRoomMember.bind(roomStorage)
+    vi.spyOn(roomStorage, 'isRoomMember').mockImplementation(async (roomId, userId) => {
+      memberCalls += 1
+      if (memberCalls === 3 && roomId === 'room_retire_activate') {
+        const active = roomServiceModule.getRoom(roomId)
+        await active?.renewWorkerLease()
+      }
+      return origIsMember(roomId, userId)
+    })
+
+    seedRoomRow('room_retire_activate', 14, 'RETA1', { hasNarrative: true, turnWindowMs: 0 })
+
+    await expect(
+      executeRoomCommand('room_retire_activate', 14, { name: 'chat', args: ['retired during activate', 'act-retire-act'] }),
+    ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+  })
 })

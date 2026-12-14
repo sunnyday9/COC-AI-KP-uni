@@ -17,7 +17,7 @@ import {
   awaitRoomCommandResult, initializeRoomMailbox, RoomActionConflictError, RoomRelayUnavailable,
   runRoomMailbox, sendRoomCommand, withRoomRelayDeadline,
 } from '../roomMailbox.js'
-import { claimNextRoomCommand, RoomWorkerBusyError, roomWorkerId } from '../roomStorage.js'
+import { claimNextRoomCommand, RoomLeaseLostError, RoomWorkerBusyError, roomWorkerId } from '../roomStorage.js'
 
 vi.mock('../../config.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../config.js')>(),
@@ -481,15 +481,18 @@ describe('durable room chat mailbox', () => {
     expect(await claimNextRoomCommand('worker-peer', new Set())).toBeUndefined()
   })
 
-  it('releases claim instead of committing { ok: false } when execute throws RoomWorkerBusyError on durable action', async () => {
+  it.each([
+    ['RoomWorkerBusyError', () => new RoomWorkerBusyError()],
+    ['RoomLeaseLostError', () => new RoomLeaseLostError()],
+  ])('releases claim instead of committing { ok: false } when execute throws %s on durable action', async (label, makeError) => {
     await sendRoomCommand(
-      'room_busy', 7, chat('并发检查', 'action-busy'), new AbortController().signal, 2_500,
-      undefined, durablePolicy('action-busy', 100),
+      `room_reclaim_${label}`, 7, chat('并发检查', `action-${label}`), new AbortController().signal, 2_500,
+      undefined, durablePolicy(`action-${label}`, 100),
     )
 
     const mailbox = new AbortController()
     const running = runRoomMailbox(roomWorkerId, async () => {
-      throw new RoomWorkerBusyError()
+      throw makeError()
     }, { signal: mailbox.signal, drainMs: 100 })
     await sleep(60)
     mailbox.abort()
