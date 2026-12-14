@@ -66,16 +66,23 @@ const commandHandlers = {
     room.assertWorkerOwnsRoom()
     return await room.queuePlayerChat(userId, content, actionId) ?? busy
   },
-  async retry(userId: number, roomId: string) {
+  async retry(userId: number, roomId: string): Promise<boolean | 'busy'> {
     if (!await isMemberWhileActive(userId, roomId)) return false
     const room = await joinRoom(roomId, userId, 'user_' + userId)
     if (!room) return false
     room.assertWorkerOwnsRoom()
-    return await room.enqueueClientAction(() => {
+    const pending = room.enqueueClientAction(() => {
       if (isWorkerShutdownDraining()) throw new RoomWorkerBusyError()
       room.assertWorkerOwnsRoom()
       return room.retryKpTurn(userId)
-    }) ?? false
+    })
+    if (!pending) {
+      if (ROOM_WORKER_FAILOVER_ENABLED || isWorkerShutdownDraining() || room.isShuttingDown() || room.isDisposed()) {
+        throw new RoomWorkerBusyError()
+      }
+      return 'busy'
+    }
+    return await pending
   },
 }
 

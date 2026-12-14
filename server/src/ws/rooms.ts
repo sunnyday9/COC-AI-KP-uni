@@ -346,7 +346,9 @@ export async function handleRoomAction(
       }
     } else if (action.type === 'retry_kp') {
       const result = await routeSocketCommand('retry', userId, roomId, [], signal)
-      if (!result) {
+      if (result === 'busy') {
+        send(socket, { type: 'room:error', roomId, error: '房间待处理的操作已满，请稍后重试。' })
+      } else if (!result) {
         send(socket, { type: 'room:error', roomId, error: result === null ? 'not a room member' : '只有当前房主可以重试 KP。' })
       }
     } else {
