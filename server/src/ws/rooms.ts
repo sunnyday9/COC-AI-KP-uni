@@ -31,17 +31,67 @@ import { logger } from '../utils/logging.js'
 import { isTransportReset, markTransportReset, roomEventFrame, sendFrame, type FrameRecipient } from './sendFrame.js'
 
 const directUsers = new WeakMap<object, number>()
-/** Per-socket stage-two waiters keyed by room+actionId so retries reuse the same slot without cross-room collisions. */
-const pendingActionResults = new WeakMap<object, Map<string, AbortController>>()
+/** Per-socket stage-two waiter slots keyed by room+actionId so retries reuse the same slot without cross-room collisions. */
+const pendingActionResults = new WeakMap<object, Map<string, PendingResultSlot>>()
 const maxPendingActionResults = 64
+
+interface PendingResultSlot {
+  /** In-flight routes still holding the slot before a stage-two waiter owns it. */
+  reservations: number
+  controller?: AbortController
+}
+
+interface PendingResultReservation {
+  key: string
+  active: Map<string, PendingResultSlot>
+  slot: PendingResultSlot
+  release: () => void
+}
 
 function waiterKey(roomId: string, actionId: string): string {
   return `${roomId}\0${actionId}`
 }
 
-function hasAvailablePendingResultSlot(socket: WebSocket, roomId: string, actionId: string): boolean {
-  const active = pendingActionResults.get(socket)
-  return !active || active.has(waiterKey(roomId, actionId)) || active.size < maxPendingActionResults
+/** Drop a slot only once nothing holds it and no waiter owns it. */
+function dropIdlePendingResultSlot(
+  socket: WebSocket, key: string, active: Map<string, PendingResultSlot>, slot: PendingResultSlot,
+): void {
+  if (pendingActionResults.get(socket) !== active || slot.reservations > 0 || slot.controller) return
+  active.delete(key)
+  if (!active.size) pendingActionResults.delete(socket)
+}
+
+/**
+ * Claim a per-socket slot synchronously, before the route can enqueue anything.
+ * A read-only pre-check would let two chats admitted at 63 tracked waiters both
+ * emit `room:action:queued`, and only the second one would hit the cap after its
+ * durable row already exists.
+ */
+function reservePendingResultSlot(
+  socket: WebSocket, roomId: string, actionId: string,
+): PendingResultReservation | null {
+  const key = waiterKey(roomId, actionId)
+  const active = pendingActionResults.get(socket) ?? new Map<string, PendingResultSlot>()
+  const existing = active.get(key)
+  if (!existing && active.size >= maxPendingActionResults) return null
+  const slot = existing ?? { reservations: 0 }
+  if (!existing) {
+    active.set(key, slot)
+    pendingActionResults.set(socket, active)
+  }
+  slot.reservations += 1
+  let released = false
+  return {
+    key,
+    active,
+    slot,
+    release: () => {
+      if (released) return
+      released = true
+      slot.reservations -= 1
+      dropIdlePendingResultSlot(socket, key, active, slot)
+    },
+  }
 }
 
 function send(socket: WebSocket, obj: unknown): void {
@@ -164,21 +214,12 @@ function sendReplay(socket: WebSocket, roomId: string, seq: number, events: { se
  */
 function trackPendingActionResult(
   socket: WebSocket, roomId: string, actionId: string, command: PendingRoomCommand,
+  reservation: PendingResultReservation,
 ): void {
-  const key = waiterKey(roomId, actionId)
-  const active = pendingActionResults.get(socket) ?? new Map<string, AbortController>()
-  const previous = active.get(key)
-  if (!previous && active.size >= maxPendingActionResults) {
-    send(socket, {
-      type: 'room:action:result', roomId, actionId,
-      status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达，请重试。',
-    })
-    return
-  }
-  if (previous) {
-    active.delete(key)
-    previous.abort()
-  }
+  const { key, active, slot } = reservation
+  // The socket closed and dropped its slot map; the reservation still releases itself.
+  if (pendingActionResults.get(socket) !== active) return
+  slot.controller?.abort()
   const controller = new AbortController()
   const deadline = new AbortController()
   const timer = setTimeout(
@@ -186,8 +227,7 @@ function trackPendingActionResult(
     Math.max(1, command.expiresAt + ROOM_WORKER_LEASE_MS + ROOM_RESULT_RETENTION_MS - Date.now()),
   )
   timer.unref?.()
-  active.set(key, controller)
-  pendingActionResults.set(socket, active)
+  slot.controller = controller
   void awaitRoomCommandResult(command.requestId, AbortSignal.any([controller.signal, deadline.signal]))
     .then((value) => {
       const result = value as RoomActionResult | undefined
@@ -205,8 +245,8 @@ function trackPendingActionResult(
     })
     .finally(() => {
       clearTimeout(timer)
-      if (active.get(key) === controller) active.delete(key)
-      if (!active.size) pendingActionResults.delete(socket)
+      if (slot.controller === controller) slot.controller = undefined
+      dropIdlePendingResultSlot(socket, key, active, slot)
     })
 }
 
@@ -215,7 +255,7 @@ function abortPendingActionResults(socket: WebSocket): void {
   const active = pendingActionResults.get(socket)
   if (!active) return
   pendingActionResults.delete(socket)
-  for (const controller of active.values()) controller.abort()
+  for (const slot of active.values()) slot.controller?.abort()
 }
 
 /** 处理 room:action — 聊天（触发 KP 回合）/ 表态，串行入队（RoomService.enqueue）。 */
@@ -241,26 +281,31 @@ export async function handleRoomAction(
     }
     try {
       if (ROOM_RUNTIME === 'gateway') {
-        if (!hasAvailablePendingResultSlot(socket, roomId, actionId)) {
+        const reservation = reservePendingResultSlot(socket, roomId, actionId)
+        if (!reservation) {
           sendResult({ status: 'busy', code: 'room_busy', error: '房间待处理的操作已满，请稍后重试。' })
           return
         }
-        const enqueue = (expiresAt: number) => {
-          // The mailbox committed the row; acknowledge before the worker runs.
-          send(socket, {
-            type: 'room:action:queued', roomId, actionId,
-            ttlMs: Math.max(0, Math.round(expiresAt - Date.now())), expiresAt,
-          })
-          onEnqueued?.()
+        try {
+          const enqueue = (expiresAt: number) => {
+            // The mailbox committed the row; acknowledge before the worker runs.
+            send(socket, {
+              type: 'room:action:queued', roomId, actionId,
+              ttlMs: Math.max(0, Math.round(expiresAt - Date.now())), expiresAt,
+            })
+            onEnqueued?.()
+          }
+          const result = await routeSocketCommand(
+            'chat', userId, roomId, [rawContent.trim(), actionId], signal, enqueue, actionId,
+          )
+          if (isPendingRoomCommand(result)) {
+            trackPendingActionResult(socket, roomId, actionId, result, reservation)
+            return
+          }
+          sendResult(result ?? { status: 'rejected', code: 'not_member', error: '你已不在该房间内。' })
+        } finally {
+          reservation.release()
         }
-        const result = await routeSocketCommand(
-          'chat', userId, roomId, [rawContent.trim(), actionId], signal, enqueue, actionId,
-        )
-        if (isPendingRoomCommand(result)) {
-          trackPendingActionResult(socket, roomId, actionId, result)
-          return
-        }
-        sendResult(result ?? { status: 'rejected', code: 'not_member', error: '你已不在该房间内。' })
         return
       }
       const plan = await planAction(roomId, userId)
