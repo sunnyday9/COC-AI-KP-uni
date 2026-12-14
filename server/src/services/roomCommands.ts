@@ -76,13 +76,16 @@ const commandHandlers = {
       room.assertWorkerOwnsRoom()
       return room.retryKpTurn(userId)
     })
-    if (!pending) {
-      if (ROOM_WORKER_FAILOVER_ENABLED || isWorkerShutdownDraining() || room.isShuttingDown() || room.isDisposed()) {
-        throw new RoomWorkerBusyError()
-      }
-      return 'busy'
+    if (pending) return await pending
+    // Null means the per-room queue is full, or the room began draining or
+    // disposed between the ownership check and the enqueue. A saturated owner
+    // must answer busy: releasing the claim lets the same healthy worker
+    // reclaim it until the gateway relay deadline. Only a worker that is
+    // actually going away releases the row for another worker to pick up.
+    if (isWorkerShutdownDraining() || room.isShuttingDown() || room.isDisposed()) {
+      throw new RoomWorkerBusyError()
     }
-    return await pending
+    return 'busy'
   },
 }
 

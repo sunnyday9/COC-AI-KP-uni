@@ -663,7 +663,7 @@ try {
     })
   })
 
-  it('rejects retry with RoomWorkerBusyError instead of false when the per-room action queue is full', async () => {
+  it('returns busy instead of false when a live worker owns the room and its per-room action queue is full', async () => {
     vi.spyOn(roomStorage, 'claimRoomLease').mockResolvedValue({ epoch: '19' })
     vi.spyOn(roomStorage, 'releaseRoomLease').mockResolvedValue(undefined)
     vi.spyOn(roomStorage, 'renewRoomLease').mockResolvedValue(true)
@@ -684,7 +684,7 @@ try {
     try {
       await expect(
         executeRoomCommand('room_retry_queue_full', 19, { name: 'retry', args: [] }),
-      ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+      ).resolves.toBe('busy')
     } finally {
       gate.resolve()
       await Promise.all(queued)
