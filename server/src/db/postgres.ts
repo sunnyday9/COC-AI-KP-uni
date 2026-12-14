@@ -71,6 +71,15 @@ async function waitForTimeout(target: Promise<void>, timeoutMs: number): Promise
   }
 }
 
+function destroyClientStream(client: unknown, reason: string): void {
+  try {
+    (client as { connection?: { stream?: { destroy(error?: Error): void } } })
+      .connection?.stream?.destroy(new Error(reason))
+  } catch {
+    // Best-effort socket teardown; bounded waits avoid hanging process exit.
+  }
+}
+
 async function cancelBackendPids(current: Pool, pids: readonly number[], timeoutMs: number): Promise<void> {
   const connectionString = current.options.connectionString ?? process.env.DATABASE_URL
   if (pids.length === 0 || !connectionString) return
@@ -79,17 +88,30 @@ async function cancelBackendPids(current: Pool, pids: readonly number[], timeout
     connectionString,
     ssl: current.options.ssl,
     connectionTimeoutMillis: boundedMs,
+    query_timeout: boundedMs,
     statement_timeout: boundedMs,
   })
   // Keep a persistent listener on this disposable client so mid-query or post-end socket drops never crash.
   guardClientError(cancel)
-  try {
-    await cancel.connect()
-    await cancel.query('SELECT pg_cancel_backend(pid) FROM unnest($1::int[]) AS pid', [pids])
-  } catch {
-    // Callers bound shutdown waits or destroy hung client streams directly.
-  } finally {
-    await cancel.end().catch(() => {})
+  let timedOut = false
+  const runCancel = (async () => {
+    try {
+      await cancel.connect()
+      if (timedOut) {
+        destroyClientStream(cancel, 'PostgreSQL cancel timeout')
+        return
+      }
+      await cancel.query('SELECT pg_cancel_backend(pid) FROM unnest($1::int[]) AS pid', [pids])
+    } catch {
+      // Callers bound shutdown waits or destroy hung client streams directly.
+    } finally {
+      if (!timedOut) await cancel.end().catch(() => {})
+    }
+  })()
+  void runCancel.catch(() => {})
+  if (!await waitForTimeout(runCancel, Math.max(timeoutMs, 1))) {
+    timedOut = true
+    destroyClientStream(cancel, 'PostgreSQL cancel timeout')
   }
 }
 
@@ -185,12 +207,7 @@ export async function closePostgresPool(graceMs = 250): Promise<void> {
     for (const client of [...activeClients]) {
       // Forced stream teardown emits multiple 'error' events before socket close; keep a persistent guard in place.
       if (!clientErrorGuards.has(client)) clientErrorGuards.set(client, guardClientError(client))
-      try {
-        (client as { connection?: { stream?: { destroy(error?: Error): void } } })
-          .connection?.stream?.destroy(new Error('PostgreSQL pool shutdown timeout'))
-      } catch {
-        // Best-effort socket teardown; final bounded race avoids hanging process exit.
-      }
+      destroyClientStream(client, 'PostgreSQL pool shutdown timeout')
     }
     await waitForTimeout(ending, graceMs)
     activeClients.clear()
