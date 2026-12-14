@@ -63,6 +63,10 @@ vi.mock('../../services/roomCommands.js', async () => {
       if (actionId === 'conflict') throw new RoomActionConflictError()
       state.enqueued.push(actionId)
       onEnqueued?.(Date.now() + 30_000)
+      // Routes that settle without ever becoming a stage-two waiter.
+      if (actionId === 'inline-rejected') return { status: 'rejected', code: 'not_member', error: '你已不在该房间内。' }
+      if (actionId === 'inline-completed') return { status: 'completed', messageId: 'msg_inline' }
+      if (actionId === 'inline-throw') throw new Error('route exploded')
       return await new Promise((resolve) => { state.release[actionId] = resolve })
     }),
   }
@@ -308,6 +312,66 @@ it('never emits an orphaned room:action:queued when the 64-waiter per-socket cap
   expect(queued65).toBeUndefined()
   expect(tracked65).toBe(false)
   expect(result65).toMatchObject({ status: 'busy', code: 'room_busy' })
+})
+
+it('refuses a chat at the cap instead of oversubscribing it while a route is still in flight', async () => {
+  const client = await connectClient()
+  const frames = framesOf(client)
+
+  // 63 tracked waiters, then one chat left in flight: all 64 slots are spoken for.
+  for (let i = 0; i < 63; i++) {
+    const id = `race-${i}`
+    client.send(chatFrame(id))
+    await vi.waitFor(() => expect(state.release[id]).toBeDefined())
+    state.release[id]?.({ requestId: `req-race-${i}`, expiresAt: Date.now() + 30_000 })
+  }
+  await vi.waitFor(() => expect(state.waiters).toHaveLength(63))
+
+  client.send(chatFrame('race-63'))
+  await vi.waitFor(() => expect(state.release['race-63']).toBeDefined())
+
+  client.send(chatFrame('race-64'))
+  await vi.waitFor(() => expect(state.release['race-64'] ?? result(frames, 'race-64')).toBeDefined())
+  await new Promise((resolve) => setTimeout(resolve, 60))
+
+  expect(queued(frames, 'race-64')).toBeUndefined()
+  expect(state.enqueued).not.toContain('race-64')
+  expect(result(frames, 'race-64')).toMatchObject({ status: 'busy', code: 'room_busy' })
+
+  // race-63 still becomes the socket's 64th waiter; race-64 never becomes one.
+  state.release['race-63']?.({ requestId: 'req-race-63', expiresAt: Date.now() + 30_000 })
+  await vi.waitFor(() => expect(state.waiters).toHaveLength(64))
+  expect(state.waiters.some((waiter) => waiter.requestId === 'req-race-64')).toBe(false)
+})
+
+it('releases the reserved slot when a route settles without a stage-two waiter', async () => {
+  const client = await connectClient()
+  const frames = framesOf(client)
+
+  for (let i = 0; i < 63; i++) {
+    const id = `settle-${i}`
+    client.send(chatFrame(id))
+    await vi.waitFor(() => expect(state.release[id]).toBeDefined())
+    state.release[id]?.({ requestId: `req-settle-${i}`, expiresAt: Date.now() + 30_000 })
+  }
+  await vi.waitFor(() => expect(state.waiters).toHaveLength(63))
+
+  // Rejected, completed and throwing routes all give their reserved slot back.
+  client.send(chatFrame('inline-rejected'))
+  await vi.waitFor(() => expect(result(frames, 'inline-rejected')).toMatchObject({ status: 'rejected' }))
+  client.send(chatFrame('inline-completed'))
+  await vi.waitFor(() => expect(result(frames, 'inline-completed')).toMatchObject({ status: 'completed' }))
+  client.send(chatFrame('inline-throw'))
+  await vi.waitFor(() => expect(result(frames, 'inline-throw')).toMatchObject({
+    status: 'retry', code: 'storage_unavailable',
+  }))
+
+  // The socket's last free slot is still available.
+  client.send(chatFrame('after-inline'))
+  await vi.waitFor(() => expect(state.release['after-inline']).toBeDefined())
+  expect(queued(frames, 'after-inline')).toBeDefined()
+  state.release['after-inline']?.({ requestId: 'req-after-inline', expiresAt: Date.now() + 30_000 })
+  await vi.waitFor(() => expect(state.waiters).toHaveLength(64))
 })
 
 it('tracks identical actionIds across different rooms independently on one socket', async () => {
