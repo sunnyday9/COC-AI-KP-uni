@@ -685,4 +685,78 @@ describe('durable room chat mailbox', () => {
     await worker
     expect(order).toEqual(['start:rpc-1', 'end:rpc-1', 'start:durable-2', 'end:durable-2'])
   })
+
+  it('recovers lease renewal before expiry when the first renewal stalls past 5s and fails', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    db.now = Date.now()
+    const stopClock = syncMailboxClock(db)
+    const stop = new AbortController()
+    const sweeperStop = new AbortController()
+    const gate = deferred()
+    let worker: Promise<void> | undefined
+    let sweeper: Promise<void> | undefined
+    try {
+      await enqueueDurableChat(db, 'room_renew_recover', 'action-renew-recover', '稳健续约')
+      const row = db.rows[0]!
+      row.expires_at = db.now + 2_600
+
+      let renewCalls = 0
+      let firstRenewStart: number | undefined
+      let firstRenewPending: { reject: (err: Error) => void } | undefined
+      const origQuery = db.query.bind(db)
+      vi.spyOn(db, 'query').mockImplementation(async (sql: unknown, params?: unknown[]) => {
+        const text = typeof sql === 'string' ? sql : ''
+        if (text.startsWith('UPDATE room_commands SET claim_expires_at = clock_timestamp() +')) {
+          renewCalls += 1
+          if (renewCalls === 1) {
+            firstRenewStart = Date.now()
+            await new Promise<void>((_resolve, reject) => {
+              firstRenewPending = { reject }
+            })
+          }
+        }
+        return await origQuery(sql, params)
+      })
+
+      let executing = false
+      worker = runRoomMailbox(roomWorkerId, async () => {
+        executing = true
+        await gate.promise
+        return { status: 'pending', messageId: 'm_recover' }
+      }, { signal: stop.signal, drainMs: 200 })
+      await waitUntil(() => executing, 1_000, 'execute start')
+      const initialExpiry = row.claim_expires_at!
+
+      // Simulate a 5.1s connection-timeout failure on the first renewal tick, then advance to 15s (the original lease deadline).
+      for (let elapsed = 0; elapsed < 15_000; elapsed += 250) {
+        await vi.advanceTimersByTimeAsync(250)
+        db.now = Date.now()
+        if (firstRenewPending && firstRenewStart !== undefined && Date.now() - firstRenewStart >= 5_100) {
+          const fail = firstRenewPending
+          firstRenewPending = undefined
+          fail.reject(new Error('transient connection timeout'))
+          await Promise.resolve()
+        }
+      }
+
+      // Run a second worker's expiry sweep right at the 15s original lease boundary.
+      sweeper = runRoomMailbox('other-worker', async () => null, { signal: sweeperStop.signal, drainMs: 50 })
+      await waitUntil(() => db.statements.some((s) =>
+        s.startsWith('DELETE FROM room_commands WHERE sequence IN') && !s.includes('admission_partition')), 1_000, 'sweep')
+
+      expect(db.rows).toHaveLength(1)
+      expect(row.claim_expires_at!).toBeGreaterThan(initialExpiry)
+
+      gate.resolve()
+      await db.waitForStatementCount('UPDATE room_commands SET result', 1)
+      expect(row.result).toEqual({ ok: true, value: { status: 'pending', messageId: 'm_recover' } })
+    } finally {
+      gate.resolve()
+      stop.abort()
+      sweeperStop.abort()
+      await Promise.all([worker, sweeper])
+      stopClock()
+      vi.useRealTimers()
+    }
+  })
 })
