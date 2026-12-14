@@ -17,6 +17,9 @@ const commandBytes = 128 * 1024
 const pollMs = 50
 /** Committed results survive this long so stage-two pollers can still read them. */
 export const ROOM_RESULT_RETENTION_MS = 10_000
+const unclaimedOrSettledClause =
+  '(result IS NOT NULL OR claimed_by IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= clock_timestamp())'
+const expiredUnclaimedClause = `expires_at <= clock_timestamp() AND ${unclaimedOrSettledClause}`
 const maxConcurrentClaims = 8
 let activeGatewayCalls = 0
 
@@ -277,9 +280,10 @@ export async function sendRoomCommand(
     if (transport.aborted) return null
     await client.query(
       'DELETE FROM room_commands WHERE sequence IN (SELECT sequence FROM room_commands' +
-      ' WHERE NOT presence_loss AND admission_partition = $1 AND expires_at <= clock_timestamp()' +
-      ' AND (result IS NOT NULL OR claimed_by IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= clock_timestamp())' +
-      ' ORDER BY expires_at LIMIT 32 FOR UPDATE SKIP LOCKED)', [partition],
+      ' WHERE NOT presence_loss AND admission_partition = $1 AND ' + expiredUnclaimedClause +
+      ' ORDER BY expires_at LIMIT 32 FOR UPDATE SKIP LOCKED)' +
+      ' AND ' + expiredUnclaimedClause,
+      [partition],
     )
     if (actionId !== null) {
       if (transport.aborted) return null
@@ -334,11 +338,12 @@ export async function sendRoomCommand(
     }
     return { pending: false, value: await awaitRoomCommandResult(committed.request_id, transport) }
   } finally {
-    // Short RPCs delete their row as before. A durable chat keeps it: an
-    // executing worker may still commit and its caller retries the same id.
+    // Short RPCs keep an actively claimed row until the worker finishes so a cancelled RPC cannot break room FIFO.
     if (!policy.persistPastWait && committed) {
-      void pool.query('DELETE FROM room_commands WHERE request_id = $1', [requestId])
-        .catch((error) => logger.warn(postgresError(error).message))
+      void pool.query(
+        `DELETE FROM room_commands WHERE request_id = $1 AND ${unclaimedOrSettledClause}`,
+        [requestId],
+      ).catch((error) => logger.warn(postgresError(error).message))
     }
   }
 }
@@ -410,14 +415,23 @@ export async function runRoomMailbox(
       if (Date.now() >= cleanAfter) {
         await getPostgresPool().query(
           'DELETE FROM room_commands WHERE sequence IN (SELECT sequence FROM room_commands' +
-          ' WHERE expires_at <= clock_timestamp()' +
-          ' AND (result IS NOT NULL OR claimed_by IS NULL OR claim_expires_at IS NULL OR claim_expires_at <= clock_timestamp())' +
-          ' ORDER BY expires_at LIMIT 512)',
+          ' WHERE ' + expiredUnclaimedClause +
+          ' ORDER BY expires_at LIMIT 512 FOR UPDATE SKIP LOCKED)' +
+          ' AND ' + expiredUnclaimedClause,
         )
         cleanAfter = Date.now() + ROOM_RELAY_WAIT_MS
       }
+      if (options.signal?.aborted) break
       const row = active.size < maxConcurrentClaims && await claimNextRoomCommand(workerId, active)
       if (row) {
+        if (options.signal?.aborted) {
+          await getPostgresPool().query(
+            'UPDATE room_commands SET claimed_by = NULL, claim_expires_at = NULL' +
+            ' WHERE request_id = $1 AND claimed_by = $2 AND result IS NULL',
+            [row.request_id, workerId],
+          ).catch((error) => logger.warn(postgresError(error).message))
+          break
+        }
         active.add(row.request_id)
         activeClaims++
         void executeClaim(workerId, row, execute)

@@ -519,10 +519,10 @@ function admitPacedClientChat(person, action) {
   // Track the active verified session socket, not the socket this action started on.
   const isConnected = () => person.socket?.readyState === WebSocket.OPEN
     && person.socket.roomVerified === true
-    && performance.now() <= pacedObservationDeadline
   return runPacedChat(action, {
     durable: true,
     retryWindowMs: durableChatWindowMs(config.leaseMs),
+    stopAt: pacedObservationDeadline,
     send() {
       const dispatchAt = send(person, action)
       if (dispatchAt === undefined) return
@@ -532,13 +532,18 @@ function admitPacedClientChat(person, action) {
       return dispatchAt
     },
     waitForResponse: (read, deadline) => waitForPacedResponse(
-      () => isConnected() ? read() : { status: 'disconnected' },
+      read,
       deadline,
       { now: () => performance.now(), pause: delay },
     ),
     pause: delay,
     isConnected,
     onAwaitReconnect: bindReconnectResumeHook(action),
+  }).then((delivery) => {
+    if (delivery.state === 'settled' || delivery.state === 'exhausted') {
+      person.pendingPacedChats.delete(action)
+    }
+    return delivery
   }).finally(() => { delete action.resume })
 }
 

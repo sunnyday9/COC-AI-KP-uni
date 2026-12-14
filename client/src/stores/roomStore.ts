@@ -608,8 +608,16 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
   function advanceChat(actionId: string, event: ChatDeliveryEvent): void {
     const pending = pendingChats.get(actionId)
     if (!pending) return
-    clearTimeout(pending.timer)
     const step = transitionChatDelivery(pending.delivery, event, chatPolicy())
+    if (
+      step.state === pending.delivery
+      && !step.dispatch
+      && step.timerAt === undefined
+      && step.manualReason === undefined
+    ) {
+      return
+    }
+    clearTimeout(pending.timer)
     const next: PendingChat = {
       ...pending,
       delivery: step.state,
