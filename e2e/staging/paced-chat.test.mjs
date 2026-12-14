@@ -852,3 +852,180 @@ test('honors buffered busy or rejected replies even when socket disconnects befo
     assert.equal(delivery.cause, status === 'busy' ? 'busy' : undefined)
   }
 })
+
+test('expires a stale poll acknowledgement instead of swallowing a later reconnect resend', async () => {
+  const action = { id: 'act-stale-poll-ack', started: 0, attempts: 0, replies: [] }
+  const pending = new Set([action])
+  let now = 0
+  let connected = true
+  let wireSends = 0
+  let waitCalls = 0
+  let swap2Done = false
+  const send = () => {
+    if (!connected) return undefined
+    wireSends += 1
+    action.attempts += 1
+    action.firstDispatchAt ??= now
+    pending.add(action)
+    return now
+  }
+
+  const delivery = await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send,
+    async waitForResponse(read, deadlineAt) {
+      waitCalls += 1
+      if (waitCalls === 1) {
+        connected = false
+        return read()
+      }
+      // The suspend poll resumes attempt 2, so its stale poll acknowledgement
+      // must not consume the unrelated swap below.
+      return waitForPacedResponse(read, deadlineAt, {
+        now: () => now,
+        pause: async (delayMs) => {
+          now += delayMs
+          if (swap2Done || wireSends !== 2) return
+          swap2Done = true
+          connected = false
+          now += 25
+          connected = true
+          const recorded = resendPacedChatsAfterReconnect(pending, { phase: 'swap2', gateway: 2, send })
+          assert.equal(recorded, 1, 'swap 2 must still count as one resend')
+          if (wireSends === 3) {
+            action.ack = now
+            action.replies.push({ status: 'completed', ms: now })
+          }
+        },
+      })
+    },
+    async pause(delayMs) {
+      now += delayMs
+      connected = true
+    },
+    isConnected: () => connected,
+    onAwaitReconnect: bindReconnectResumeHook(action),
+  })
+
+  assert.equal(wireSends, 3, 'the swap 2 resend must reach the wire')
+  assert.equal(delivery.state, 'settled')
+})
+
+test('adopts a resend that lands inside the first confirmation poll window', async () => {
+  const action = { id: 'act-fast-resend', started: 0, attempts: 0, replies: [] }
+  const pending = new Set([action])
+  let now = 0
+  let connected = true
+  let reconnected = false
+  let replyAdded = false
+  const sentAt = []
+  const send = () => {
+    if (!connected) return undefined
+    sentAt.push(now)
+    action.attempts += 1
+    action.firstDispatchAt ??= now
+    pending.add(action)
+    return now
+  }
+
+  const delivery = await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send,
+    waitForResponse: (read, deadlineAt) => waitForPacedResponse(read, deadlineAt, {
+      now: () => now,
+      pause: async (delayMs) => {
+        now += delayMs
+        if (!reconnected && now >= 8_000) {
+          reconnected = true
+          connected = false
+          now = 7_970
+          connected = true
+          resendPacedChatsAfterReconnect(pending, { phase: 'client_wave', gateway: 1, send })
+          now = 8_000
+          return
+        }
+        if (reconnected && !replyAdded) {
+          replyAdded = true
+          action.ack = now
+          action.replies.push({ status: 'completed', ms: now })
+        }
+      },
+    }),
+    async pause(delayMs) {
+      now += delayMs
+    },
+    isConnected: () => connected,
+    onAwaitReconnect: bindReconnectResumeHook(action),
+  })
+
+  assert.deepEqual(sentAt, [0, 7_970], 'the reconnect resend must be adopted instead of exhausting at 8_000ms')
+  assert.equal(delivery.state, 'settled')
+  assert.equal(action.exhausted, undefined)
+})
+
+test('adopts the latest resend reply index after multiple reconnects in backoff', async () => {
+  const action = { id: 'act-multi-resend', started: 0, attempts: 0, replies: [] }
+  const pending = new Set([action])
+  let now = 0
+  const connected = true
+  const sentAt = []
+  const wireSend = () => {
+    sentAt.push(now)
+    action.firstDispatchAt ??= now
+    pending.add(action)
+    return now
+  }
+  const send = () => {
+    const dispatchAt = wireSend()
+    action.attempts += 1
+    return dispatchAt
+  }
+
+  let didReconnects = false
+  const pause = async (delayMs) => {
+    if (!didReconnects && delayMs === 750) {
+      didReconnects = true
+      now += 100
+      resendPacedChatsAfterReconnect(pending, { phase: 'swap1', gateway: 1, send: wireSend })
+      now += 10
+      action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: now })
+      now += 100
+      resendPacedChatsAfterReconnect(pending, { phase: 'swap2', gateway: 2, send: wireSend })
+      now += 10
+      action.replies.push({ status: 'queued', ttlMs: 30_000, ms: now })
+      now += delayMs - 220
+      return
+    }
+    now += delayMs
+  }
+
+  const delivery = await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send,
+    waitForResponse(read) {
+      if (action.attempts === 1 && action.replies.length === 0) {
+        now += 10
+        action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: now })
+        return read()
+      }
+      const reply = read()
+      if (reply !== undefined) return reply
+      action.ack = now
+      action.replies.push({ status: 'completed', ms: now })
+      return read()
+    },
+    pause,
+    isConnected: () => connected,
+    onAwaitReconnect: bindReconnectResumeHook(action),
+  })
+
+  assert.deepEqual(sentAt, [0, 110, 220], 'the latest resend replaces the earlier one instead of adding a fourth attempt')
+  assert.equal(action.attempts, 3)
+  assert.equal(delivery.state, 'settled')
+})
