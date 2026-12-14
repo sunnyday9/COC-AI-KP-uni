@@ -1146,3 +1146,37 @@ test('does not dispatch an out-of-band reconnect resend at or after windowEndsAt
   assert.equal(delivery.state, 'exhausted')
   assert.equal(action.exhausted, true)
 })
+
+test('exits immediately without extra confirmation polling when a late queued ack exhausts the window', async () => {
+  const action = { id: 'act-late-queued', started: 0, attempts: 0, replies: [] }
+  let now = 0
+  let pollsAfterExhausted = 0
+
+  const delivery = await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 1_000,
+    send() {
+      action.attempts += 1
+      action.firstDispatchAt ??= now
+      return now
+    },
+    async waitForResponse(read, deadlineAt) {
+      if (action.replies.length === 0) {
+        now = 1_000
+        action.replies.push({ status: 'queued', ttlMs: 30_000, ms: 999 })
+        return read()
+      }
+      pollsAfterExhausted += 1
+      now = deadlineAt
+      return undefined
+    },
+    pause: async (ms) => { now += ms },
+    isConnected: () => true,
+  })
+
+  assert.equal(delivery.state, 'exhausted')
+  assert.equal(action.exhausted, true)
+  assert.equal(pollsAfterExhausted, 0)
+  assert.equal(now, 1_000)
+})
