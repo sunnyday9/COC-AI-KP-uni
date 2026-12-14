@@ -314,6 +314,7 @@ export async function runPacedChat(action, {
         const at = now()
         const expiresAt = reply.ttlMs !== undefined ? at + reply.ttlMs : reply.expiresAt
         apply({ type: 'queued', at, expiresAt })
+        if (delivery.state === 'exhausted') return delivery
         attempt = { ...attempt, replyIndex: attempt.replyIndex + 1 }
         if (stoppedByDeadline()) return delivery
         continue
