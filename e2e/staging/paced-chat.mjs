@@ -251,7 +251,11 @@ export async function runPacedChat(action, {
       while (settle) {
         if (settleConfirmed()) break
         const remainingMs = effectiveCeiling(delivery.windowEndsAt) - now()
-        if (remainingMs <= 0) { settle(undefined); break }
+        if (remainingMs <= 0) {
+          if (now() >= delivery.windowEndsAt) apply({ type: 'timer', at: now() })
+          settle(undefined)
+          break
+        }
         if (connected()) { resume(); break }
         await pause(Math.min(RECONNECT_POLL_MS, remainingMs))
       }
