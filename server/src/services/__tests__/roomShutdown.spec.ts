@@ -627,4 +627,39 @@ try {
     ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
     expect(memberCalls).toBe(3)
   })
+
+  it('rejects non-member chat with not_member instead of room_busy when another room fills capacity during failover', async () => {
+    vi.stubEnv('ROOM_ACTIVE_INSTANCES', '1')
+    vi.spyOn(roomStorage, 'claimRoomLease').mockResolvedValue({ epoch: '18' })
+    vi.spyOn(roomStorage, 'releaseRoomLease').mockResolvedValue(undefined)
+    vi.spyOn(roomStorage, 'renewRoomLease').mockResolvedValue(true)
+
+    seedRoomRow('room_cap_fill_other', 18, 'CAPF1', { hasNarrative: true, turnWindowMs: 0 })
+    const origIsMember = roomStorage.isRoomMember.bind(roomStorage)
+    let targetMemberCalls = 0
+    const enteredJoin = deferred()
+    const releaseJoin = deferred()
+    vi.spyOn(roomStorage, 'isRoomMember').mockImplementation(async (roomId, userId) => {
+      if (roomId === 'room_cap_nonmember') {
+        targetMemberCalls += 1
+        if (targetMemberCalls === 1) return true
+        enteredJoin.resolve()
+        await releaseJoin.promise
+        return false
+      }
+      return origIsMember(roomId, userId)
+    })
+
+    const chatPromise = executeRoomCommand('room_cap_nonmember', 18, { name: 'chat', args: ['hello', 'act-cap-nm'] })
+    await enteredJoin.promise
+
+    await joinRoom('room_cap_fill_other', 18, 'mia')
+    releaseJoin.resolve()
+
+    await expect(chatPromise).resolves.toEqual({
+      status: 'rejected',
+      code: 'not_member',
+      error: '你已不在该房间内。',
+    })
+  })
 })
