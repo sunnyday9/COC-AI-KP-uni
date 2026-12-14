@@ -811,49 +811,55 @@ export class RoomService {
     // Legacy frames have no replay key. Keep their echoes and give each submission a server-side identity.
     const actionId = clientActionId ?? 'legacy:' + crypto.randomUUID()
     return this.enqueueClientAction(() => withRoomCommand(this.roomId, async () => {
-      this.assertWorkerOwnsRoom()
-      if (this.disposed || getRoom(this.roomId) !== this) {
-        return { status: 'retry', code: 'room_inactive', error: '房间尚未连接，请重新进入后重试。' }
-      }
-      const member = await roomStorage.getRoomMember(this.roomId, userId)
-      if (!member) return { status: 'rejected', code: 'not_member', error: '你已不在该房间内。' }
-      const payloadHash = crypto.createHash('sha256').update(JSON.stringify(['chat', content])).digest('hex')
-      const existing = await roomStorage.getRoomAction(this.roomId, userId, actionId)
-      if (existing) {
-        return existing.payload_hash === payloadHash
-          ? { status: existing.status, messageId: existing.message_id }
-          : { status: 'rejected', code: 'action_conflict', error: '此行动编号已用于另一条消息。' }
-      }
-      if (this.phase === 'playing' && this.turnBuffer.length + this.activeTurnBatch.length >= MAX_PENDING_PLAYER_ACTIONS) {
-        return { status: 'busy', code: 'room_busy', error: '房间待处理的操作已满，请稍后重试。' }
-      }
-
-      if (this.phase === 'playing') {
-        try {
-          await this.loadTurnStory()
-        } catch (error) {
-          if (!(error instanceof RoomStoryUnavailableError)) throw error
-          return { status: 'retry', code: 'story_unavailable', error: error.message }
+      try {
+        this.assertWorkerOwnsRoom()
+        if (this.disposed || getRoom(this.roomId) !== this) {
+          return { status: 'retry', code: 'room_inactive', error: '房间尚未连接，请重新进入后重试。' }
         }
-      }
+        const member = await roomStorage.getRoomMember(this.roomId, userId)
+        if (!member) return { status: 'rejected', code: 'not_member', error: '你已不在该房间内。' }
+        const payloadHash = crypto.createHash('sha256').update(JSON.stringify(['chat', content])).digest('hex')
+        const existing = await roomStorage.getRoomAction(this.roomId, userId, actionId)
+        if (existing) {
+          return existing.payload_hash === payloadHash
+            ? { status: existing.status, messageId: existing.message_id }
+            : { status: 'rejected', code: 'action_conflict', error: '此行动编号已用于另一条消息。' }
+        }
+        if (this.phase === 'playing' && this.turnBuffer.length + this.activeTurnBatch.length >= MAX_PENDING_PLAYER_ACTIONS) {
+          return { status: 'busy', code: 'room_busy', error: '房间待处理的操作已满，请稍后重试。' }
+        }
 
-      const message: Message = {
-        id: `msg_${crypto.randomUUID()}`, timestamp: Date.now(), role: 'player', playerName: member.username, content,
+        if (this.phase === 'playing') {
+          try {
+            await this.loadTurnStory()
+          } catch (error) {
+            if (!(error instanceof RoomStoryUnavailableError)) throw error
+            this.assertWorkerOwnsRoom()
+            return { status: 'retry', code: 'story_unavailable', error: error.message }
+          }
+        }
+
+        const message: Message = {
+          id: `msg_${crypto.randomUUID()}`, timestamp: Date.now(), role: 'player', playerName: member.username, content,
+        }
+        const pending = this.phase === 'playing'
+          ? { username: member.username, content, characterId: member.character_id, authorUserId: userId, actionId, messageId: message.id }
+          : null
+        const status = pending ? 'pending' : 'completed'
+        const snapshot = this.snapshot()
+        snapshot.messages = [...snapshot.messages, message]
+        if (pending) snapshot.pendingTurnMessages = [...(snapshot.pendingTurnMessages ?? []), pending]
+        const author = { userId, roleName: member.username }
+        await this.commitCheckpoint(snapshot, [{ type: 'message_appended', payload: { message, author, actionId: clientActionId } }], () => {
+          this.messages = snapshot.messages
+          if (pending) this.turnBuffer.push(pending)
+        }, [{ userId, actionId, payloadHash, messageId: message.id, status }])
+        if (pending) this.scheduleBufferedTurn()
+        return { status, messageId: message.id }
+      } catch (error) {
+        if (!(error instanceof roomStorage.RoomLeaseLostError)) this.assertWorkerOwnsRoom()
+        throw error
       }
-      const pending = this.phase === 'playing'
-        ? { username: member.username, content, characterId: member.character_id, authorUserId: userId, actionId, messageId: message.id }
-        : null
-      const status = pending ? 'pending' : 'completed'
-      const snapshot = this.snapshot()
-      snapshot.messages = [...snapshot.messages, message]
-      if (pending) snapshot.pendingTurnMessages = [...(snapshot.pendingTurnMessages ?? []), pending]
-      const author = { userId, roleName: member.username }
-      await this.commitCheckpoint(snapshot, [{ type: 'message_appended', payload: { message, author, actionId: clientActionId } }], () => {
-        this.messages = snapshot.messages
-        if (pending) this.turnBuffer.push(pending)
-      }, [{ userId, actionId, payloadHash, messageId: message.id, status }])
-      if (pending) this.scheduleBufferedTurn()
-      return { status, messageId: message.id }
     }))
   }
 
