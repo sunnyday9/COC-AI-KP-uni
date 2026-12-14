@@ -498,9 +498,40 @@ describe('durable room chat mailbox', () => {
     mailbox.abort()
     await running
 
+    expect(db.rows).toHaveLength(1)
     expect(db.rows[0]!.result).toBeNull()
     expect(db.rows[0]!.claimed_by).toBeNull()
     expect(db.rows[0]!.claim_expires_at).toBeNull()
+  })
+
+  it('releases claim instead of committing { ok: false } when execute throws RoomWorkerBusyError on non-durable commands', async () => {
+    db.now = Date.now()
+    const gatewayAbort = new AbortController()
+    const enqueued = deferred()
+    const reply = sendRoomCommand(
+      'room_snapshot_busy', 7, { name: 'snapshot', args: [] }, gatewayAbort.signal, db.now + 2_500,
+      () => enqueued.resolve(),
+    ).catch((err: unknown) => err)
+    await enqueued.promise
+
+    const mailbox1 = new AbortController()
+    const worker1 = runRoomMailbox(roomWorkerId, async () => {
+      throw new RoomWorkerBusyError()
+    }, { signal: mailbox1.signal, drainMs: 50 })
+    await sleep(60)
+    mailbox1.abort()
+    await worker1
+
+    expect(db.rows).toHaveLength(1)
+    expect(db.rows[0]!.result).toBeNull()
+    expect(db.rows[0]!.claimed_by).toBeNull()
+    expect(db.rows[0]!.claim_expires_at).toBeNull()
+
+    const mailbox2 = new AbortController()
+    const worker2 = runRoomMailbox('peer-worker-snap', async () => ({ seq: 3 }), { signal: mailbox2.signal, drainMs: 50 })
+    await expect(reply).resolves.toEqual({ pending: false, value: { seq: 3 } })
+    mailbox2.abort()
+    await worker2
   })
 
   it('folds retries of an existing active actionId even when the admission partition is full', async () => {
