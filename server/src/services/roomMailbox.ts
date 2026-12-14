@@ -359,8 +359,10 @@ async function keepClaimAlive<T>(
 ): Promise<T> {
   let executing = true
   let inFlightRenewal: Promise<unknown> | undefined
-  const heartbeat = setInterval(() => {
+  const startRenewal = (allowImmediateRetry: boolean): void => {
     if (!executing || inFlightRenewal) return
+    const startedAt = Date.now()
+    let retryImmediately = false
     inFlightRenewal = pool.query(
       "UPDATE room_commands SET claim_expires_at = clock_timestamp() + $3 * interval '1 millisecond'" +
       ' WHERE request_id = $1 AND claimed_by = $2 AND result IS NULL AND claim_expires_at > clock_timestamp()',
@@ -370,8 +372,16 @@ async function keepClaimAlive<T>(
         executing = false
         clearInterval(heartbeat)
       }
-    }).catch(() => {}).finally(() => { inFlightRenewal = undefined })
-  }, claimRenewMs)
+    }).catch(() => {
+      // A slow failure (e.g. statement_timeout) can cross a skipped interval tick;
+      // retry once immediately instead of sleeping until the lease deadline.
+      retryImmediately = allowImmediateRetry && Date.now() - startedAt >= claimRenewMs
+    }).finally(() => {
+      inFlightRenewal = undefined
+      if (retryImmediately && executing) startRenewal(false)
+    })
+  }
+  const heartbeat = setInterval(() => startRenewal(true), claimRenewMs)
   heartbeat.unref?.()
   try {
     return await execute()
