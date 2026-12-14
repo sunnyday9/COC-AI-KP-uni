@@ -686,7 +686,7 @@ describe('durable room chat mailbox', () => {
     expect(order).toEqual(['start:rpc-1', 'end:rpc-1', 'start:durable-2', 'end:durable-2'])
   })
 
-  it('recovers lease renewal before expiry when the first renewal stalls past 5s and fails', async () => {
+  it.each([5_100, 9_500])('recovers lease renewal before expiry when the first renewal stalls %ims and fails', async (stallMs) => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
     db.now = Date.now()
     const stopClock = syncMailboxClock(db)
@@ -696,7 +696,7 @@ describe('durable room chat mailbox', () => {
     let worker: Promise<void> | undefined
     let sweeper: Promise<void> | undefined
     try {
-      await enqueueDurableChat(db, 'room_renew_recover', 'action-renew-recover', '稳健续约')
+      await enqueueDurableChat(db, `room_renew_recover_${stallMs}`, `action-renew-recover-${stallMs}`, '稳健续约')
       const row = db.rows[0]!
       row.expires_at = db.now + 2_600
 
@@ -727,11 +727,11 @@ describe('durable room chat mailbox', () => {
       await waitUntil(() => executing, 1_000, 'execute start')
       const initialExpiry = row.claim_expires_at!
 
-      // Simulate a 5.1s connection-timeout failure on the first renewal tick, then advance to 15s (the original lease deadline).
+      // Simulate a stalled query/connection timeout failure within statement_timeout (10s), then advance to 15s.
       for (let elapsed = 0; elapsed < 15_000; elapsed += 250) {
         await vi.advanceTimersByTimeAsync(250)
         db.now = Date.now()
-        if (firstRenewPending && firstRenewStart !== undefined && Date.now() - firstRenewStart >= 5_100) {
+        if (firstRenewPending && firstRenewStart !== undefined && Date.now() - firstRenewStart >= stallMs) {
           const fail = firstRenewPending
           firstRenewPending = undefined
           fail.reject(new Error('transient connection timeout'))
