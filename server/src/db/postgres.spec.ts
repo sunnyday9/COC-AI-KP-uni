@@ -279,6 +279,7 @@ type CancelBehavior = 'refuse' | 'dropMidQuery' | 'blackhole'
 
 interface UnresponsivePostgres {
   connectionString: string
+  getQueryBytes(): number
   close(): Promise<void>
 }
 
@@ -286,19 +287,22 @@ interface ServerBehavior {
   answerBegin?: boolean
   cancelBehavior?: CancelBehavior
   dropSecondQuery?: boolean
+  greetingDelayMs?: number
 }
 
 /**
  * Minimal PostgreSQL wire server: accepts one query connection, greets it, and
- * simulates hung queries, refused/dropped cancel connections, or mid-query socket drops.
+ * simulates hung queries, refused/dropped cancel connections, slow handshakes, or mid-query socket drops.
  */
 async function startUnresponsivePostgres({
   answerBegin = false,
   cancelBehavior = 'refuse',
   dropSecondQuery = false,
+  greetingDelayMs = 0,
 }: ServerBehavior = {}): Promise<UnresponsivePostgres> {
   const sockets = new Set<net.Socket>()
   let connections = 0
+  let queryBytes = 0
   const server = net.createServer((socket) => {
     sockets.add(socket)
     socket.on('error', () => {})
@@ -322,13 +326,18 @@ async function startUnresponsivePostgres({
     }
     let greeted = false
     let queriesSeen = 0
-    socket.on('data', () => {
+    socket.on('data', (chunk) => {
       if (!greeted) {
         greeted = true
-        socket.write(Buffer.concat([AUTH_OK, BACKEND_KEY_DATA, READY_IDLE]))
+        const sendHandshake = () => {
+          if (!socket.destroyed) socket.write(Buffer.concat([AUTH_OK, BACKEND_KEY_DATA, READY_IDLE]))
+        }
+        if (greetingDelayMs > 0) setTimeout(sendHandshake, greetingDelayMs)
+        else sendHandshake()
         return
       }
       queriesSeen += 1
+      queryBytes += chunk.length
       if (answerBegin && queriesSeen === 1) {
         socket.write(Buffer.concat([COMMAND_COMPLETE_BEGIN, READY_IN_TRANSACTION]))
         return
@@ -345,6 +354,7 @@ async function startUnresponsivePostgres({
   const { port } = server.address() as net.AddressInfo
   return {
     connectionString: `postgresql://postgres:pw@127.0.0.1:${port}/testdb`,
+    getQueryBytes: () => queryBytes,
     close: async () => {
       for (const socket of sockets) socket.destroy()
       await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -464,6 +474,39 @@ describe('real pg pool teardown when the cancel connection is refused or dropped
       expect(run.stderr).toBe('')
       expect(run.stdout).toContain('rejected: Connection terminated unexpectedly')
       expect(run.stdout).toContain('clean')
+    } finally {
+      await backend.close()
+    }
+  }, 60_000)
+
+  it('tears down clients still mid-handshake instead of letting queries fire after closePostgresPool returns', async () => {
+    const backend = await startUnresponsivePostgres({ greetingDelayMs: 250 })
+    try {
+      const script = `
+        import { getPostgresPool, closePostgresPool } from ${JSON.stringify(POSTGRES_MODULE_URL)}
+        const pool = getPostgresPool()
+        const pending = pool.query('SELECT 1').catch((error) => error.message)
+        await new Promise((resolve) => setTimeout(resolve, 30))
+        await closePostgresPool(50)
+        const afterClose = { ended: pool.ended, totalCount: pool.totalCount }
+        await new Promise((resolve) => setTimeout(resolve, 300))
+        const outcome = await Promise.race([
+          pending,
+          new Promise((resolve) => setTimeout(() => resolve('still pending'), 50)),
+        ])
+        console.log(JSON.stringify({ ...afterClose, outcome }))
+        process.exit(0)
+      `
+      const run = await runChildScript(script, backend.connectionString)
+
+      expect(run.code, run.stderr).toBe(0)
+      expect(run.stderr).toBe('')
+      expect(JSON.parse(run.stdout.trim())).toEqual({
+        ended: true,
+        totalCount: 0,
+        outcome: 'PostgreSQL pool shutdown timeout',
+      })
+      expect(backend.getQueryBytes()).toBe(0)
     } finally {
       await backend.close()
     }
