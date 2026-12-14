@@ -96,6 +96,17 @@ async function connectWithSignal(current: Pool, signal: AbortSignal): Promise<Po
   })
 }
 
+/**
+ * pg-pool detaches its idle client 'error' listener on checkout, so tearing a
+ * checked-out client's socket down would surface an unhandled 'error' event.
+ * Keep a no-op listener for the client's lifetime and return its removal.
+ */
+function guardClientError(client: PoolClient): () => void {
+  const ignore = () => {}
+  client.on('error', ignore)
+  return () => client.off('error', ignore)
+}
+
 /** Run a query on the shared pool, cancelling its backend PID on AbortSignal instead of stranding a blocked lock wait. */
 export async function queryPostgresWithSignal<T extends QueryResultRow = QueryResultRow>(
   config: string | QueryConfig,
@@ -104,6 +115,7 @@ export async function queryPostgresWithSignal<T extends QueryResultRow = QueryRe
   const current = getPostgresPool()
   if (!signal) return await current.query<T>(config)
   const client = await connectWithSignal(current, signal)
+  const unguardError = guardClientError(client)
   let discard = false
   let finished = false
   const onAbort = () => {
@@ -121,6 +133,7 @@ export async function queryPostgresWithSignal<T extends QueryResultRow = QueryRe
   } finally {
     finished = true
     signal.removeEventListener('abort', onAbort)
+    unguardError()
     client.release(discard)
   }
 }
@@ -145,6 +158,8 @@ export async function closePostgresPool(graceMs = 250): Promise<void> {
       return
     }
     for (const client of [...activeClients]) {
+      // Keep forced teardown from emitting an unhandled 'error' event on clients whose pool idle listener was detached at checkout.
+      if (client.listenerCount('error') === 0) client.once('error', () => {})
       try {
         (client as { connection?: { stream?: { destroy(error?: Error): void } } })
           .connection?.stream?.destroy(new Error('PostgreSQL pool shutdown timeout'))
@@ -161,6 +176,7 @@ export async function closePostgresPool(graceMs = 250): Promise<void> {
 /** The caller owns (and must dispose of) a supplied session client. */
 export async function inPostgresTransaction<T>(run: (client: PoolClient) => Promise<T>, session?: PoolClient): Promise<T> {
   const client = session ?? await getPostgresPool().connect()
+  const unguardError = guardClientError(client)
   let discard = false
   try {
     await client.query('BEGIN')
@@ -175,6 +191,7 @@ export async function inPostgresTransaction<T>(run: (client: PoolClient) => Prom
     }
     throw error
   } finally {
+    unguardError()
     if (!session) client.release(discard)
   }
 }
