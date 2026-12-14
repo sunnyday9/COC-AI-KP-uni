@@ -593,4 +593,38 @@ try {
       executeRoomCommand('room_cap_full', 16, { name: 'snapshot', args: [] }),
     ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
   })
+
+  it('rejects retry with RoomWorkerBusyError instead of returning true when the worker retires mid-retryKpTurn', async () => {
+    vi.spyOn(roomStorage, 'claimRoomLease').mockResolvedValue({ epoch: '17' })
+    vi.spyOn(roomStorage, 'releaseRoomLease').mockResolvedValue(undefined)
+    vi.spyOn(roomStorage, 'renewRoomLease').mockResolvedValueOnce(true).mockResolvedValue(false)
+    vi.spyOn(roomStorage, 'updateRoomStateSnapshot').mockResolvedValue(undefined)
+
+    const origIsMember = roomStorage.isRoomMember.bind(roomStorage)
+    let trackRetryCalls = false
+    let memberCalls = 0
+    vi.spyOn(roomStorage, 'isRoomMember').mockImplementation(async (roomId, userId) => {
+      if (roomId === 'room_retire_retry' && trackRetryCalls) {
+        memberCalls += 1
+        if (memberCalls === 3) {
+          await roomServiceModule.getRoom(roomId)?.renewWorkerLease()
+        }
+      }
+      return origIsMember(roomId, userId)
+    })
+
+    seedRoomRow('room_retire_retry', 17, 'RETR1', {
+      hasNarrative: true,
+      turnWindowMs: 0,
+      kpPauseReason: 'timeout',
+      kpRetryAt: 0,
+    })
+    await joinRoom('room_retire_retry', 17, 'leo')
+    trackRetryCalls = true
+
+    await expect(
+      executeRoomCommand('room_retire_retry', 17, { name: 'retry', args: [] }),
+    ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+    expect(memberCalls).toBe(3)
+  })
 })
