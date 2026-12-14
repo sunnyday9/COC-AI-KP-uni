@@ -2653,3 +2653,60 @@ it.skipIf(!databaseUrl)('preserves a live claim across expiry sweep lock content
     await database.end()
   }
 })
+
+it.skipIf(!databaseUrl)('renews an in-flight mailbox claim so a slow execute still publishes its result', async () => {
+  const schema = 'mbox_renew_' + randomBytes(6).toString('hex')
+  const database = new Pool({ connectionString: databaseUrl })
+  const isolatedUrl = new URL(databaseUrl!)
+  isolatedUrl.searchParams.set('options', `-c search_path=${schema}`)
+  vi.resetModules()
+  vi.stubEnv('DATABASE_URL', isolatedUrl.toString())
+  vi.stubEnv('DEPLOYMENT_MODE', 'shared-accounts')
+  vi.stubEnv('ENABLE_SHARED_ROOMS', '1')
+  const { getPostgresPool } = await import('../db/postgres.js')
+  const { initializeRoomMailbox, runRoomMailbox } = await import('../services/roomMailbox.js')
+  const requestId = randomUUID()
+  const stop = new AbortController()
+  let claimOnStart: Date | null = null
+  let claimAfterRenewal: Date | null = null
+  try {
+    await database.query(`CREATE SCHEMA "${schema}"`)
+    await database.query(`CREATE TABLE "${schema}".rooms (room_id TEXT PRIMARY KEY, worker_id UUID, worker_expires_at TIMESTAMPTZ)`)
+    await initializeRoomMailbox()
+    await database.query(`
+      INSERT INTO "${schema}".room_commands(request_id, room_id, user_id, command, action_id, expires_at)
+      VALUES ($1, 'renew', 1, $2, 'renew-act', clock_timestamp() + interval '30 seconds')
+    `, [requestId, JSON.stringify({ name: 'chat', args: ['慢速调查', 'renew-act'] })])
+
+    const worker = runRoomMailbox(randomUUID(), async () => {
+      const claimed = await database.query<{ claim_expires_at: Date }>(
+        `SELECT claim_expires_at FROM "${schema}".room_commands WHERE request_id = $1`, [requestId])
+      claimOnStart = claimed.rows[0]?.claim_expires_at ?? null
+      // Outlive one renewal interval (ROOM_WORKER_LEASE_MS / 3 = 5s).
+      await delay(5_500)
+      const renewed = await database.query<{ claim_expires_at: Date }>(
+        `SELECT claim_expires_at FROM "${schema}".room_commands WHERE request_id = $1`, [requestId])
+      claimAfterRenewal = renewed.rows[0]?.claim_expires_at ?? null
+      return { status: 'pending', messageId: 'm_renew' }
+    }, { signal: stop.signal, drainMs: 500 })
+    let committed: unknown = null
+    for (let attempt = 0; attempt < 100 && committed === null; attempt++) {
+      await delay(100)
+      committed = (await database.query(
+        `SELECT result FROM "${schema}".room_commands WHERE request_id = $1`, [requestId],
+      )).rows[0]?.result ?? null
+    }
+    stop.abort()
+    await worker
+
+    expect(claimOnStart).toBeInstanceOf(Date)
+    expect(claimAfterRenewal!.getTime()).toBeGreaterThan(claimOnStart!.getTime())
+    expect(committed).toEqual({ ok: true, value: { status: 'pending', messageId: 'm_renew' } })
+  } finally {
+    vi.unstubAllEnvs()
+    await getPostgresPool().end()
+    vi.resetModules()
+    await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
+    await database.end()
+  }
+}, 20_000)

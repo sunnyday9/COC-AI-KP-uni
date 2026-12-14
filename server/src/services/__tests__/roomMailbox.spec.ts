@@ -49,6 +49,41 @@ function chat(content: string, actionId: string): { name: string; args: string[]
   return { name: 'chat', args: [content, actionId] }
 }
 
+/** Commit one durable chat row and let the gateway detach, returning its request id. */
+async function enqueueDurableChat(
+  db: MailboxDatabase, roomId: string, actionId: string, content: string,
+): Promise<string> {
+  const transport = new AbortController()
+  const enqueued = deferred()
+  const reply = sendRoomCommand(
+    roomId, 7, chat(content, actionId), transport.signal, 2_500,
+    () => enqueued.resolve(), durablePolicy(actionId),
+  ).then((value) => value, (error: unknown) => error)
+  await enqueued.promise
+  transport.abort()
+  await reply
+  return db.rows.at(-1)!.request_id
+}
+
+/**
+ * Keep the double's clock equal to the faked wall clock. Advancing fake timers
+ * then drives the mailbox's 2.5s sweeps and the claim renewal together, without
+ * any real 35s wait.
+ */
+function syncMailboxClock(db: MailboxDatabase): () => void {
+  const timer = setInterval(() => { db.now = Date.now() }, 100)
+  return () => clearInterval(timer)
+}
+
+/** Poll a synchronous predicate on the real event loop (fake timers freeze `Date`). */
+async function waitUntil(predicate: () => boolean, timeoutMs: number, label: string): Promise<void> {
+  for (let attempt = 0; attempt < timeoutMs / 5; attempt++) {
+    if (predicate()) return
+    await sleep(5)
+  }
+  throw new Error('timed out waiting for ' + label)
+}
+
 describe('durable room chat mailbox', () => {
   let db: MailboxDatabase
 
@@ -292,6 +327,111 @@ describe('durable room chat mailbox', () => {
       result: { ok: true, value: { status: 'pending', messageId: 'm_slow' } },
       expires_at: 41_000,
     })
+  })
+
+  it('renews a live claim so an execute that outlives the row expiry still publishes its result', async () => {
+    // A 35s turn overruns both the 15s claim and the 30s row TTL; the 2.5s
+    // sweep must keep the row until the worker releases it.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    db.now = Date.now()
+    const stopClock = syncMailboxClock(db)
+    const stop = new AbortController()
+    const gate = deferred()
+    let worker: Promise<void> | undefined
+    let pending: Promise<unknown> | undefined
+    try {
+      const requestId = await enqueueDurableChat(db, 'room_slow_past_expiry', 'action-slow-past-expiry', '慢速调查')
+      const row = db.rows[0]!
+      let waiterSettled = false
+      pending = awaitRoomCommandResult(requestId, new AbortController().signal).then(
+        (value) => { waiterSettled = true; return value },
+        (error: unknown) => { waiterSettled = true; throw error },
+      )
+      pending.catch(() => {})
+
+      let executing = false
+      worker = runRoomMailbox(roomWorkerId, async () => {
+        executing = true
+        await gate.promise
+        return { status: 'pending', messageId: 'm_slow' }
+      }, { signal: stop.signal, drainMs: 200 })
+      await waitUntil(() => executing, 1_000, 'execute start')
+      const sweepCount = () => db.statements.filter((sql) =>
+        sql.startsWith('DELETE FROM room_commands WHERE sequence IN') && !sql.includes('admission_partition')).length
+      const claimExpiry = row.claim_expires_at!
+      expect(claimExpiry).not.toBeNull()
+
+      for (let elapsed = 0; elapsed < 35_000; elapsed += 2_500) {
+        const sweeps = sweepCount()
+        await vi.advanceTimersByTimeAsync(2_500)
+        db.now = Date.now()
+        await waitUntil(() => sweepCount() > sweeps, 1_000, 'mailbox sweep')
+      }
+
+      expect(db.rows).toHaveLength(1)
+      expect(row.claim_expires_at!).toBeGreaterThan(claimExpiry)
+      expect(waiterSettled).toBe(false)
+
+      gate.resolve()
+      await db.waitForStatementCount('UPDATE room_commands SET result', 1)
+      await expect(pending).resolves.toEqual({ status: 'pending', messageId: 'm_slow' })
+      expect(row.result).toEqual({ ok: true, value: { status: 'pending', messageId: 'm_slow' } })
+    } finally {
+      gate.resolve()
+      stop.abort()
+      await worker
+      stopClock()
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops renewing and clears the claim when a slow execute reports RoomWorkerBusyError', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+    db.now = Date.now()
+    const stopClock = syncMailboxClock(db)
+    const stop = new AbortController()
+    const started = deferred()
+    const gate = deferred()
+    let worker: Promise<void> | undefined
+    try {
+      await enqueueDurableChat(db, 'room_slow_busy', 'action-slow-busy', '并发慢速检查')
+      const row = db.rows[0]!
+      worker = runRoomMailbox(roomWorkerId, async () => {
+        started.resolve()
+        await gate.promise
+        throw new RoomWorkerBusyError()
+      }, { signal: stop.signal, drainMs: 200 })
+      await started.promise
+      const claimExpiry = row.claim_expires_at!
+      expect(claimExpiry).not.toBeNull()
+
+      // One renewal interval passes while the durable action is still executing.
+      await vi.advanceTimersByTimeAsync(5_000)
+      db.now = Date.now()
+      expect(row.claim_expires_at!).toBeGreaterThan(claimExpiry)
+      expect(row.claimed_by).toBe(roomWorkerId)
+
+      gate.resolve()
+      await db.waitForStatementCount('UPDATE room_commands SET claimed_by = NULL, claim_expires_at = NULL', 1)
+      expect(row.claimed_by).toBeNull()
+      expect(row.claim_expires_at).toBeNull()
+      expect(row.result).toBeNull()
+
+      // Releasing the claim cancels the heartbeat: later simulated time must not
+      // let a leaked renewal timer resurrect the cleared claim.
+      stop.abort()
+      await worker
+      await vi.advanceTimersByTimeAsync(15_000)
+      db.now = Date.now()
+      expect(row.claim_expires_at).toBeNull()
+      expect(row.claimed_by).toBeNull()
+    } finally {
+      gate.resolve()
+      stop.abort()
+      await worker
+      stopClock()
+      vi.useRealTimers()
+    }
   })
 
   it('preserves a live claimed durable row across expiry cleanup sweeps', async () => {
