@@ -275,7 +275,7 @@ const READY_IDLE = Buffer.from([0x5a, 0, 0, 0, 5, 0x49])
 const COMMAND_COMPLETE_BEGIN = Buffer.from([0x43, 0, 0, 0, 10, 66, 69, 71, 73, 78, 0])
 const READY_IN_TRANSACTION = Buffer.from([0x5a, 0, 0, 0, 5, 0x54])
 
-type CancelBehavior = 'refuse' | 'dropMidQuery'
+type CancelBehavior = 'refuse' | 'dropMidQuery' | 'blackhole'
 
 interface UnresponsivePostgres {
   connectionString: string
@@ -316,7 +316,7 @@ async function startUnresponsivePostgres({
           socket.write(Buffer.concat([AUTH_OK, BACKEND_KEY_DATA, READY_IDLE]))
           return
         }
-        setTimeout(() => socket.destroy(), 20)
+        if (cancelBehavior === 'dropMidQuery') setTimeout(() => socket.destroy(), 20)
       })
       return
     }
@@ -382,7 +382,10 @@ function runTeardown(mode: TeardownMode, connectionString: string): Promise<Tear
     getPostgresPool()
     ${TEARDOWN_SNIPPETS[mode]}
     setTimeout(async () => {
-      await closePostgresPool(50)
+      await Promise.race([
+        closePostgresPool(50),
+        new Promise((_resolve, reject) => setTimeout(() => reject(new Error('closePostgresPool hung')), 1_500)),
+      ])
       await pending
       console.log('clean')
       // Drain one more turn so a late unhandled 'error' event still fails the run.
@@ -422,6 +425,7 @@ describe('real pg pool teardown when the cancel connection is refused or dropped
     ['inPostgresTransaction()', 'transaction', { answerBegin: true }, 'rejected: PostgreSQL pool shutdown timeout'],
     ['getPostgresPool().connect()', 'checkout', { answerBegin: true }, 'rejected: checkout torn down'],
     ['cancelBackendPids() mid-query drop', 'cancelDrop', { cancelBehavior: 'dropMidQuery' }, 'rejected: PostgreSQL pool shutdown timeout'],
+    ['cancelBackendPids() blackholed query', 'pool', { cancelBehavior: 'blackhole' }, 'rejected: PostgreSQL pool shutdown timeout'],
   ])('%s rejects cleanly instead of crashing on an unhandled error event', async (_label, mode, behavior, expected) => {
     const backend = await startUnresponsivePostgres(behavior)
     try {
