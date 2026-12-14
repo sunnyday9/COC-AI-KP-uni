@@ -86,7 +86,14 @@ async function connectWithSignal(current: Pool, signal: AbortSignal): Promise<Po
     connecting.then(
       (client) => {
         signal.removeEventListener('abort', onAbort)
-        if (!aborted) resolve(client)
+        if (aborted) return
+        if (signal.aborted) {
+          // An abort that landed after the listener above could no longer observe it still owns this checkout.
+          client.release()
+          reject(new PostgresOperationError('PostgreSQL query aborted'))
+          return
+        }
+        resolve(client)
       },
       (error: unknown) => {
         signal.removeEventListener('abort', onAbort)
@@ -115,6 +122,12 @@ export async function queryPostgresWithSignal<T extends QueryResultRow = QueryRe
   const current = getPostgresPool()
   if (!signal) return await current.query<T>(config)
   const client = await connectWithSignal(current, signal)
+  // The abort can land in the microtask turn between the checkout resolving and this
+  // resume, after connectWithSignal() detached its listener: release before querying.
+  if (signal.aborted) {
+    client.release()
+    throw new PostgresOperationError('PostgreSQL query aborted')
+  }
   const unguardError = guardClientError(client)
   let discard = false
   let finished = false
