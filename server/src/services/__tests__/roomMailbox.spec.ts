@@ -11,7 +11,7 @@
  * executable instead of being assertions about SQL text.
  */
 import { setTimeout as sleep } from 'node:timers/promises'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetMailboxDatabase, type MailboxDatabase } from './mailboxDatabase.js'
 import {
   awaitRoomCommandResult, initializeRoomMailbox, RoomActionConflictError, RoomRelayUnavailable,
@@ -54,6 +54,10 @@ describe('durable room chat mailbox', () => {
 
   beforeEach(() => {
     db = resetMailboxDatabase()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   it('keeps a committed chat claimable after the gateway wait expires', async () => {
@@ -444,5 +448,101 @@ describe('durable room chat mailbox', () => {
     )).rejects.toBeInstanceOf(RoomRelayUnavailable)
     expect(db.rows.some((row) => row.action_id === 'stale-slot')).toBe(false)
     expect(db.rows).toHaveLength(32)
+  })
+
+  it('stops without claiming queued work if the shutdown signal aborts during expiry cleanup', async () => {
+    await sendRoomCommand(
+      'room_abort_after_sweep', 7, chat('待停机检查', 'action-abort-after-sweep'),
+      new AbortController().signal, 2_500, undefined, durablePolicy('action-abort-after-sweep', 5),
+    )
+
+    const mailbox = new AbortController()
+    const origQuery = db.query.bind(db)
+    let aborted = false
+    vi.spyOn(db, 'query').mockImplementation(async (sql, params) => {
+      const res = await origQuery(sql, params)
+      if (!aborted && typeof sql === 'string' && sql.includes('DELETE FROM room_commands WHERE sequence IN')) {
+        aborted = true
+        mailbox.abort()
+      }
+      return res
+    })
+
+    const executed: string[] = []
+    await runRoomMailbox(roomWorkerId, async (roomId) => {
+      executed.push(roomId)
+      return { status: 'completed', messageId: 'm_unexpected' }
+    }, { signal: mailbox.signal, drainMs: 50 })
+
+    expect(executed).toEqual([])
+    expect(db.rows[0]!.claimed_by).toBeNull()
+  })
+
+  it('holds later room commands behind an expired earlier row whose worker claim is still live', async () => {
+    db.addRoom('room_live_fifo', { worker_id: roomWorkerId, worker_expires_at: 60_000 })
+    await sendRoomCommand(
+      'room_live_fifo', 7, chat('第一条', 'action-live-1'),
+      new AbortController().signal, 2_500, undefined, { actionId: 'action-live-1', commandTtlMs: 400, persistPastWait: true, waitMs: 5 },
+    )
+    await sendRoomCommand(
+      'room_live_fifo', 7, chat('第二条', 'action-live-2'),
+      new AbortController().signal, 2_500, undefined, durablePolicy('action-live-2', 5),
+    )
+
+    const first = await claimNextRoomCommand(roomWorkerId, new Set())
+    expect(first?.action_id).toBe('action-live-1')
+    const active = new Set([first!.request_id])
+
+    // Past first row's original 400ms expiry, while its 15s worker claim is still live.
+    db.now = 500
+    const second = await claimNextRoomCommand(roomWorkerId, active)
+    expect(second).toBeUndefined()
+  })
+
+  it('preserves a live-claimed non-durable RPC across gateway abort so later same-room commands wait', async () => {
+    const started = deferred()
+    const hold = deferred()
+    const mailbox = new AbortController()
+    const order: string[] = []
+    const worker = runRoomMailbox(roomWorkerId, async (_roomId, _userId, command) => {
+      const payload = command as { args: [string, string] }
+      order.push('start:' + payload.args[0])
+      if (payload.args[0] === 'rpc-1') {
+        started.resolve()
+        await hold.promise
+      }
+      order.push('end:' + payload.args[0])
+      return { status: 'completed', messageId: payload.args[0] }
+    }, { signal: mailbox.signal, drainMs: 50 })
+
+    const transport = new AbortController()
+    const enqueued = deferred()
+    const rpcPromise = sendRoomCommand(
+      'room_rpc_fifo', 7, chat('rpc-1', 'rpc-1'), transport.signal, 2_500,
+      () => enqueued.resolve(), { actionId: 'rpc-1', commandTtlMs: 5_000, persistPastWait: false },
+    ).then((v) => v, (err: unknown) => err)
+
+    await enqueued.promise
+    await started.promise
+
+    // Gateway abort fires while the worker holds the live claim on rpc-1.
+    transport.abort()
+    await rpcPromise
+    await sleep(10)
+
+    const durableSecond = await sendRoomCommand(
+      'room_rpc_fifo', 7, chat('durable-2', 'durable-2'),
+      new AbortController().signal, 2_500, undefined, durablePolicy('durable-2', 5),
+    )
+    expect(durableSecond).toMatchObject({ pending: true })
+
+    await sleep(80)
+    expect(order).toEqual(['start:rpc-1'])
+
+    hold.resolve()
+    await db.waitForStatementCount('UPDATE room_commands SET result', 2)
+    mailbox.abort()
+    await worker
+    expect(order).toEqual(['start:rpc-1', 'end:rpc-1', 'start:durable-2', 'end:durable-2'])
   })
 })

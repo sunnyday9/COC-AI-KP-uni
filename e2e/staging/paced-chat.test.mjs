@@ -591,3 +591,264 @@ test('runPacedChat with bindReconnectResumeHook completes across queued ack and 
   assert.equal(action.resume, undefined)
   assert.deepEqual(action.reconnectResends, [{ phase: 'client_wave', gateway: 1, dispatchAt: 50 }])
 })
+
+test('enters suspend instead of dropping when disconnected during backoff wait', async () => {
+  const action = { id: 'act-backoff-drop', started: 0, attempts: 0, replies: [] }
+  const pending = new Set()
+  let now = 0
+  let connected = true
+  let sends = 0
+  let suspends = 0
+
+  const delivery = await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send() {
+      if (!connected) return undefined
+      sends += 1
+      action.attempts += 1
+      action.firstDispatchAt ??= now
+      pending.add(action)
+      return now
+    },
+    async waitForResponse(read) {
+      if (sends === 1 && action.replies.length === 0) {
+        now += 100
+        action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: now })
+        return read()
+      }
+      now += 100
+      action.ack = now
+      action.replies.push({ status: 'completed', ms: now })
+      return read()
+    },
+    async pause(delayMs) {
+      if (sends === 1 && connected) {
+        now += delayMs
+        connected = false
+        setTimeout(() => {
+          connected = true
+          now += 200
+          resendPacedChatsAfterReconnect(pending, { phase: 'gateway_restart', gateway: 1, send: () => now })
+        }, 10)
+        return
+      }
+      now += delayMs
+      if (!connected) await new Promise((r) => setTimeout(r, 5))
+    },
+    isConnected: () => connected,
+    onAwaitReconnect(resume) {
+      suspends += 1
+      return bindReconnectResumeHook(action)(resume)
+    },
+  })
+
+  assert.equal(delivery.state, 'settled')
+  assert.equal(suspends, 1)
+  assert.equal(sends, 2)
+  assert.ok(Number.isFinite(action.ack))
+})
+
+test('avoids double resend when backoff or suspend poll overlaps resendPacedChatsAfterReconnect and respects busy/replay', async () => {
+  // Backoff wait reconnect with immediate busy reply
+  let now = 0
+  const backoffAction = { started: 0, firstDispatchAt: 0, replies: [], attempts: 0 }
+  const backoffSends = []
+  const backoffSend = () => { backoffSends.push(now); backoffAction.attempts += 1; return now }
+  const backoffDelivery = await runPacedChat(backoffAction, {
+    durable: true,
+    retryWindowMs: 30_000,
+    now: () => now,
+    send: backoffSend,
+    onAwaitReconnect: bindReconnectResumeHook(backoffAction),
+    async waitForResponse(read) {
+      if (backoffSends.length === 1) backoffAction.replies.push({ status: 'retry', code: 'storage_unavailable', ms: 0 })
+      return read()
+    },
+    async pause(ms) {
+      now = 300
+      resendPacedChatsAfterReconnect(new Set([backoffAction]), { send: backoffSend, phase: 'swap', gateway: 2 })
+      backoffAction.replies.push({ status: 'busy', ms: now })
+      now = ms
+    },
+  })
+  assert.deepEqual(backoffSends, [0, 300])
+  assert.equal(backoffDelivery.state, 'exhausted')
+  assert.equal(backoffDelivery.cause, 'busy')
+
+  // Suspend poll winning the race against resendPacedChatsAfterReconnect on the same reconnect
+  const pollAction = { id: 'act-poll-race', started: 0, attempts: 0, replies: [] }
+  const pollPending = new Set()
+  let wireSends = 0
+  let conn = true
+  const rawSend = () => { if (!conn) return undefined; wireSends += 1; pollAction.firstDispatchAt ??= now; return now }
+  const pollRun = runPacedChat(pollAction, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send() { const at = rawSend(); if (at === undefined) return; pollAction.attempts += 1; pollPending.add(pollAction); return at },
+    async waitForResponse(read) {
+      if (wireSends === 1) { conn = false; return read() }
+      await new Promise((r) => setTimeout(r, 40))
+      now += 40
+      pollAction.ack = now
+      pollAction.replies.push({ status: 'completed', ms: now })
+      return read()
+    },
+    async pause(delayMs) { now += delayMs; await new Promise((r) => setTimeout(r, 5)) },
+    isConnected: () => conn,
+    onAwaitReconnect: bindReconnectResumeHook(pollAction),
+  })
+  await new Promise((r) => setTimeout(r, 1))
+  conn = true
+  await new Promise((r) => setTimeout(r, 15))
+  const recorded = resendPacedChatsAfterReconnect(pollPending, { phase: 'gateway_restart', gateway: 1, send: rawSend })
+  const pollDelivery = await pollRun
+  assert.equal(wireSends, 2)
+  assert.equal(recorded, 1)
+  assert.equal(pollDelivery.state, 'settled')
+
+  // Confirmed via replayEcho during disconnect must never resend via poll or hook
+  const replayAction = { id: 'act-replayed', started: 0, attempts: 0, replies: [] }
+  const replayPending = new Set()
+  let replaySends = 0
+  let replayConn = true
+  const replayRun = runPacedChat(replayAction, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send() { if (!replayConn) return undefined; replaySends += 1; replayAction.attempts += 1; replayAction.firstDispatchAt ??= now; replayPending.add(replayAction); return now },
+    async waitForResponse(read) { if (replaySends === 1) { replayConn = false; return read() } return read() },
+    async pause(delayMs) { now += delayMs; await new Promise((r) => setTimeout(r, 5)) },
+    isConnected: () => replayConn,
+    onAwaitReconnect: bindReconnectResumeHook(replayAction),
+  })
+  await new Promise((r) => setTimeout(r, 1))
+  replayAction.replayEcho = 25
+  replayPending.delete(replayAction)
+  replayConn = true
+  const replayDelivery = await replayRun
+  assert.equal(replaySends, 1)
+  assert.equal(replayPending.has(replayAction), false)
+  assert.equal(replayDelivery.state, 'settled')
+
+  const confirmedHook = { id: 'act-confirmed-hook', started: 0, firstDispatchAt: 0, attempts: 1, ack: 10, replies: [] }
+  let hookCalls = 0
+  bindReconnectResumeHook(confirmedHook)(() => { hookCalls += 1; return 50 })
+  assert.equal(resendPacedChatsAfterReconnect(new Set([confirmedHook]), { phase: 'client_wave', gateway: 1, send: () => 50 }), 0)
+  assert.equal(hookCalls, 0)
+})
+
+test('stops waiting and suspend polling promptly when stopAt observation deadline elapses', async () => {
+  const stopAt = 28_000
+  let now = 17_900
+  const action = { id: 'act-stop-at', started: now, attempts: 0, replies: [] }
+  let connected = false
+
+  const delivery = await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    stopAt,
+    send() {
+      if (now > stopAt || !connected) return undefined
+      action.attempts += 1
+      action.firstDispatchAt ??= now
+      action.replies.push({ status: 'queued', ttlMs: 30_000, ms: 10 })
+      return now
+    },
+    waitForResponse: (read, deadline) => waitForPacedResponse(read, deadline, { now: () => now, pause: async (ms) => { now += ms } }),
+    pause: async (ms) => { now += ms },
+    isConnected: () => connected,
+    onAwaitReconnect: bindReconnectResumeHook(action),
+  })
+
+  assert.ok(now <= stopAt + 50, `expected exit at stopAt=${stopAt}, exited at ${now}`)
+  assert.equal(delivery.state, 'waiting_reconnect')
+})
+
+test('never resends an exhausted durable action on a subsequent reconnect', async () => {
+  const action = { id: 'act-exhausted-reconnect', started: 0, attempts: 0, replies: [] }
+  const pending = new Set()
+  let now = 0
+  let sends = 0
+
+  const delivery = await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 30_000,
+    send() {
+      sends += 1
+      action.attempts += 1
+      action.firstDispatchAt ??= now
+      pending.add(action)
+      return now
+    },
+    waitForResponse(read, deadline) {
+      if (action.replies.length === 0) {
+        now = 10
+        action.replies.push({ status: 'queued', ttlMs: 30_000, ms: 10 })
+        return read()
+      }
+      now = deadline
+      return undefined
+    },
+    pause: async (ms) => { now += ms },
+    isConnected: () => true,
+    onAwaitReconnect: bindReconnectResumeHook(action),
+  })
+
+  assert.equal(delivery.state, 'exhausted')
+  delete action.resume
+  now = 31_000
+  const resent = resendPacedChatsAfterReconnect(pending, { phase: 'late_reconnect', gateway: 1, send: () => { sends += 1; return now } })
+  assert.equal(resent, 0)
+  assert.equal(sends, 1)
+})
+
+test('honors buffered busy or rejected replies even when socket disconnects before poll', async () => {
+  for (const status of ['busy', 'rejected']) {
+    const action = { id: `act-terminal-${status}`, started: 0, attempts: 0, replies: [] }
+    const pending = new Set()
+    let now = 0
+    let connected = true
+    let sends = 0
+    let polls = 0
+
+    const delivery = await runPacedChat(action, {
+      now: () => now,
+      durable: true,
+      retryWindowMs: 30_000,
+      send() {
+        sends += 1
+        action.attempts += 1
+        action.firstDispatchAt ??= now
+        pending.add(action)
+        if (sends === 1) {
+          action.replies.push({ status, ms: 10 })
+          connected = false
+        }
+        return now
+      },
+      waitForResponse: (read, deadline) => waitForPacedResponse(read, deadline, {
+        now: () => now,
+        async pause(ms) {
+          polls += 1
+          now += ms
+          if (polls === 1 && !connected) connected = true
+        },
+      }),
+      async pause(ms) {
+        now += ms
+        connected = true
+      },
+      isConnected: () => connected,
+      onAwaitReconnect: bindReconnectResumeHook(action),
+    })
+
+    assert.equal(delivery.state, 'exhausted')
+    assert.equal(sends, 1)
+    assert.equal(delivery.cause, status === 'busy' ? 'busy' : undefined)
+  }
+})

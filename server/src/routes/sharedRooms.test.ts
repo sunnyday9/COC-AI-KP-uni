@@ -2520,6 +2520,135 @@ it.skipIf(!databaseUrl)('renews matching live epochs in a batch without waiting 
   } finally {
     vi.unstubAllEnvs()
     await getPostgresPool().end()
+    vi.resetModules()
+    await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
+    await database.end()
+  }
+})
+
+it.skipIf(!databaseUrl)('preserves a live claim across expiry sweep lock contention and holds later FIFO commands', async () => {
+  const schema = 'mbox_' + randomBytes(6).toString('hex')
+  const database = new Pool({ connectionString: databaseUrl })
+  const isolatedUrl = new URL(databaseUrl!)
+  isolatedUrl.searchParams.set('options', `-c search_path=${schema}`)
+  vi.resetModules()
+  vi.stubEnv('DATABASE_URL', isolatedUrl.toString())
+  vi.stubEnv('DEPLOYMENT_MODE', 'shared-accounts')
+  vi.stubEnv('ENABLE_SHARED_ROOMS', '1')
+  const { getPostgresPool } = await import('../db/postgres.js')
+  const { initializeRoomMailbox, runRoomMailbox } = await import('../services/roomMailbox.js')
+  const { claimNextRoomCommand, roomWorkerId } = await import('../services/roomStorage.js')
+  try {
+    await database.query(`CREATE SCHEMA "${schema}"`)
+    await database.query(`CREATE TABLE "${schema}".rooms (room_id TEXT PRIMARY KEY, worker_id UUID, worker_expires_at TIMESTAMPTZ)`)
+    await initializeRoomMailbox()
+    await database.query(`
+      INSERT INTO "${schema}".room_commands(request_id, room_id, user_id, command, action_id, expires_at)
+      VALUES (gen_random_uuid(), 'race', 1, '{}', 'race-act', clock_timestamp() + interval '400 ms')
+    `)
+
+    const tx1 = await database.connect()
+    let txReleased = false
+    try {
+      await tx1.query('BEGIN')
+      const claimed = await tx1.query<{ request_id: string }>(`
+        WITH command AS (
+          SELECT sequence FROM "${schema}".room_commands c
+          WHERE result IS NULL AND expires_at > clock_timestamp()
+          ORDER BY sequence LIMIT 1 FOR UPDATE OF c SKIP LOCKED
+        )
+        UPDATE "${schema}".room_commands c
+        SET claimed_by = $1, claim_expires_at = clock_timestamp() + interval '15 seconds'
+        FROM command WHERE c.sequence = command.sequence
+        RETURNING c.request_id
+      `, [roomWorkerId])
+      const raceId = claimed.rows[0]!.request_id
+
+      await delay(500)
+      const stop = new AbortController()
+      const executed: string[] = []
+      const worker = runRoomMailbox(randomUUID(), async (roomId) => {
+        executed.push(roomId)
+        return { ok: true }
+      }, { signal: stop.signal })
+      await delay(150)
+      await tx1.query('COMMIT')
+      txReleased = true
+      tx1.release()
+      await delay(150)
+      stop.abort()
+      await worker
+
+      expect(executed).toEqual([])
+      expect((await database.query(`SELECT 1 FROM "${schema}".room_commands WHERE request_id = $1`, [raceId])).rowCount).toBe(1)
+    } finally {
+      if (!txReleased) tx1.release(true)
+    }
+
+    await database.query(`
+      INSERT INTO "${schema}".room_commands(request_id, room_id, user_id, command, action_id, expires_at)
+      VALUES (gen_random_uuid(), 'next', 1, '{}', 'next-act', clock_timestamp() + interval '30 seconds')
+    `)
+    const pool = getPostgresPool()
+    const origQuery = pool.query.bind(pool)
+    const abortOnSweep = new AbortController()
+    const abortExecuted: string[] = []
+    let sweepSeen = false
+    vi.spyOn(pool, 'query').mockImplementation((async (sql: unknown, params?: unknown) => {
+      const res = await origQuery(sql as never, params as never)
+      if (!sweepSeen && typeof sql === 'string' && sql.includes('DELETE FROM room_commands WHERE sequence IN')) {
+        sweepSeen = true
+        abortOnSweep.abort()
+      }
+      return res
+    }) as typeof pool.query)
+    try {
+      await runRoomMailbox(randomUUID(), async (roomId) => {
+        abortExecuted.push(roomId)
+        return { ok: true }
+      }, { signal: abortOnSweep.signal, drainMs: 50 })
+    } finally {
+      vi.restoreAllMocks()
+    }
+    expect(sweepSeen).toBe(true)
+    expect(abortExecuted).toEqual([])
+
+    await database.query(`DELETE FROM "${schema}".room_commands`)
+    await database.query(`
+      INSERT INTO "${schema}".room_commands(request_id, room_id, user_id, command, action_id, expires_at)
+      VALUES (gen_random_uuid(), 'fifo', 1, '{}', 'fifo-1', clock_timestamp() + interval '400 ms'),
+             (gen_random_uuid(), 'fifo', 1, '{}', 'fifo-2', clock_timestamp() + interval '30 seconds')
+    `)
+    const fifoTx = await database.connect()
+    let fifoReleased = false
+    try {
+      await fifoTx.query('BEGIN')
+      const uncommitted = await fifoTx.query<{ action_id: string }>(`
+        WITH command AS (
+          SELECT sequence FROM "${schema}".room_commands c
+          WHERE room_id = 'fifo' AND action_id = 'fifo-1'
+          FOR UPDATE OF c
+        )
+        UPDATE "${schema}".room_commands c
+        SET claimed_by = $1, claim_expires_at = clock_timestamp() + interval '15 seconds'
+        FROM command WHERE c.sequence = command.sequence
+        RETURNING c.action_id
+      `, [roomWorkerId])
+      expect(uncommitted.rows[0]?.action_id).toBe('fifo-1')
+      // Hold uncommitted claim past original 400ms expiry; successor fifo-2 must stay blocked.
+      await delay(500)
+      expect(await claimNextRoomCommand(randomUUID(), new Set())).toBeUndefined()
+      await fifoTx.query('COMMIT')
+      fifoReleased = true
+      fifoTx.release()
+    } finally {
+      if (!fifoReleased) fifoTx.release(true)
+    }
+    expect(await claimNextRoomCommand(randomUUID(), new Set())).toBeUndefined()
+  } finally {
+    vi.unstubAllEnvs()
+    await getPostgresPool().end()
+    vi.resetModules()
     await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
     await database.end()
   }
