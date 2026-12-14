@@ -411,7 +411,6 @@ async function executeClaim(
     }
   } catch (error) {
     logger.warn('Relayed room command failed', { error: postgresError(error).message })
-    if (row.presence_loss) return // A worker can reclaim the durable intent.
     if (error instanceof RoomLeaseLostError || error instanceof RoomWorkerBusyError) {
       await pool.query(
         'UPDATE room_commands SET claimed_by = NULL, claim_expires_at = NULL' +
@@ -420,6 +419,7 @@ async function executeClaim(
       )
       return
     }
+    if (row.presence_loss) return // A worker can reclaim the durable intent.
     result = { ok: false }
   }
   if (row.presence_loss) {
