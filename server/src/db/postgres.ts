@@ -10,7 +10,8 @@ import { initializePostgresStoryPreparation } from './postgresStoryPreparationSc
 let pool: Pool | undefined
 let poolClosing: Promise<void> | undefined
 const activeClients = new Set<PoolClient>()
-const clientErrorGuards = new WeakMap<PoolClient, () => void>()
+const connectingClients = new Set<Client | PoolClient>()
+const clientErrorGuards = new WeakMap<Pick<Client, 'on' | 'off'>, () => void>()
 
 /**
  * pg-pool detaches its idle client 'error' listener on checkout, and standalone
@@ -36,19 +37,59 @@ export function postgresError(error: unknown): PostgresOperationError {
 export function getPostgresPool(): Pool {
   if (!pool) {
     poolClosing = undefined
+    class TrackedPoolClient extends Client {
+      constructor(config?: ConstructorParameters<typeof Client>[0]) {
+        super(config)
+        connectingClients.add(this)
+        const untrack = () => connectingClients.delete(this)
+        this.once('connect', untrack)
+        this.once('end', untrack)
+      }
+
+      override connect(): Promise<Client>
+      override connect(callback: ((err: Error) => void) | ((err: null, c: Client) => void)): void
+      override connect(
+        callback?: ((err: Error) => void) | ((err: null, c: Client) => void),
+      ): Promise<Client> | void {
+        if (!callback) {
+          return super.connect().then(
+            (client) => {
+              connectingClients.delete(this)
+              return client
+            },
+            (error: unknown) => {
+              connectingClients.delete(this)
+              throw error
+            },
+          )
+        }
+        return super.connect((err?: Error) => {
+          connectingClients.delete(this)
+          if (err) {
+            ;(callback as (err: Error) => void)(err)
+            return
+          }
+          ;(callback as (err: null, c: Client) => void)(null, this)
+        })
+      }
+    }
     pool = new Pool({
       connectionString: process.env.DATABASE_URL,
       max: PG_POOL_MAX,
       connectionTimeoutMillis: 5_000,
       statement_timeout: 10_000,
       allowExitOnIdle: true,
+      Client: TrackedPoolClient,
     })
     const untrackClient = (client: PoolClient) => {
+      connectingClients.delete(client)
       activeClients.delete(client)
       clientErrorGuards.get(client)?.()
       clientErrorGuards.delete(client)
     }
+    pool.on('connect', (client) => connectingClients.delete(client))
     pool.on('acquire', (client) => {
+      connectingClients.delete(client)
       activeClients.add(client)
       if (!clientErrorGuards.has(client)) clientErrorGuards.set(client, guardClientError(client))
     })
@@ -194,6 +235,7 @@ export async function closePostgresPool(graceMs = 250): Promise<void> {
     const ending = current.ending || current.ended ? Promise.resolve() : current.end().catch(() => {})
     if (await waitForTimeout(ending, graceMs)) {
       activeClients.clear()
+      connectingClients.clear()
       return
     }
     const pids = [...activeClients]
@@ -202,15 +244,20 @@ export async function closePostgresPool(graceMs = 250): Promise<void> {
     if (pids.length > 0) await cancelBackendPids(current, pids, graceMs)
     if (await waitForTimeout(ending, graceMs)) {
       activeClients.clear()
+      connectingClients.clear()
       return
     }
-    for (const client of [...activeClients]) {
+    for (const client of new Set<Client | PoolClient>([...activeClients, ...connectingClients])) {
       // Forced stream teardown emits multiple 'error' events before socket close; keep a persistent guard in place.
       if (!clientErrorGuards.has(client)) clientErrorGuards.set(client, guardClientError(client))
       destroyClientStream(client, 'PostgreSQL pool shutdown timeout')
+      if (!(client as { connection?: { stream?: unknown } }).connection?.stream) {
+        void (client as { end?: () => Promise<void> }).end?.().catch(() => {})
+      }
     }
     await waitForTimeout(ending, graceMs)
     activeClients.clear()
+    connectingClients.clear()
   })()
   await poolClosing
 }
