@@ -1097,3 +1097,52 @@ test('does not skip retry or extend timeout when poll-ack stub absorbs a reconne
   assert.equal(delivery.state, 'settled')
   assert.equal(delivery.retries, 1)
 })
+
+test('does not dispatch an out-of-band reconnect resend at or after windowEndsAt', async () => {
+  const action = { id: 'act-expired-window', started: 0, attempts: 0, replies: [] }
+  const pending = new Set([action])
+  let now = 0
+  let reconnected = false
+  let reconnectCount = 0
+  const sentAt = []
+
+  const send = () => {
+    sentAt.push(now)
+    action.attempts += 1
+    action.firstDispatchAt ??= now
+    pending.add(action)
+    return now
+  }
+
+  const delivery = await runPacedChat(action, {
+    now: () => now,
+    durable: true,
+    retryWindowMs: 1_000,
+    send,
+    waitForResponse(read) {
+      if (action.replies.length === 0) {
+        now = 900
+        action.replies.push({ status: 'retry', code: 'storage_unavailable', ms: 900 })
+      }
+      return read()
+    },
+    async pause(delayMs) {
+      if (!reconnected) {
+        reconnected = true
+        now += 100
+        reconnectCount = resendPacedChatsAfterReconnect(pending, { phase: 'late_swap', gateway: 2, send })
+        now += Math.max(0, delayMs - 100)
+        return
+      }
+      now += delayMs
+    },
+    isConnected: () => true,
+    onAwaitReconnect: bindReconnectResumeHook(action),
+  })
+
+  assert.equal(reconnectCount, 0)
+  assert.deepEqual(sentAt, [0], 'no reconnect resend may fire once now() reaches windowEndsAt')
+  assert.equal(action.reconnectResends, undefined)
+  assert.equal(delivery.state, 'exhausted')
+  assert.equal(action.exhausted, true)
+})
