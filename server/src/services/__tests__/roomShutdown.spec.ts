@@ -1,5 +1,10 @@
+import { execFile } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getDb } from '../../db/index.js'
+
+const execFileAsync = promisify(execFile)
 
 vi.mock('../../config.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../config.js')>(),
@@ -46,6 +51,7 @@ vi.mock('../roomMemory.js', () => ({
 }))
 
 import * as kpTurnService from '../kpTurnService.js'
+import { executeRoomCommand } from '../roomCommands.js'
 import * as roomServiceModule from '../roomService.js'
 import * as roomStorage from '../roomStorage.js'
 
@@ -53,6 +59,7 @@ const {
   _clearRoomRegistryForTests,
   joinRoom,
   releaseIdleRoomLeases,
+  runPendingRoomRecovery,
 } = roomServiceModule
 
 function deferred() {
@@ -258,5 +265,179 @@ describe('worker shutdown lease drain (#126)', () => {
     await Promise.all([joining, draining])
     expect(releaseSpy).toHaveBeenCalledWith('room_drain_race', { epoch: '5' })
     expect(roomServiceModule.getRoom('room_drain_race')).toBeNull()
+  })
+
+  it('rejects in-flight durable chat and snapshot commands with RoomWorkerBusyError during shutdown drain instead of not_member or room_busy', async () => {
+    const started = deferred()
+    const hold = deferred()
+    vi.mocked(kpTurnService.runKpTurn).mockImplementationOnce(async (_userId, _body, turn) => {
+      started.resolve()
+      await hold.promise
+      turn.handlers.onEnd({
+        content: 'done', displayMessages: [], toolCalls: [], worldDeltas: { cluesAdded: [] }, characterSheet: null,
+      })
+    })
+    vi.spyOn(roomStorage, 'claimRoomLease').mockResolvedValue({ epoch: '6' })
+    vi.spyOn(roomStorage, 'releaseRoomLease').mockResolvedValue(undefined)
+    vi.spyOn(roomStorage, 'renewRoomLease').mockResolvedValue(true)
+    vi.spyOn(roomStorage, 'updateRoomStateSnapshot').mockResolvedValue(undefined)
+
+    seedRoomRow('room_drain_cmds', 6, 'DRAIN6', { hasNarrative: true, turnWindowMs: 0 })
+    const room = await joinRoom('room_drain_cmds', 6, 'frank')
+    room!.bufferPlayerChat('frank', 'hold active turn', null, 6)
+    await started.promise
+
+    // Test shuttingDown while the room is still registered, before workerShutdownDraining rejects new joins.
+    room!.prepareShutdownDrain()
+    await expect(
+      executeRoomCommand('room_drain_cmds', 6, { name: 'chat', args: ['during prepareShutdownDrain', 'act-drain-1'] }),
+    ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+
+    const draining = (releaseIdleRoomLeases as unknown as (drainMs?: number) => Promise<number>)(2_000)
+    await expect(
+      executeRoomCommand('room_drain_cmds', 6, { name: 'chat', args: ['during workerShutdownDraining', 'act-drain-2'] }),
+    ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+    await expect(
+      executeRoomCommand('room_drain_cmds', 6, { name: 'snapshot', args: [] }),
+    ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+
+    hold.resolve()
+    await draining
+  })
+
+  it('terminates releaseIdleRoomLeases promptly when the registry holds a lease-less room', async () => {
+    const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
+    const script = `
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+const dir = mkdtempSync(join(tmpdir(), 'aikp-leaseless-'))
+process.env.DATA_DIR = dir
+process.env.DEPLOYMENT_MODE = 'local'
+process.env.ENABLE_SHARED_ROOMS = '0'
+process.env.ENABLE_ROOM_WORKER_FAILOVER = '0'
+const { getOrCreateRoom, releaseIdleRoomLeases, _clearRoomRegistryForTests } = await import('./server/src/services/roomService.ts')
+const { getDb } = await import('./server/src/db/index.ts')
+try {
+  await getOrCreateRoom('room-no-lease', 1, 'alice')
+  await releaseIdleRoomLeases(100)
+  console.log('RETURNED')
+} finally {
+  _clearRoomRegistryForTests()
+  try { getDb().close() } catch {}
+  rmSync(dir, { recursive: true, force: true })
+}`
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      ['--disable-warning=ExperimentalWarning', '--import', 'tsx', '--input-type=module', '-e', script],
+      { cwd: repoRoot, timeout: 2_500 },
+    )
+    expect(stdout).toContain('RETURNED')
+  })
+
+  it('settles runPendingRoomRecovery promptly on signal abort even if claimRoomLease stalls', async () => {
+    const stalled = deferred()
+    const claimEntered = deferred()
+    seedRoomRow('room_rec_hang', 9, 'DRAIN9', { hasNarrative: true, turnWindowMs: 0 })
+    vi.spyOn(roomStorage, 'listPendingRoomRecoveries').mockResolvedValue([{ room_id: 'room_rec_hang', owner_id: 9 }])
+    vi.spyOn(roomStorage, 'claimRoomLease').mockImplementation(async () => {
+      claimEntered.resolve()
+      await stalled.promise
+      return { epoch: '1' }
+    })
+    const shutdown = new AbortController()
+    const recovery = runPendingRoomRecovery(shutdown.signal)
+    await claimEntered.promise
+    shutdown.abort()
+
+    const outcome = await Promise.race([
+      recovery.then(() => 'settled'),
+      new Promise<string>((resolve) => setTimeout(() => resolve('timed_out'), 300)),
+    ])
+    stalled.resolve()
+    await recovery.catch(() => {})
+    expect(outcome).toBe('settled')
+  })
+
+  it('rejects snapshot and chat with RoomWorkerBusyError during shutdown drain even when capacity is full', async () => {
+    vi.stubEnv('ROOM_ACTIVE_INSTANCES', '1')
+    const started = deferred()
+    const hold = deferred()
+    vi.mocked(kpTurnService.runKpTurn).mockImplementationOnce(async (_userId, _body, turn) => {
+      started.resolve()
+      await hold.promise
+      turn.handlers.onEnd({
+        content: 'done', displayMessages: [], toolCalls: [], worldDeltas: { cluesAdded: [] }, characterSheet: null,
+      })
+    })
+    vi.spyOn(roomStorage, 'claimRoomLease').mockResolvedValue({ epoch: '11' })
+    vi.spyOn(roomStorage, 'releaseRoomLease').mockResolvedValue(undefined)
+    vi.spyOn(roomStorage, 'renewRoomLease').mockResolvedValue(true)
+    vi.spyOn(roomStorage, 'updateRoomStateSnapshot').mockResolvedValue(undefined)
+
+    seedRoomRow('room_cap_a', 11, 'CAPA1', { hasNarrative: true, turnWindowMs: 0 })
+    const roomA = await joinRoom('room_cap_a', 11, 'gina')
+    roomA!.bufferPlayerChat('gina', 'fill capacity', null, 11)
+    await started.promise
+
+    const isMemberEntered = deferred()
+    const isMemberGate = deferred()
+    let capBCalls = 0
+    vi.spyOn(roomStorage, 'isRoomMember').mockImplementation(async (roomId) => {
+      if (roomId === 'room_cap_b') {
+        capBCalls += 1
+        if (capBCalls === 1) isMemberEntered.resolve()
+        await isMemberGate.promise
+      }
+      return true
+    })
+
+    const chatCmd = executeRoomCommand('room_cap_b', 11, { name: 'chat', args: ['during cap drain', 'act-cap-chat'] })
+    const snapCmd = executeRoomCommand('room_cap_b', 11, { name: 'snapshot', args: [] })
+    await isMemberEntered.promise
+    const draining = (releaseIdleRoomLeases as unknown as (drainMs?: number) => Promise<number>)(2_000)
+    isMemberGate.resolve()
+
+    const [chatSettled, snapSettled] = await Promise.allSettled([chatCmd, snapCmd])
+    expect(chatSettled.status).toBe('rejected')
+    expect((chatSettled as PromiseRejectedResult).reason).toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+    expect(snapSettled.status).toBe('rejected')
+    expect((snapSettled as PromiseRejectedResult).reason).toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+
+    hold.resolve()
+    await draining
+  })
+
+  it('rejects a queued retry command with RoomWorkerBusyError if shutdown drain starts before it executes', async () => {
+    const started = deferred()
+    const hold = deferred()
+    vi.mocked(kpTurnService.runKpTurn).mockImplementationOnce(async (_userId, _body, turn) => {
+      started.resolve()
+      await hold.promise
+      turn.handlers.onEnd({
+        content: 'done', displayMessages: [], toolCalls: [], worldDeltas: { cluesAdded: [] }, characterSheet: null,
+      })
+    })
+    vi.spyOn(roomStorage, 'claimRoomLease').mockResolvedValue({ epoch: '12' })
+    vi.spyOn(roomStorage, 'releaseRoomLease').mockResolvedValue(undefined)
+    vi.spyOn(roomStorage, 'renewRoomLease').mockResolvedValue(true)
+    vi.spyOn(roomStorage, 'updateRoomStateSnapshot').mockResolvedValue(undefined)
+
+    seedRoomRow('room_retry_drain', 12, 'RTRY1', { kpSetupRequired: true, hasNarrative: true, turnWindowMs: 0 })
+    const room = await joinRoom('room_retry_drain', 12, 'henry')
+    const blockers = deferred()
+    const holdingQueue = room!.enqueue(async () => {
+      await blockers.promise
+    })
+
+    const queuedRetry = executeRoomCommand('room_retry_drain', 12, { name: 'retry', args: [] })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const draining = (releaseIdleRoomLeases as unknown as (drainMs?: number) => Promise<number>)(2_000)
+    blockers.resolve()
+
+    await holdingQueue
+    await expect(queuedRetry).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+    hold.resolve()
+    await draining
   })
 })

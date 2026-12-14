@@ -116,9 +116,9 @@ function framesOf(client: WebSocket): Record<string, unknown>[] {
   return frames
 }
 
-function chatFrame(actionId: string): string {
+function chatFrame(actionId: string, roomId = ROOM_ID): string {
   return JSON.stringify({
-    type: 'room:action', roomId: ROOM_ID, actionId,
+    type: 'room:action', roomId, actionId,
     action: { type: 'chat', payload: { content: '调查 ' + actionId } },
   })
 }
@@ -256,4 +256,81 @@ it('answers an action conflict as rejected instead of retrying', async () => {
     status: 'rejected', code: 'action_conflict',
   }))
   expect(queued(frames, 'conflict')).toBeUndefined()
+})
+
+it('keeps a stage-two waiter alive across a 15s worker claim started just before original expiry', async () => {
+  const client = await connectClient()
+  const frames = framesOf(client)
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    client.send(chatFrame('late-lease'))
+    await vi.waitFor(() => expect(queued(frames, 'late-lease')).toBeDefined())
+    const expiresAt = Date.now() + 2_000
+    state.release['late-lease']?.({ requestId: 'req-late-lease', expiresAt })
+    await vi.waitFor(() => expect(state.waiters).toHaveLength(1))
+
+    // 13s into a 15s worker claim started right before original expiry (> expiresAt + 10s retention).
+    await vi.advanceTimersByTimeAsync(expiresAt + state.retentionMs + 3_000 - Date.now())
+    expect(state.waiters[0]?.signal.aborted).toBe(false)
+    expect(result(frames, 'late-lease')).toBeUndefined()
+
+    state.waiters[0]?.resolve({ status: 'completed', messageId: 'msg_late_lease' })
+    await vi.waitFor(() => expect(result(frames, 'late-lease')).toMatchObject({
+      status: 'completed', messageId: 'msg_late_lease',
+    }))
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('never emits an orphaned room:action:queued when the 64-waiter per-socket cap is reached', async () => {
+  const client = await connectClient()
+  const frames = framesOf(client)
+
+  for (let i = 0; i < 64; i++) {
+    const id = `cap-${i}`
+    client.send(chatFrame(id))
+    await vi.waitFor(() => expect(state.release[id]).toBeDefined())
+    state.release[id]?.({ requestId: `req-cap-${i}`, expiresAt: Date.now() + 30_000 })
+  }
+  await vi.waitFor(() => expect(state.waiters).toHaveLength(64))
+
+  const queuedBefore65 = frames.filter((f) => f.type === 'room:action:queued').length
+  client.send(chatFrame('cap-64'))
+  await new Promise((resolve) => setTimeout(resolve, 60))
+
+  const queued65 = queued(frames, 'cap-64')
+  const tracked65 = state.waiters.some((w) => w.requestId === 'req-cap-64')
+  const result65 = result(frames, 'cap-64')
+  expect(queuedBefore65).toBe(64)
+  expect(queued65).toBeUndefined()
+  expect(tracked65).toBe(false)
+  expect(result65).toMatchObject({ status: 'busy', code: 'room_busy' })
+})
+
+it('tracks identical actionIds across different rooms independently on one socket', async () => {
+  const client = await connectClient()
+  const frames = framesOf(client)
+
+  client.send(chatFrame('shared-act', 'room-a'))
+  await vi.waitFor(() => expect(state.release['shared-act']).toBeDefined())
+  state.release['shared-act']?.({ requestId: 'req-room-a', expiresAt: Date.now() + 30_000 })
+  await vi.waitFor(() => expect(state.waiters).toHaveLength(1))
+
+  delete state.release['shared-act']
+  client.send(chatFrame('shared-act', 'room-b'))
+  await vi.waitFor(() => expect(state.release['shared-act']).toBeDefined())
+  state.release['shared-act']?.({ requestId: 'req-room-b', expiresAt: Date.now() + 30_000 })
+  await vi.waitFor(() => expect(state.waiters).toHaveLength(2))
+
+  expect(state.waiters[0]?.signal.aborted).toBe(false)
+  state.waiters[0]?.resolve({ status: 'completed', messageId: 'msg_room_a' })
+  state.waiters[1]?.resolve({ status: 'completed', messageId: 'msg_room_b' })
+  await vi.waitFor(() => {
+    const completed = frames.filter((f) => f.type === 'room:action:result' && f.actionId === 'shared-act')
+    expect(completed).toEqual(expect.arrayContaining([
+      expect.objectContaining({ roomId: 'room-a', status: 'completed', messageId: 'msg_room_a' }),
+      expect.objectContaining({ roomId: 'room-b', status: 'completed', messageId: 'msg_room_b' }),
+    ]))
+  })
 })

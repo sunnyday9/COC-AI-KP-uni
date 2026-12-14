@@ -101,6 +101,7 @@ import {
   getOrCreateRoom,
   getRoom,
   getRoomDetail,
+  hasRoomCapacity,
   reapStaleRooms,
   startRoomReaper,
   _clearRoomRegistryForTests,
@@ -229,6 +230,32 @@ describe('#86 reapStaleRooms — 只清 stale 房', () => {
     // 数据无损：重物化拿回消息流（懒激活自愈，getOrCreateRoom 注释 :788-789 依赖此路径）
     const restored = await getOrCreateRoom(stale.roomId, stale.userId, 'reaper_stale', 'story_r1')
     expect(restored.getMessages().some((m) => m.content.includes('TTL 回收前'))).toBe(true)
+  })
+
+  it('evicts stale paused rooms with buffered turns and frees active capacity', async () => {
+    vi.stubEnv('ROOM_ACTIVE_INSTANCES', '1')
+    try {
+      const { userId, roomId } = seedMultiRoom('paused_reaper')
+      getDb().prepare(`UPDATE rooms SET phase = 'playing', state = ? WHERE room_id = ?`).run(
+        JSON.stringify({
+          phase: 'playing',
+          kpPauseReason: 'timeout',
+          pendingTurnMessages: [{ username: 'paused_reaper', content: 'Buffered while paused', authorUserId: userId, characterId: null }],
+        }),
+        roomId,
+      )
+      const room = await getOrCreateRoom(roomId, userId, 'paused_reaper')
+      await room.flushTurn()
+
+      vi.setSystemTime(BASE + TTL_MS + 60_000)
+      reapStaleRooms()
+      await vi.advanceTimersByTimeAsync(0)
+
+      expect(getRoom(roomId)).toBeNull()
+      expect(hasRoomCapacity('another_room')).toBe(true)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('solo / multi / ended 三形态一致逐出：isStale 只看 lastActivityAt，不看 kind/phase', async () => {

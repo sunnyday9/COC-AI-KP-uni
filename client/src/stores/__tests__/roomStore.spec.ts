@@ -776,7 +776,7 @@ describe('roomStore', () => {
     }
     for (let attempt = 0; attempt < 5; attempt++) {
       reconnect.emitMessage(retry)
-      await vi.advanceTimersByTimeAsync(6_000)
+      await vi.advanceTimersByTimeAsync(5_500)
     }
     // The snapshot kept the unconfirmed chat outside the transcript; it must stay retryable.
     expect(store.chatRetryNotices).toEqual([])
@@ -832,5 +832,117 @@ describe('roomStore', () => {
     expect(sentActions()).toHaveLength(countAtExhaustion + 2)
     emitFrame({ type: 'room:action:result', roomId: 'room_x', actionId: action.actionId, status: 'completed', messageId: 'm_manual_recovered' })
     expect(store.messages.filter((message) => message.pending)).toEqual([])
+  })
+
+  it('stops automatic reconnect resends once the anchored durable budget has elapsed', async () => {
+    await joinAndSync()
+    emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true, actionQueueAcks: true })
+
+    store.sendChat('限制重连滑动窗口')
+    const sentActions = () => state.sockets.flatMap((sock) => sock.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>)).filter((f) => f.type === 'room:action')
+    const action = sentActions().at(-1)!
+    emitFrame({ type: 'room:action:queued', roomId: 'room_x', actionId: action.actionId, expiresAt: Date.now() + 30_000, ttlMs: 30_000 })
+
+    // Reconnect within the initial 30s budget succeeds once and receives another 30s queue ack.
+    await vi.advanceTimersByTimeAsync(28_000)
+    state.sockets[0].emitClose()
+    await vi.advanceTimersByTimeAsync(1_000)
+    const sock1 = state.sockets[1]
+    sock1.emitOpen()
+    sock1.emitMessage({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true, actionQueueAcks: true })
+    expect(sentActions()).toHaveLength(2)
+    sock1.emitMessage({ type: 'room:action:queued', roomId: 'room_x', actionId: action.actionId, expiresAt: Date.now() + 30_000, ttlMs: 30_000 })
+
+    // Initial 30s window ends shortly after, so queued wait must surface manual recovery without sliding.
+    await vi.advanceTimersByTimeAsync(1_500)
+    expect(store.chatRetryNotices).toHaveLength(1)
+
+    // Later disconnects past the 30s budget must never automatically resend the exhausted action.
+    for (let idx = 1; idx <= 2; idx++) {
+      state.sockets[idx].emitClose()
+      await vi.advanceTimersByTimeAsync(1_000)
+      const nextSock = state.sockets[idx + 1]
+      nextSock.emitOpen()
+      nextSock.emitMessage({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true, actionQueueAcks: true })
+    }
+    expect(sentActions()).toHaveLength(2)
+  })
+
+  it('ignores duplicate storage_unavailable frames during backoff and resets retries on manual non-durable resend', async () => {
+    await joinAndSync()
+    emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true })
+
+    store.sendChat('退避去重与手动重置')
+    const sentActions = () => sentFrames().filter((frame) => frame.type === 'room:action')
+    const action = sentActions().at(-1)!
+    const unavailable = () => emitFrame({
+      type: 'room:action:result', roomId: 'room_x', actionId: action.actionId,
+      status: 'retry', code: 'storage_unavailable', error: 'storage down',
+    })
+
+    // Duplicate unavailability frames in the same backoff window must consume only one retry.
+    unavailable()
+    unavailable()
+    unavailable()
+    unavailable()
+    unavailable()
+    expect(store.messages.filter((message) => message.sendError)).toEqual([])
+    expect(sentActions()).toHaveLength(1)
+
+    for (const delay of [750, 1_500, 3_000, 5_000]) {
+      await vi.advanceTimersByTimeAsync(delay)
+      expect(sentActions()).toHaveLength(1 + [750, 1_500, 3_000, 5_000].indexOf(delay) + 1)
+      unavailable()
+    }
+    expect(sentActions()).toHaveLength(5)
+    expect(store.messages.filter((message) => message.sendError)).toHaveLength(1)
+
+    // Manual resend resets the non-durable retry budget back to delay #0 (750ms).
+    store.retryPendingChat(String(action.actionId))
+    expect(sentActions()).toHaveLength(6)
+    unavailable()
+    await vi.advanceTimersByTimeAsync(800)
+    expect(sentActions()).toHaveLength(7)
+  })
+
+  it('surfaces a manual retry notice within the durable window when reconnect rejoin gets room:error', async () => {
+    await joinAndSync()
+    emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true, actionQueueAcks: true })
+
+    store.sendChat('重连被拒后按期兜底提示')
+    const action = sentFrames().at(-1)!
+    emitFrame({ type: 'room:action:queued', roomId: 'room_x', actionId: action.actionId, expiresAt: Date.now() + 30_000, ttlMs: 30_000 })
+
+    state.sockets[0].emitClose()
+    await vi.advanceTimersByTimeAsync(2_000)
+    const sock1 = state.sockets[1]
+    sock1.emitOpen()
+    sock1.emitMessage({ type: 'room:error', roomId: 'room_x', error: 'room unavailable' })
+
+    await vi.advanceTimersByTimeAsync(35_000)
+    const playerMsg = store.messages.find((message) => message.role === 'player')
+    expect(playerMsg?.sendError ?? '').toContain('暂未确认送达')
+    expect(sock1.sent.map((raw) => JSON.parse(raw) as Record<string, unknown>).filter((f) => f.type === 'room:action')).toHaveLength(0)
+  })
+
+  it('stops durable backoff timers at exact windowEndsAt without dispatching a boundary attempt', async () => {
+    await joinAndSync()
+    emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true, actionQueueAcks: true })
+
+    store.sendChat('精确窗口上界停止自动重试')
+    const sentActions = () => sentFrames().filter((frame) => frame.type === 'room:action')
+    const action = sentActions().at(-1)!
+    emitFrame({ type: 'room:action:queued', roomId: 'room_x', actionId: action.actionId, expiresAt: Date.now() + 30_000, ttlMs: 30_000 })
+
+    // Advance so storage_unavailable + 750ms backoff lands directly on exact 30,000ms windowEndsAt.
+    await vi.advanceTimersByTimeAsync(29_250)
+    emitFrame({
+      type: 'room:action:result', roomId: 'room_x', actionId: action.actionId,
+      status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达。',
+    })
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(sentActions()).toHaveLength(1)
+    expect(store.messages.find((message) => message.role === 'player')?.sendError ?? '').toContain('暂未确认送达')
   })
 })
