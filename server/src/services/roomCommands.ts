@@ -5,14 +5,25 @@ import {
   type PendingRoomCommand, type RoomCommandReply, withRoomRelayDeadline,
 } from './roomMailbox.js'
 import {
-  bindRoomCharacter, deleteRoomAsOwner, endRoom, handleOwnerWsDisconnect, hasRoomCapacity, isRoomMember, joinRoom,
-  joinRoomByInviteCode, kickRoomMember, leaveRoomAsMember, resolveRoomInvite,
-  setMemberReady, setRoomTurnWindow, startRoom, transferOwnership,
+  bindRoomCharacter, deleteRoomAsOwner, endRoom, handleOwnerWsDisconnect, hasRoomCapacity, isRoomMember,
+  isWorkerShutdownDraining, joinRoom, joinRoomByInviteCode, kickRoomMember, leaveRoomAsMember, resolveRoomInvite,
+  RoomWorkerBusyError, setMemberReady, setRoomTurnWindow, startRoom, transferOwnership,
 } from './roomService.js'
 
 const missing = { ok: false, reason: 'not-found', message: 'room not found' } as const
 const notMember = { status: 'rejected', code: 'not_member', error: '你已不在该房间内。' } as const
 const busy = { status: 'busy', code: 'room_busy', error: '房间待处理的操作已满，请稍后重试。' } as const
+
+function assertWorkerNotDraining(): void {
+  if (isWorkerShutdownDraining()) throw new RoomWorkerBusyError()
+}
+
+async function isMemberWhileActive(userId: number, roomId: string): Promise<boolean> {
+  assertWorkerNotDraining()
+  const member = await isRoomMember(roomId, userId)
+  assertWorkerNotDraining()
+  return member
+}
 
 const commandHandlers = {
   async invite(userId: number, _roomId: string, code: string) {
@@ -32,26 +43,32 @@ const commandHandlers = {
   settings: setRoomTurnWindow,
   delete: deleteRoomAsOwner,
   async snapshot(userId: number, roomId: string) {
-    if (!await isRoomMember(roomId, userId)) return null
+    if (!await isMemberWhileActive(userId, roomId)) return null
     if (!hasRoomCapacity(roomId)) throw new RoomRelayUnavailable()
     const room = await joinRoom(roomId, userId, 'user_' + userId)
     if (!room) return null
+    if (room.isShuttingDown()) throw new RoomWorkerBusyError()
     const snapshot = room.snapshot()
     const kpTurnPending = snapshot.phase === 'playing' && !snapshot.kpSetupRequired && !snapshot.kpPauseReason &&
       (snapshot.pendingTurnMessages?.length ?? 0) > 0
     return { snapshot, seq: snapshot.seq, members: room.getMembers(), kpTurnPending }
   },
   async chat(userId: number, roomId: string, content: string, actionId?: string): Promise<RoomActionResult> {
-    if (!await isRoomMember(roomId, userId)) return notMember
+    if (!await isMemberWhileActive(userId, roomId)) return notMember
     if (!hasRoomCapacity(roomId)) return busy
     const room = await joinRoom(roomId, userId, 'user_' + userId)
     if (!room) return notMember
     return await room.queuePlayerChat(userId, content, actionId) ?? busy
   },
   async retry(userId: number, roomId: string) {
-    if (!await isRoomMember(roomId, userId)) return false
+    if (!await isMemberWhileActive(userId, roomId)) return false
     const room = await joinRoom(roomId, userId, 'user_' + userId)
-    return room ? await room.enqueueClientAction(() => room.retryKpTurn(userId)) ?? false : false
+    if (!room) return false
+    if (room.isShuttingDown()) throw new RoomWorkerBusyError()
+    return await room.enqueueClientAction(() => {
+      if (room.isShuttingDown() || isWorkerShutdownDraining()) throw new RoomWorkerBusyError()
+      return room.retryKpTurn(userId)
+    }) ?? false
   },
 }
 

@@ -399,9 +399,11 @@ export class RoomService {
     return this.isIdle() && Date.now() - this.lastActivityAt > ROOM_TTL_MS
   }
 
+  isShuttingDown(): boolean { return this.shuttingDown }
+
   /** No turn or client action is in flight, so a worker can hand the room back cleanly. */
   isIdle(): boolean {
-    return !this.turnFlushing && !this.openingInFlight && this.queuedClientActions === 0 && this.turnBuffer.length === 0
+    return !this.turnFlushing && !this.openingInFlight && this.queuedClientActions === 0 && this.turnTimer === null
   }
 
   prepareShutdownDrain(): void {
@@ -415,8 +417,11 @@ export class RoomService {
   /** Wait briefly for active turns, cancel idle turn windows, and release the room lease cleanly. */
   async drainWorkerOnShutdown(deadlineAt: number): Promise<boolean> {
     this.prepareShutdownDrain()
+    if (this.disposed) {
+      if (getRoom(this.roomId) === this) roomRegistry.delete(this.roomId)
+      return false
+    }
     const lease = this.workerLease
-    if (this.disposed || !lease) return false
 
     const activeWork = () => [
       this.flushPromise,
@@ -440,6 +445,7 @@ export class RoomService {
       this.retireWorker()
     }
 
+    if (!lease) return false
     await roomStorage.releaseRoomLease(this.roomId, lease).catch((error) => {
       logger.warn('room lease release on shutdown failed', { roomId: this.roomId, error: String(error) })
     })
@@ -790,9 +796,11 @@ export class RoomService {
 
   /** Check membership and persist the receipt in the same room command slot. */
   queuePlayerChat(userId: number, content: string, clientActionId?: string): Promise<RoomActionResult> | null {
+    if (this.shuttingDown) return Promise.reject(new roomStorage.RoomWorkerBusyError())
     // Legacy frames have no replay key. Keep their echoes and give each submission a server-side identity.
     const actionId = clientActionId ?? 'legacy:' + crypto.randomUUID()
     return this.enqueueClientAction(() => withRoomCommand(this.roomId, async () => {
+      if (this.shuttingDown) throw new roomStorage.RoomWorkerBusyError()
       if (this.disposed || getRoom(this.roomId) !== this) {
         return { status: 'retry', code: 'room_inactive', error: '房间尚未连接，请重新进入后重试。' }
       }
@@ -1602,12 +1610,16 @@ export class RoomService {
 
   /** Current owner can resume the preserved opening or queued player actions after setup. */
   async retryKpTurn(userId: number): Promise<boolean> {
+    if (this.shuttingDown || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     if (!await roomStorage.isRoomMember(this.roomId, userId) || userId !== this.ownerId || this.phase !== 'playing') return false
+    if (this.shuttingDown || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     const ownershipVersion = this.ownershipVersion
     if (!(await this.refreshOwnerAiSetupStatus())) return true
+    if (this.shuttingDown || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     if (this.kpPauseReason) {
       if (Date.now() < this.kpRetryAt) return true
       await this.setKpPressure(null, ownershipVersion)
+      if (this.shuttingDown || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     }
     if (this.ownershipVersion !== ownershipVersion) return false
     if (this.workerLease || this.turnBuffer.length === 0) this.beginOpeningIfPending()
@@ -2693,15 +2705,18 @@ export async function joinRoom(roomId: string, userId: number, username: string)
 function activateRoomForMember(
   roomId: string, userId: number, username: string, recover = false,
 ): Promise<RoomService | null> {
-  if (workerShutdownDraining) return Promise.resolve(null)
+  if (workerShutdownDraining) return Promise.reject(new roomStorage.RoomWorkerBusyError())
   const activation = withRoomCommand(roomId, async () => {
-    if (workerShutdownDraining) return null
+    if (workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     if (!await roomStorage.isRoomMember(roomId, userId)) return null
+    if (workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     const active = getRoom(roomId)
     if (active && (!active.workerLease || await active.renewWorkerLease())) {
+      if (workerShutdownDraining || active.isShuttingDown()) throw new roomStorage.RoomWorkerBusyError()
       if (!recover) active.beginOpeningIfPending()
       return active
     }
+    if (workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     if (!hasRoomCapacity(roomId)) return null
     roomsActivating.add(roomId)
     try {
@@ -2718,14 +2733,22 @@ function activateRoomForMember(
   return activation
 }
 
+export function isWorkerShutdownDraining(): boolean {
+  return workerShutdownDraining
+}
+
 /** Worker shutdown: drain active turns briefly, cancel buffered timers, and hand leases back immediately. */
 export async function releaseIdleRoomLeases(drainMs = 2_000): Promise<number> {
   workerShutdownDraining = true
   const deadlineAt = Date.now() + drainMs
   let released = 0
+  let finalPass = false
+  const activeRooms = () => [...roomRegistry.entries()]
+    .filter(([roomId, room]) => getRoom(roomId) === room)
+    .map(([, room]) => room)
   for (;;) {
     const activations = [...inFlightActivations]
-    const rooms = [...roomRegistry.entries()].filter(([roomId, room]) => getRoom(roomId) === room).map(([, room]) => room)
+    const rooms = activeRooms()
     if (rooms.length === 0 && activations.length === 0) break
     for (const room of rooms) room.prepareShutdownDrain()
     const [outcomes] = await Promise.all([
@@ -2735,10 +2758,30 @@ export async function releaseIdleRoomLeases(drainMs = 2_000): Promise<number> {
         : Promise.resolve(),
     ])
     released += outcomes.filter(Boolean).length
-    if (inFlightActivations.size === 0 && roomRegistry.size === 0) break
-    if (roomRegistry.size === 0 && Date.now() >= deadlineAt) break
+    const remainingRooms = activeRooms()
+    if (remainingRooms.length === 0 && (inFlightActivations.size === 0 || Date.now() >= deadlineAt)) break
+    if (Date.now() >= deadlineAt) {
+      if (remainingRooms.length === 0 || finalPass) break
+      finalPass = true
+    }
   }
   return released
+}
+
+async function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
+  if (!signal) return await promise
+  if (signal.aborted) return undefined
+  return await new Promise<T | undefined>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(undefined)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      (error: unknown) => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
+  })
 }
 
 /** Recover committed openings and player turns even when every gateway replays directly. */
@@ -2746,9 +2789,10 @@ export async function runPendingRoomRecovery(signal?: AbortSignal): Promise<void
   while (!signal?.aborted) {
     try {
       if (hasRoomCapacity('')) {
-        const rooms = await roomStorage.listPendingRoomRecoveries(8)
-        await Promise.all(rooms.map(async ({ room_id: roomId, owner_id: ownerId }) => {
-          if (!hasRoomCapacity(roomId)) return
+        const rooms = await raceAbort(roomStorage.listPendingRoomRecoveries(8), signal)
+        if (signal?.aborted || !rooms) break
+        await raceAbort(Promise.all(rooms.map(async ({ room_id: roomId, owner_id: ownerId }) => {
+          if (signal?.aborted || !hasRoomCapacity(roomId)) return
           try {
             await activateRoomForMember(roomId, ownerId, 'user_' + ownerId, true)
           } catch (error) {
@@ -2756,7 +2800,8 @@ export async function runPendingRoomRecovery(signal?: AbortSignal): Promise<void
               logger.warn('Pending room recovery failed', { roomId, error: String(error) })
             }
           }
-        }))
+        })), signal)
+        if (signal?.aborted) break
       }
     } catch (error) {
       logger.warn('Pending room recovery scan failed', { error: String(error) })

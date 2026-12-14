@@ -53,7 +53,8 @@ function queryParams(first: unknown, values: unknown[] | undefined): unknown[] {
   return ((first as { values?: unknown[] } | null)?.values) ?? []
 }
 
-function parseUuidArray(value: unknown): string[] {
+function parseStringArray(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map(String)
   return String(value ?? '').replace(/^\{|\}$/g, '').split(',').filter(Boolean)
 }
 
@@ -184,7 +185,11 @@ export class MailboxDatabase {
     }
     if (sql.startsWith('DELETE FROM room_commands WHERE request_id = $1')) {
       const before = this.rows.length
-      this.rows = this.rows.filter((row) => row.request_id !== params[0])
+      const guarded = sql.includes('claimed_by IS NULL')
+      this.rows = this.rows.filter((row) => !(row.request_id === params[0] && (
+        !guarded || row.result !== null || row.claimed_by === null ||
+        row.claim_expires_at === null || row.claim_expires_at <= this.now
+      )))
       return { rows: [], rowCount: before - this.rows.length }
     }
     if (sql.startsWith('DELETE FROM room_commands WHERE sequence IN') && sql.includes('expires_at <= clock_timestamp()')) {
@@ -193,6 +198,8 @@ export class MailboxDatabase {
         (row.result === null && row.claimed_by !== null && row.claim_expires_at !== null && row.claim_expires_at > this.now))
       return { rows: [], rowCount: before - this.rows.length }
     }
+    if (sql.startsWith('SELECT c.sequence, c.room_id FROM room_commands c')) return this.probeClaim(params)
+    if (sql.startsWith('SELECT (earlier.expires_at > clock_timestamp()')) return this.checkPredecessors(params)
     if (sql.startsWith('WITH command AS')) return this.claim(sql, params)
     throw new Error('mailbox double received an unexpected statement: ' + sql.slice(0, 160))
   }
@@ -245,7 +252,7 @@ export class MailboxDatabase {
   }
 
   private selectResults(params: unknown[]): QueryResult {
-    const ids = new Set(parseUuidArray(params[0]))
+    const ids = new Set(parseStringArray(params[0]))
     const rows = this.rows
       .filter((row) => ids.has(row.request_id) && (
         row.result !== null || row.expires_at > this.now ||
@@ -265,8 +272,54 @@ export class MailboxDatabase {
     return { rows: [], rowCount: 1 }
   }
 
+  private probeClaim(params: unknown[]): QueryResult {
+    const active = new Set(parseStringArray(params[0]))
+    const blockedRooms = new Set(parseStringArray(params[1]))
+    const worker = String(params[2])
+    const candidate = this.rows
+      .filter((row) => row.claimed_by === null ||
+        (row.result === null && (row.presence_loss || row.action_id !== null) &&
+          row.claim_expires_at !== null && row.claim_expires_at <= this.now))
+      .filter((row) => row.expires_at > this.now && !active.has(row.request_id) && !blockedRooms.has(row.room_id))
+      .filter((row) => this.roomAcceptsClaim(row.room_id, worker))
+      .filter((row) => !this.rows.some((earlier) => earlier.room_id === row.room_id &&
+        earlier.sequence < row.sequence && earlier.result === null &&
+        (earlier.expires_at > this.now ||
+          (earlier.claimed_by !== null && earlier.claim_expires_at !== null && earlier.claim_expires_at > this.now))))
+      .sort((left, right) => left.sequence - right.sequence)[0]
+    return candidate
+      ? { rows: [{ sequence: candidate.sequence, room_id: candidate.room_id }], rowCount: 1 }
+      : { rows: [], rowCount: 0 }
+  }
+
+  private checkPredecessors(params: unknown[]): QueryResult {
+    const roomId = String(params[0])
+    const sequence = Number(params[1])
+    const rows = this.rows
+      .filter((earlier) => earlier.room_id === roomId && earlier.sequence < sequence && earlier.result === null)
+      .map((earlier) => ({
+        live: earlier.expires_at > this.now ||
+          (earlier.claimed_by !== null && earlier.claim_expires_at !== null && earlier.claim_expires_at > this.now),
+      }))
+    return { rows, rowCount: rows.length }
+  }
+
   private claim(sql: string, params: unknown[]): QueryResult {
-    const active = new Set(parseUuidArray(params[0]))
+    if (sql.startsWith('WITH command AS (SELECT $1::bigint AS sequence)')) {
+      const sequence = Number(params[0])
+      const row = this.rows.find((entry) => entry.sequence === sequence)
+      if (!row) return { rows: [], rowCount: 0 }
+      row.claimed_by = String(params[1])
+      row.claim_expires_at = this.now + Number(params[2])
+      return {
+        rows: [{
+          request_id: row.request_id, room_id: row.room_id, user_id: row.user_id,
+          action_id: row.action_id, command: row.command, presence_loss: row.presence_loss,
+        }],
+        rowCount: 1,
+      }
+    }
+    const active = new Set(parseStringArray(params[0]))
     const worker = String(params[1])
     const claimable = this.rows
       .filter((row) => row.claimed_by === null ||
@@ -275,7 +328,9 @@ export class MailboxDatabase {
       .filter((row) => row.expires_at > this.now && !active.has(row.request_id))
       .filter((row) => this.roomAcceptsClaim(row.room_id, worker))
       .filter((row) => !this.rows.some((earlier) => earlier.room_id === row.room_id &&
-        earlier.sequence < row.sequence && earlier.result === null && earlier.expires_at > this.now))
+        earlier.sequence < row.sequence && earlier.result === null &&
+        (earlier.expires_at > this.now ||
+          (earlier.claimed_by !== null && earlier.claim_expires_at !== null && earlier.claim_expires_at > this.now))))
       .sort((left, right) => left.sequence - right.sequence)
     const row = claimable[0]
     if (!row) return { rows: [], rowCount: 0 }

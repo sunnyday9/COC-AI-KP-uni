@@ -124,7 +124,9 @@ export function transitionChatDelivery(
           ...current,
           state: 'sending',
           attempts: current.attempts + 1,
-          ...(event.budgetMs !== undefined ? { startedAt: event.at, windowEndsAt: event.at + event.budgetMs } : {}),
+          ...(event.budgetMs !== undefined
+            ? { retries: 0, startedAt: event.at, windowEndsAt: event.at + event.budgetMs }
+            : {}),
           deadlineAt: event.at + policy.confirmationMs,
           retryAt: undefined,
           expiresAt: undefined,
@@ -136,28 +138,34 @@ export function transitionChatDelivery(
 
     case 'queued': {
       if (terminal(current)) return unchanged(current)
+      if (event.at >= current.windowEndsAt) return stopped(current, 'uncertain', CHAT_UNCERTAIN_NOTICE)
       const ttlMs = Math.max(0, event.expiresAt - event.at)
+      // Anchor durable budget expansion to the initial send rather than sliding on every retry.
+      const windowEndsAt = Math.max(current.windowEndsAt, current.startedAt + ttlMs)
+      const timerAt = Math.min(event.expiresAt, windowEndsAt)
       return {
         state: {
           ...current,
           state: 'queued_on_server',
-          deadlineAt: event.expiresAt,
+          deadlineAt: timerAt,
           expiresAt: event.expiresAt,
           retryAt: undefined,
           cause: undefined,
-          // Anchor durable budget expansion to the initial send rather than sliding on every retry.
-          windowEndsAt: Math.max(current.windowEndsAt, current.startedAt + ttlMs),
+          windowEndsAt,
         },
         dispatch: false,
-        timerAt: event.expiresAt,
+        timerAt,
       }
     }
 
     case 'timer': {
       if (current.state === 'backoff_wait') {
+        if (policy.durable === true && event.at >= current.windowEndsAt) {
+          return stopped(current, 'storage_unavailable', CHAT_UNCERTAIN_NOTICE)
+        }
         return transitionChatDelivery(current, { type: 'dispatch', at: event.at }, policy)
       }
-      if (current.state === 'sending' || current.state === 'queued_on_server') {
+      if (current.state === 'sending' || current.state === 'queued_on_server' || current.state === 'waiting_reconnect') {
         return stopped(current, 'uncertain', CHAT_UNCERTAIN_NOTICE)
       }
       return unchanged(current)
@@ -174,6 +182,7 @@ export function transitionChatDelivery(
       if (event.status === 'busy') return stopped(current, 'busy', event.error ?? CHAT_UNCERTAIN_NOTICE)
       if (event.status === 'rejected') return stopped(current, undefined, undefined)
       if (event.status === 'retry' && event.code === 'storage_unavailable') {
+        if (current.state === 'backoff_wait' || current.state === 'waiting_reconnect') return unchanged(current)
         const delays = policy.retryDelaysMs
         const delay = delays.length ? delays[Math.min(current.retries, delays.length - 1)] : undefined
         const budgetSpent = !policy.durable && current.retries >= delays.length
@@ -199,21 +208,30 @@ export function transitionChatDelivery(
     }
 
     case 'ws_disconnected': {
-      if (terminal(current) || current.state === 'waiting_reconnect') return unchanged(current)
+      if (terminal(current)) return unchanged(current)
+      if (event.at >= current.windowEndsAt) return stopped(current, 'uncertain', CHAT_UNCERTAIN_NOTICE)
+      if (current.state === 'waiting_reconnect') return unchanged(current)
       return {
         state: { ...current, state: 'waiting_reconnect', deadlineAt: 0, retryAt: undefined, cause: undefined },
         dispatch: false,
+        timerAt: current.windowEndsAt,
       }
     }
 
     case 'ws_rejoined': {
       if (current.state !== 'waiting_reconnect') return unchanged(current)
+      if (event.at >= current.windowEndsAt) return stopped(current, 'uncertain', CHAT_UNCERTAIN_NOTICE)
       return transitionChatDelivery(current, { type: 'dispatch', at: event.at }, policy)
     }
 
     case 'resume': {
-      // A busy room needs the player to decide; everything else resumes once.
-      if (current.state === 'settled' || current.cause === 'busy') return unchanged(current)
+      // Only non-exhausted deliveries and uncertain timeouts inside the window auto-resume once.
+      if (current.state === 'settled' || (current.state === 'exhausted' && current.cause !== 'uncertain')) {
+        return unchanged(current)
+      }
+      if (event.at >= current.windowEndsAt) {
+        return current.state === 'exhausted' ? unchanged(current) : stopped(current, 'uncertain', CHAT_UNCERTAIN_NOTICE)
+      }
       return transitionChatDelivery(current, { type: 'dispatch', at: event.at }, policy)
     }
   }

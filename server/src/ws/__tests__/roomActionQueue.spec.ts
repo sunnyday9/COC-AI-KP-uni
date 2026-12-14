@@ -17,7 +17,8 @@ import { RoomRelayUnavailable } from '../../services/roomMailbox.js'
 import { createWsServer } from '../index.js'
 
 const state = vi.hoisted(() => ({
-  // Mirrors the production constant so this spec also compiles before the fix.
+  // Mirrors the production constants so this spec covers the full worker lease + retention window.
+  leaseMs: 15_000,
   retentionMs: 10_000,
   enqueued: [] as string[],
   release: {} as Record<string, (value: unknown) => void>,
@@ -34,6 +35,7 @@ const state = vi.hoisted(() => ({
 vi.mock('../../config.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../config.js')>(),
   ROOM_RUNTIME: 'gateway',
+  ROOM_WORKER_LEASE_MS: state.leaseMs,
 }))
 
 vi.mock('../../services/roomService.js', () => ({
@@ -219,9 +221,9 @@ it('settles a stage two waiter once the pending result retention window passes',
     await vi.waitFor(() => expect(state.waiters).toHaveLength(1))
     expect(state.waiters[0]?.signal.aborted).toBe(false)
 
-    // The committed row and its retained result are both gone, so no poll can
+    // The committed row, a 15s worker claim, and its retained result are all gone, so no poll can
     // ever settle this waiter while the socket stays open.
-    await vi.advanceTimersByTimeAsync(expiresAt + state.retentionMs - Date.now() + 1)
+    await vi.advanceTimersByTimeAsync(expiresAt + state.leaseMs + state.retentionMs - Date.now() + 1)
 
     await vi.waitFor(() => expect(result(frames, 'expired')).toMatchObject({
       status: 'retry', code: 'storage_unavailable',

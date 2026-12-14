@@ -17,7 +17,7 @@
  * RoomService（ADR-0001）。
  */
 import type { WebSocket } from 'ws'
-import { ROOM_RUNTIME, ROOM_WORKER_FAILOVER_ENABLED } from '../config.js'
+import { ROOM_RUNTIME, ROOM_WORKER_FAILOVER_ENABLED, ROOM_WORKER_LEASE_MS } from '../config.js'
 import { routeSocketCommand } from '../services/roomCommands.js'
 import { awaitRoomCommandResult, isPendingRoomCommand, RoomActionConflictError, RoomRelayUnavailable, ROOM_RESULT_RETENTION_MS, type PendingRoomCommand } from '../services/roomMailbox.js'
 import { releaseGatewayPresence, releaseGatewaySocketPresence } from './gatewayPresence.js'
@@ -31,9 +31,18 @@ import { logger } from '../utils/logging.js'
 import { isTransportReset, markTransportReset, roomEventFrame, sendFrame, type FrameRecipient } from './sendFrame.js'
 
 const directUsers = new WeakMap<object, number>()
-/** Per-socket stage-two waiters, bounded so a stuck worker cannot grow the socket state. */
-const pendingActionResults = new WeakMap<object, Set<AbortController>>()
+/** Per-socket stage-two waiters keyed by room+actionId so retries reuse the same slot without cross-room collisions. */
+const pendingActionResults = new WeakMap<object, Map<string, AbortController>>()
 const maxPendingActionResults = 64
+
+function waiterKey(roomId: string, actionId: string): string {
+  return `${roomId}\0${actionId}`
+}
+
+function hasAvailablePendingResultSlot(socket: WebSocket, roomId: string, actionId: string): boolean {
+  const active = pendingActionResults.get(socket)
+  return !active || active.has(waiterKey(roomId, actionId)) || active.size < maxPendingActionResults
+}
 
 function send(socket: WebSocket, obj: unknown): void {
   if (socket.readyState !== 1 /* WebSocket.OPEN */) return
@@ -156,16 +165,28 @@ function sendReplay(socket: WebSocket, roomId: string, seq: number, events: { se
 function trackPendingActionResult(
   socket: WebSocket, roomId: string, actionId: string, command: PendingRoomCommand,
 ): void {
-  const active = pendingActionResults.get(socket) ?? new Set<AbortController>()
-  if (active.size >= maxPendingActionResults) return
+  const key = waiterKey(roomId, actionId)
+  const active = pendingActionResults.get(socket) ?? new Map<string, AbortController>()
+  const previous = active.get(key)
+  if (!previous && active.size >= maxPendingActionResults) {
+    send(socket, {
+      type: 'room:action:result', roomId, actionId,
+      status: 'retry', code: 'storage_unavailable', error: '暂时无法确认消息是否送达，请重试。',
+    })
+    return
+  }
+  if (previous) {
+    active.delete(key)
+    previous.abort()
+  }
   const controller = new AbortController()
   const deadline = new AbortController()
   const timer = setTimeout(
     () => deadline.abort(),
-    Math.max(1, command.expiresAt + ROOM_RESULT_RETENTION_MS - Date.now()),
+    Math.max(1, command.expiresAt + ROOM_WORKER_LEASE_MS + ROOM_RESULT_RETENTION_MS - Date.now()),
   )
   timer.unref?.()
-  active.add(controller)
+  active.set(key, controller)
   pendingActionResults.set(socket, active)
   void awaitRoomCommandResult(command.requestId, AbortSignal.any([controller.signal, deadline.signal]))
     .then((value) => {
@@ -174,9 +195,8 @@ function trackPendingActionResult(
       send(socket, { type: 'room:action:result', roomId, actionId, ...result })
     })
     .catch((error: unknown) => {
-      // A closed socket owns no waiter. Any other failure, including a row
-      // swept before this waiter saw a result, is a result the client must see
-      // now instead of waiting out its fallback window on an open socket.
+      // A closed socket or replaced retry owns no waiter. Any other failure,
+      // including a row swept before this waiter saw a result, must surface now.
       if (controller.signal.aborted || !(error instanceof RoomRelayUnavailable)) return
       send(socket, {
         type: 'room:action:result', roomId, actionId,
@@ -185,7 +205,7 @@ function trackPendingActionResult(
     })
     .finally(() => {
       clearTimeout(timer)
-      active.delete(controller)
+      if (active.get(key) === controller) active.delete(key)
       if (!active.size) pendingActionResults.delete(socket)
     })
 }
@@ -195,7 +215,7 @@ function abortPendingActionResults(socket: WebSocket): void {
   const active = pendingActionResults.get(socket)
   if (!active) return
   pendingActionResults.delete(socket)
-  for (const controller of active) controller.abort()
+  for (const controller of active.values()) controller.abort()
 }
 
 /** 处理 room:action — 聊天（触发 KP 回合）/ 表态，串行入队（RoomService.enqueue）。 */
@@ -221,6 +241,10 @@ export async function handleRoomAction(
     }
     try {
       if (ROOM_RUNTIME === 'gateway') {
+        if (!hasAvailablePendingResultSlot(socket, roomId, actionId)) {
+          sendResult({ status: 'busy', code: 'room_busy', error: '房间待处理的操作已满，请稍后重试。' })
+          return
+        }
         const enqueue = (expiresAt: number) => {
           // The mailbox committed the row; acknowledge before the worker runs.
           send(socket, {
