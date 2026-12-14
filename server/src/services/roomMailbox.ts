@@ -15,8 +15,8 @@ const admissionMask = 15
 const partitionLimit = 32
 const commandBytes = 128 * 1024
 const pollMs = 50
-/** Renew a live claim at a third of the worker lease so a slow execute keeps its row. */
-const claimRenewMs = Math.max(250, Math.floor(ROOM_WORKER_LEASE_MS / 3))
+/** Renew a live claim at a quarter of the worker lease so one stalled attempt still recovers before expiry. */
+const claimRenewMs = Math.max(250, Math.floor(ROOM_WORKER_LEASE_MS / 4))
 /** Committed results survive this long so stage-two pollers can still read them. */
 export const ROOM_RESULT_RETENTION_MS = 10_000
 const unclaimedOrSettledClause =
@@ -365,7 +365,12 @@ async function keepClaimAlive<T>(
       "UPDATE room_commands SET claim_expires_at = clock_timestamp() + $3 * interval '1 millisecond'" +
       ' WHERE request_id = $1 AND claimed_by = $2 AND result IS NULL AND claim_expires_at > clock_timestamp()',
       [requestId, workerId, ROOM_WORKER_LEASE_MS],
-    ).catch(() => {}).finally(() => { inFlightRenewal = undefined })
+    ).then((updated) => {
+      if (updated.rowCount === 0) {
+        executing = false
+        clearInterval(heartbeat)
+      }
+    }).catch(() => {}).finally(() => { inFlightRenewal = undefined })
   }, claimRenewMs)
   heartbeat.unref?.()
   try {
@@ -414,11 +419,14 @@ async function executeClaim(
   // Retention starts at completion. The live check above already fenced a
   // stale claim, so a worker that finishes after the row's original expiry
   // still publishes its result for stage-two pollers instead of dropping it.
-  await pool.query(
+  const published = await pool.query(
     "UPDATE room_commands SET result = $3, expires_at = clock_timestamp() + $4 * interval '1 millisecond'" +
     ' WHERE request_id = $1 AND claimed_by = $2',
     [row.request_id, workerId, JSON.stringify(result), ROOM_RESULT_RETENTION_MS],
   )
+  if (published.rowCount === 0) {
+    logger.warn('Relayed room command claim expired before result publication', { requestId: row.request_id })
+  }
 }
 
 export interface RoomMailboxOptions {
