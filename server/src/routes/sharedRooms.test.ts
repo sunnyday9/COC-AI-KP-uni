@@ -22,6 +22,10 @@ const sheet = {
 type Frame = {
   type: string
   seq?: number
+  actionId?: string
+  status?: string
+  messageId?: string
+  code?: string
   snapshot?: { phase?: string; turnWindowMs?: number; messages?: { content: string }[] }
   eventType?: string
   payload?: { message?: { role: string; content: string }; path?: string }
@@ -277,6 +281,15 @@ async function journey(backend: 'local' | 'postgres'): Promise<void> {
     ownerSocket.send(chat(roomId, 'Lobby discussion'))
     await hostSocket.waitFor((frame) => frame.payload?.message?.content === 'Lobby discussion')
     expect(hostSocket.frames.some(isKpMessage)).toBe(false)
+
+    const lobbyActionId = randomUUID()
+    const lobbyAction = { ...chat(roomId, '  File the briefing  '), actionId: lobbyActionId }
+    ownerSocket.send(lobbyAction)
+    const lobbyReceipt = await ownerSocket.waitFor((frame) => frame.type === 'room:action:result' && frame.actionId === lobbyActionId)
+    expect(lobbyReceipt).toMatchObject({ status: 'completed', messageId: expect.any(String) })
+    expect((await detail(roomId, host.token)).state.messages).toContainEqual(
+      expect.objectContaining({ id: lobbyReceipt.messageId, content: 'File the briefing' }),
+    )
 
     await request(`/api/rooms/${roomId}/transfer`, {
       method: 'POST', token: originalOwner.token, body: { userId: host.user.id },
