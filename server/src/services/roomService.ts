@@ -1952,11 +1952,19 @@ async function materializeRoom(
   ownerName: string,
   storyId?: string | null,
   recover = false,
+  signal?: AbortSignal,
 ): Promise<RoomService> {
   let room = roomRegistry.get(roomId)
   if (!room) {
-    const workerLease = ROOM_WORKER_FAILOVER_ENABLED ? await roomStorage.claimRoomLease(roomId, recover ? ownerId : undefined) : undefined
+    if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+    const workerLease = ROOM_WORKER_FAILOVER_ENABLED
+      ? await roomStorage.claimRoomLease(roomId, recover ? ownerId : undefined, signal)
+      : undefined
     if (ROOM_WORKER_FAILOVER_ENABLED && !workerLease) throw new roomStorage.RoomWorkerBusyError()
+    if (workerLease && (signal?.aborted || workerShutdownDraining)) {
+      await roomStorage.releaseRoomLease(roomId, workerLease).catch(() => {})
+      throw new roomStorage.RoomWorkerBusyError()
+    }
     // DB 权威：列（story_id/phase）优先于 state 快照（审查修复 #1：
     // REST start 只更新列，实例 restore 必须拿到最新 storyId/phase）
     const r = await roomStorage.getRoomRow(roomId)
@@ -2008,7 +2016,7 @@ async function materializeRoom(
       if (workerLease) await roomStorage.releaseRoomLease(roomId, workerLease).catch(() => {})
       throw error
     }
-    if (workerShutdownDraining) {
+    if (signal?.aborted || workerShutdownDraining) {
       room.dispose()
       if (workerLease) await roomStorage.releaseRoomLease(roomId, workerLease).catch(() => {})
       throw new roomStorage.RoomWorkerBusyError()
@@ -2703,24 +2711,24 @@ export async function joinRoom(roomId: string, userId: number, username: string)
 }
 
 function activateRoomForMember(
-  roomId: string, userId: number, username: string, recover = false,
+  roomId: string, userId: number, username: string, recover = false, signal?: AbortSignal,
 ): Promise<RoomService | null> {
-  if (workerShutdownDraining) return Promise.reject(new roomStorage.RoomWorkerBusyError())
+  if (signal?.aborted || workerShutdownDraining) return Promise.reject(new roomStorage.RoomWorkerBusyError())
   const activation = withRoomCommand(roomId, async () => {
-    if (workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+    if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     if (!await roomStorage.isRoomMember(roomId, userId)) return null
-    if (workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+    if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     const active = getRoom(roomId)
     if (active && (!active.workerLease || await active.renewWorkerLease())) {
-      if (workerShutdownDraining || active.isShuttingDown()) throw new roomStorage.RoomWorkerBusyError()
+      if (signal?.aborted || workerShutdownDraining || active.isShuttingDown()) throw new roomStorage.RoomWorkerBusyError()
       if (!recover) active.beginOpeningIfPending()
       return active
     }
-    if (workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+    if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     if (!hasRoomCapacity(roomId)) return null
     roomsActivating.add(roomId)
     try {
-      const room = await materializeRoom(roomId, userId, username, undefined, recover)
+      const room = await materializeRoom(roomId, userId, username, undefined, recover, signal)
       // A member may have been removed while this process waited for a lease.
       if (room.workerLease && !await roomStorage.isRoomMember(roomId, userId)) return null
       if (!recover || !room.getKpSetupRequired()) room.beginOpeningIfPending()
@@ -2789,14 +2797,14 @@ export async function runPendingRoomRecovery(signal?: AbortSignal): Promise<void
   while (!signal?.aborted) {
     try {
       if (hasRoomCapacity('')) {
-        const rooms = await raceAbort(roomStorage.listPendingRoomRecoveries(8), signal)
+        const rooms = await raceAbort(roomStorage.listPendingRoomRecoveries(8, signal), signal)
         if (signal?.aborted || !rooms) break
         await raceAbort(Promise.all(rooms.map(async ({ room_id: roomId, owner_id: ownerId }) => {
           if (signal?.aborted || !hasRoomCapacity(roomId)) return
           try {
-            await activateRoomForMember(roomId, ownerId, 'user_' + ownerId, true)
+            await activateRoomForMember(roomId, ownerId, 'user_' + ownerId, true, signal)
           } catch (error) {
-            if (!(error instanceof roomStorage.RoomWorkerBusyError)) {
+            if (!signal?.aborted && !(error instanceof roomStorage.RoomWorkerBusyError)) {
               logger.warn('Pending room recovery failed', { roomId, error: String(error) })
             }
           }
