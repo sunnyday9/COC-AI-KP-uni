@@ -1,3 +1,7 @@
+import { spawn } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import net from 'node:net'
+import { fileURLToPath } from 'node:url'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 interface FakeStream {
@@ -77,7 +81,7 @@ vi.mock('pg', async () => {
           if (this.checkedOut.has(client)) client.release(true)
         }),
       }
-      const client: FakeClient = {
+      const client = Object.assign(new EventEmitter(), {
         processID: pid,
         connection: { stream },
         query: vi.fn(async () => {
@@ -92,7 +96,7 @@ vi.mock('pg', async () => {
           if (discard) this.emit('remove', client)
           this.emitEndIfDrained()
         },
-      }
+      }) as FakeClient
       this.checkedOut.add(client)
       this.emit('connect', client)
       this.emit('acquire', client)
@@ -217,4 +221,136 @@ describe('postgres pool shutdown and cancellable queries', () => {
     ])
     expect(removeSpy).toHaveBeenCalledTimes(1)
   })
+})
+
+const SERVER_ROOT = fileURLToPath(new URL('../../', import.meta.url))
+const POSTGRES_MODULE_URL = new URL('./postgres.ts', import.meta.url).href
+
+const AUTH_OK = Buffer.from([0x52, 0, 0, 0, 8, 0, 0, 0, 0])
+const BACKEND_KEY_DATA = Buffer.from([0x4b, 0, 0, 0, 12, 0, 0, 48, 57, 0, 1, 9, 50])
+const READY_IDLE = Buffer.from([0x5a, 0, 0, 0, 5, 0x49])
+const COMMAND_COMPLETE_BEGIN = Buffer.from([0x43, 0, 0, 0, 10, 66, 69, 71, 73, 78, 0])
+const READY_IN_TRANSACTION = Buffer.from([0x5a, 0, 0, 0, 5, 0x54])
+
+interface UnresponsivePostgres {
+  connectionString: string
+  close(): Promise<void>
+}
+
+/**
+ * Minimal PostgreSQL wire server: accepts one query connection, greets it, then
+ * holds every query forever and refuses the cancel connection, forcing
+ * closePostgresPool() to destroy the checked-out client's socket.
+ */
+async function startUnresponsivePostgres(answerBegin: boolean): Promise<UnresponsivePostgres> {
+  const sockets = new Set<net.Socket>()
+  let connections = 0
+  const server = net.createServer((socket) => {
+    sockets.add(socket)
+    socket.on('close', () => sockets.delete(socket))
+    connections += 1
+    if (connections > 1) {
+      socket.destroy()
+      return
+    }
+    let greeted = false
+    let began = false
+    socket.on('data', () => {
+      if (!greeted) {
+        greeted = true
+        socket.write(Buffer.concat([AUTH_OK, BACKEND_KEY_DATA, READY_IDLE]))
+        return
+      }
+      if (answerBegin && !began) {
+        began = true
+        socket.write(Buffer.concat([COMMAND_COMPLETE_BEGIN, READY_IN_TRANSACTION]))
+      }
+    })
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  const { port } = server.address() as net.AddressInfo
+  return {
+    connectionString: `postgresql://postgres:pw@127.0.0.1:${port}/testdb`,
+    close: async () => {
+      for (const socket of sockets) socket.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    },
+  }
+}
+
+type TeardownMode = 'pool' | 'signal' | 'transaction'
+
+const TEARDOWN_SNIPPETS: Record<TeardownMode, string> = {
+  pool: `const pending = getPostgresPool().query('SELECT 1').catch((error) => console.log('rejected:', error.message))`,
+  signal: `const ac = new AbortController();
+    const pending = queryPostgresWithSignal('SELECT 1', ac.signal).catch((error) => console.log('rejected:', error.message));
+    setTimeout(() => ac.abort(), 20);`,
+  transaction: `const pending = inPostgresTransaction(async (client) => {
+      await client.query('UPDATE rooms SET worker_id = NULL')
+    }).catch((error) => console.log('rejected:', error.message))`,
+}
+
+interface TeardownRun {
+  code: number | null
+  stdout: string
+  stderr: string
+}
+
+/** Run the teardown in a child process so real `pg` drives the wire server, not the module mock above. */
+function runTeardown(mode: TeardownMode, connectionString: string): Promise<TeardownRun> {
+  const script = `
+    import { getPostgresPool, queryPostgresWithSignal, inPostgresTransaction, closePostgresPool } from ${JSON.stringify(POSTGRES_MODULE_URL)}
+    getPostgresPool()
+    ${TEARDOWN_SNIPPETS[mode]}
+    setTimeout(async () => {
+      await closePostgresPool(50)
+      await pending
+      console.log('clean')
+      // Drain one more turn so a late unhandled 'error' event still fails the run.
+      setTimeout(() => process.exit(0), 100)
+    }, 100)
+  `
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script], {
+      cwd: SERVER_ROOT,
+      env: { ...process.env, DATABASE_URL: connectionString, NODE_ENV: 'test' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    const timeout = setTimeout(() => child.kill('SIGKILL'), 30_000)
+    child.stdout.on('data', (chunk: Buffer) => { stdout += chunk.toString() })
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString() })
+    child.once('error', (error) => {
+      clearTimeout(timeout)
+      reject(error)
+    })
+    child.once('close', (code) => {
+      clearTimeout(timeout)
+      resolve({ code, stdout, stderr })
+    })
+  })
+}
+
+describe('real pg pool teardown when the cancel connection is refused', () => {
+  it.each<[string, TeardownMode]>([
+    ['getPostgresPool().query()', 'pool'],
+    ['queryPostgresWithSignal()', 'signal'],
+    ['inPostgresTransaction()', 'transaction'],
+  ])('%s rejects cleanly instead of crashing on an unhandled error event', async (_label, mode) => {
+    const backend = await startUnresponsivePostgres(mode === 'transaction')
+    try {
+      const run = await runTeardown(mode, backend.connectionString)
+
+      expect(run.code, run.stderr).toBe(0)
+      expect(run.stderr).toBe('')
+      expect(run.stdout).toContain('rejected: PostgreSQL pool shutdown timeout')
+      expect(run.stdout).toContain('clean')
+    } finally {
+      await backend.close()
+    }
+  }, 60_000)
 })
