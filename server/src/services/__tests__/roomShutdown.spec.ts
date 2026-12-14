@@ -57,6 +57,7 @@ import * as roomStorage from '../roomStorage.js'
 
 const {
   _clearRoomRegistryForTests,
+  getRoom,
   joinRoom,
   releaseIdleRoomLeases,
   runPendingRoomRecovery,
@@ -357,6 +358,48 @@ try {
     stalled.resolve()
     await recovery.catch(() => {})
     expect(outcome).toBe('settled')
+  })
+
+  it('passes AbortSignal into recovery queries and immediately releases a lease won as shutdown aborts', async () => {
+    seedRoomRow('room_rec_race', 10, 'DRAIN10', { hasNarrative: true, turnWindowMs: 0 })
+    let listSignal: AbortSignal | undefined
+    let claimSignal: AbortSignal | undefined
+    const claimEntered = deferred()
+    const releaseGate = deferred()
+
+    vi.spyOn(roomStorage, 'listPendingRoomRecoveries').mockImplementation(async (_limit, signal?: AbortSignal) => {
+      listSignal = signal
+      return [{ room_id: 'room_rec_race', owner_id: 10 }]
+    })
+    vi.spyOn(roomStorage, 'claimRoomLease').mockImplementation(async (_roomId, _ownerId, signal?: AbortSignal) => {
+      claimSignal = signal
+      claimEntered.resolve()
+      await releaseGate.promise
+      return { epoch: '10' }
+    })
+    const releaseSpy = vi.spyOn(roomStorage, 'releaseRoomLease').mockResolvedValue(undefined)
+
+    const shutdown = new AbortController()
+    const recovery = runPendingRoomRecovery(shutdown.signal)
+    try {
+      await claimEntered.promise
+
+      expect(listSignal).toBe(shutdown.signal)
+      expect(claimSignal).toBe(shutdown.signal)
+
+      shutdown.abort()
+      await recovery
+      releaseGate.resolve()
+      const released = await releaseIdleRoomLeases(1_000)
+
+      expect(released).toBe(0)
+      expect(releaseSpy).toHaveBeenCalledWith('room_rec_race', { epoch: '10' })
+      expect(getRoom('room_rec_race')).toBeNull()
+    } finally {
+      shutdown.abort()
+      releaseGate.resolve()
+      await recovery.catch(() => {})
+    }
   })
 
   it('rejects snapshot and chat with RoomWorkerBusyError during shutdown drain even when capacity is full', async () => {
