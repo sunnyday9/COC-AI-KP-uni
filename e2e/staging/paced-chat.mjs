@@ -11,7 +11,7 @@ const RECONNECT_POLL_MS = 50
 /** Private handoff for an expired poll acknowledgement; external callers get undefined. */
 const POLL_ACK_EXPIRED = Symbol('pollAckExpired')
 let handingOffPollAck = false
-/** Reply index of the latest generic reconnect resend per action. */
+/** Reply index and count of the latest generic reconnect resend per action. */
 const latestGenericResends = new WeakMap()
 
 export async function waitForPacedResponse(read, deadlineAt, {
@@ -124,7 +124,11 @@ export function resendPacedChatsAfterReconnect(pending, { send, phase, gateway }
     action.attempts++
     action.reconnectResends ??= []
     action.reconnectResends.push({ phase, gateway, dispatchAt })
-    latestGenericResends.set(action, { dispatchAt, replyIndex })
+    latestGenericResends.set(action, {
+      dispatchAt,
+      replyIndex,
+      count: (latestGenericResends.get(action)?.count ?? 0) + 1,
+    })
     count++
   }
   return count
@@ -175,17 +179,17 @@ export async function runPacedChat(action, {
    * Adopt an attempt that a reconnect sent outside this loop's control.
    * Returns undefined when no resend happened, null when the window closed.
    */
-  const syncOutOfBandReconnect = (attemptsBefore, resendsBefore) => {
-    if ((action.attempts ?? 0) <= attemptsBefore && (action.reconnectResends?.length ?? 0) <= resendsBefore) return undefined
+  const syncOutOfBandReconnect = (attemptsBefore, genericResendsBefore) => {
+    const latest = latestGenericResends.get(action)
+    if ((action.attempts ?? 0) <= attemptsBefore && (latest?.count ?? 0) <= genericResendsBefore) return undefined
     clearPollAck?.()
     clearPollAck = undefined
     const resumed = apply({ type: 'resume', at: now() })
     if (!resumed.dispatch) return null
-    const latest = latestGenericResends.get(action)
-    const lastResend = action.reconnectResends?.at(-1)
-    if (latest !== undefined && latest.dispatchAt === lastResend?.dispatchAt) {
+    if ((latest?.count ?? 0) > genericResendsBefore) {
       return { dispatchAt: latest.dispatchAt, replyIndex: latest.replyIndex }
     }
+    const lastResend = action.reconnectResends?.at(-1)
     return { dispatchAt: lastResend?.dispatchAt ?? now(), replyIndex: action.replies.length }
   }
   const read = (attempt, deadlineAt) => waitForResponse(() => {
@@ -271,7 +275,7 @@ export async function runPacedChat(action, {
 
     for (;;) {
       const attemptsBefore = action.attempts ?? 0
-      const resendsBefore = action.reconnectResends?.length ?? 0
+      const genericResendsBefore = latestGenericResends.get(action)?.count ?? 0
       const deadlineAt = effectiveCeiling(
         delivery.state === 'queued_on_server' ? delivery.deadlineAt : attempt.dispatchAt + CHAT_CONFIRMATION_TIMEOUT_MS,
       )
@@ -281,9 +285,9 @@ export async function runPacedChat(action, {
         return delivery
       }
       const outOfBand = (action.attempts ?? 0) > attemptsBefore
-        || (action.reconnectResends?.length ?? 0) > resendsBefore
+        || (latestGenericResends.get(action)?.count ?? 0) > genericResendsBefore
       if (reply === undefined || reply?.status === 'disconnected' || (reply?.status === 'retry' && outOfBand)) {
-        const synced = syncOutOfBandReconnect(attemptsBefore, resendsBefore)
+        const synced = syncOutOfBandReconnect(attemptsBefore, genericResendsBefore)
         if (synced === null) return delivery
         if (synced !== undefined) {
           attempt = synced
@@ -329,7 +333,7 @@ export async function runPacedChat(action, {
       clearPollAck?.()
       clearPollAck = undefined
       const backoffAttemptsBefore = action.attempts ?? 0
-      const backoffResendsBefore = action.reconnectResends?.length ?? 0
+      const backoffResendsBefore = latestGenericResends.get(action)?.count ?? 0
       const waitMs = stopAt === undefined ? step.delayMs : Math.min(step.delayMs, Math.max(0, stopAt - now()))
       if (waitMs > 0) await pause(waitMs)
       if (confirmed(action)) {
