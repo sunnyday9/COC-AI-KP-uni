@@ -401,6 +401,15 @@ export class RoomService {
 
   isShuttingDown(): boolean { return this.shuttingDown }
 
+  isDisposed(): boolean { return this.disposed }
+
+  /** Ensure a leased worker still owns this room before running or accepting a client command. */
+  assertWorkerOwnsRoom(): void {
+    if (this.shuttingDown || (this.workerLease && (this.disposed || getRoom(this.roomId) !== this))) {
+      throw new roomStorage.RoomWorkerBusyError()
+    }
+  }
+
   /** No turn or client action is in flight, so a worker can hand the room back cleanly. */
   isIdle(): boolean {
     return !this.turnFlushing && !this.openingInFlight && this.queuedClientActions === 0 && this.turnTimer === null
@@ -796,11 +805,13 @@ export class RoomService {
 
   /** Check membership and persist the receipt in the same room command slot. */
   queuePlayerChat(userId: number, content: string, clientActionId?: string): Promise<RoomActionResult> | null {
-    if (this.shuttingDown) return Promise.reject(new roomStorage.RoomWorkerBusyError())
+    if (this.shuttingDown || (this.workerLease && (this.disposed || getRoom(this.roomId) !== this))) {
+      return Promise.reject(new roomStorage.RoomWorkerBusyError())
+    }
     // Legacy frames have no replay key. Keep their echoes and give each submission a server-side identity.
     const actionId = clientActionId ?? 'legacy:' + crypto.randomUUID()
     return this.enqueueClientAction(() => withRoomCommand(this.roomId, async () => {
-      if (this.shuttingDown) throw new roomStorage.RoomWorkerBusyError()
+      this.assertWorkerOwnsRoom()
       if (this.disposed || getRoom(this.roomId) !== this) {
         return { status: 'retry', code: 'room_inactive', error: '房间尚未连接，请重新进入后重试。' }
       }
@@ -1761,7 +1772,9 @@ export class RoomService {
     snapshot.seq = this.seq + events.length
     const stagedEvents = events.map((event, index) => ({ seq: this.seq + index + 1, event }))
     if (!await this.writeSnapshot(snapshot, actions, stagedEvents, turn, mutation)) {
-      throw new Error('Room was disposed before its checkpoint could commit')
+      throw this.workerLease
+        ? new roomStorage.RoomLeaseLostError()
+        : new Error('Room was disposed before its checkpoint could commit')
     }
     install()
     for (const event of events) this.emit(event)
@@ -2016,7 +2029,7 @@ async function materializeRoom(
       if (workerLease) await roomStorage.releaseRoomLease(roomId, workerLease).catch(() => {})
       throw error
     }
-    if (signal?.aborted || workerShutdownDraining) {
+    if (signal?.aborted || workerShutdownDraining || (workerLease && room.isDisposed())) {
       room.dispose()
       if (workerLease) await roomStorage.releaseRoomLease(roomId, workerLease).catch(() => {})
       throw new roomStorage.RoomWorkerBusyError()
@@ -2720,7 +2733,8 @@ function activateRoomForMember(
     if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     const active = getRoom(roomId)
     if (active && (!active.workerLease || await active.renewWorkerLease())) {
-      if (signal?.aborted || workerShutdownDraining || active.isShuttingDown()) throw new roomStorage.RoomWorkerBusyError()
+      if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+      active.assertWorkerOwnsRoom()
       if (!recover) active.beginOpeningIfPending()
       return active
     }
@@ -2731,6 +2745,8 @@ function activateRoomForMember(
       const room = await materializeRoom(roomId, userId, username, undefined, recover, signal)
       // A member may have been removed while this process waited for a lease.
       if (room.workerLease && !await roomStorage.isRoomMember(roomId, userId)) return null
+      if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+      room.assertWorkerOwnsRoom()
       if (!recover || !room.getKpSetupRequired()) room.beginOpeningIfPending()
       return room
     } finally {

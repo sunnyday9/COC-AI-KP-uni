@@ -47,7 +47,7 @@ const commandHandlers = {
     if (!hasRoomCapacity(roomId)) throw new RoomRelayUnavailable()
     const room = await joinRoom(roomId, userId, 'user_' + userId)
     if (!room) return null
-    if (room.isShuttingDown()) throw new RoomWorkerBusyError()
+    room.assertWorkerOwnsRoom()
     const snapshot = room.snapshot()
     const kpTurnPending = snapshot.phase === 'playing' && !snapshot.kpSetupRequired && !snapshot.kpPauseReason &&
       (snapshot.pendingTurnMessages?.length ?? 0) > 0
@@ -58,15 +58,17 @@ const commandHandlers = {
     if (!hasRoomCapacity(roomId)) return busy
     const room = await joinRoom(roomId, userId, 'user_' + userId)
     if (!room) return notMember
+    room.assertWorkerOwnsRoom()
     return await room.queuePlayerChat(userId, content, actionId) ?? busy
   },
   async retry(userId: number, roomId: string) {
     if (!await isMemberWhileActive(userId, roomId)) return false
     const room = await joinRoom(roomId, userId, 'user_' + userId)
     if (!room) return false
-    if (room.isShuttingDown()) throw new RoomWorkerBusyError()
+    room.assertWorkerOwnsRoom()
     return await room.enqueueClientAction(() => {
-      if (room.isShuttingDown() || isWorkerShutdownDraining()) throw new RoomWorkerBusyError()
+      if (isWorkerShutdownDraining()) throw new RoomWorkerBusyError()
+      room.assertWorkerOwnsRoom()
       return room.retryKpTurn(userId)
     }) ?? false
   },

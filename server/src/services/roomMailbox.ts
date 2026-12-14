@@ -5,7 +5,7 @@ import { getPostgresPool, inPostgresTransaction, postgresError } from '../db/pos
 import { CapacityError } from '../utils/errors.js'
 import { logger } from '../utils/logging.js'
 import { durableChatWindowMs } from '../../../shared/constants/chatRetryMachine.js'
-import { claimNextRoomCommand, RoomWorkerBusyError, type ClaimedRoomCommand } from './roomStorage.js'
+import { claimNextRoomCommand, RoomLeaseLostError, RoomWorkerBusyError, type ClaimedRoomCommand } from './roomStorage.js'
 
 /** Gateway transport wait for a room command. */
 export const ROOM_RELAY_WAIT_MS = 2_500
@@ -412,7 +412,7 @@ async function executeClaim(
   } catch (error) {
     logger.warn('Relayed room command failed', { error: postgresError(error).message })
     if (row.presence_loss) return // A worker can reclaim the durable intent.
-    if (error instanceof RoomWorkerBusyError && row.action_id !== null) {
+    if (error instanceof RoomLeaseLostError || (error instanceof RoomWorkerBusyError && row.action_id !== null)) {
       await pool.query(
         'UPDATE room_commands SET claimed_by = NULL, claim_expires_at = NULL' +
         ' WHERE request_id = $1 AND claimed_by = $2 AND result IS NULL',
