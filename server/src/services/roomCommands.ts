@@ -1,4 +1,4 @@
-import { ROOM_RUNTIME } from '../config.js'
+import { ROOM_RUNTIME, ROOM_WORKER_FAILOVER_ENABLED } from '../config.js'
 import type { RoomActionResult } from '../../../shared/types/room.js'
 import {
   enqueueDurableRoomChat, RoomRelayUnavailable, ROOM_RELAY_WAIT_MS, sendRoomCommand,
@@ -44,7 +44,9 @@ const commandHandlers = {
   delete: deleteRoomAsOwner,
   async snapshot(userId: number, roomId: string) {
     if (!await isMemberWhileActive(userId, roomId)) return null
-    if (!hasRoomCapacity(roomId)) throw new RoomRelayUnavailable()
+    if (!hasRoomCapacity(roomId)) {
+      throw ROOM_WORKER_FAILOVER_ENABLED ? new RoomWorkerBusyError() : new RoomRelayUnavailable()
+    }
     const room = await joinRoom(roomId, userId, 'user_' + userId)
     if (!room) return null
     room.assertWorkerOwnsRoom()
@@ -55,9 +57,12 @@ const commandHandlers = {
   },
   async chat(userId: number, roomId: string, content: string, actionId?: string): Promise<RoomActionResult> {
     if (!await isMemberWhileActive(userId, roomId)) return notMember
-    if (!hasRoomCapacity(roomId)) return busy
+    if (!hasRoomCapacity(roomId)) {
+      if (ROOM_WORKER_FAILOVER_ENABLED) throw new RoomWorkerBusyError()
+      return busy
+    }
     const room = await joinRoom(roomId, userId, 'user_' + userId)
-    if (!room) return notMember
+    if (!room) return hasRoomCapacity(roomId) ? notMember : busy
     room.assertWorkerOwnsRoom()
     return await room.queuePlayerChat(userId, content, actionId) ?? busy
   },

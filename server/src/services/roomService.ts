@@ -2745,7 +2745,10 @@ function activateRoomForMember(
       return active
     }
     if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
-    if (!hasRoomCapacity(roomId)) return null
+    if (!hasRoomCapacity(roomId)) {
+      if (ROOM_WORKER_FAILOVER_ENABLED) throw new roomStorage.RoomWorkerBusyError()
+      return null
+    }
     roomsActivating.add(roomId)
     try {
       const room = await materializeRoom(roomId, userId, username, undefined, recover, signal)
