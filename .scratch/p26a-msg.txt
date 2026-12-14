@@ -1,0 +1,12 @@
+fix(dossier): P26a gap span 不再吞掉紧随其后的被覆盖段（coverageGaps closeGap 修正）
+
+`closeGap(b.end)` 在遇到被覆盖块时把该块整体算进上一段缺口 → gapChars/gapPct
+系统性偏高。改为在最后一个未覆盖块处收口（closeGap(open.end)）。
+
+实测 10 篇缓存档案重算：gapPct 普遍高估 6–11 个百分点（-营 31.8→20.3、
+巫 65.8→52.5、火焰 73.9→62.6、模组集 67.1→60.9），spans 数不变。这解释了
+P20/P24 报告里"缺失比例偏高"的一部分。
+
+新增回归测试（缺口段后紧跟被覆盖段：span.chars 精确等于缺口段长度，
+gapPct 不再把覆盖段算作缺失）。
+(experiment: dossier-workflow P26a)

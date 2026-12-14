@@ -1,0 +1,15 @@
+{
+  "host": "opencode.ai",
+  "model": "glm-5.2",
+  "status": 400,
+  "returnedText": false,
+  "finishReason": null,
+  "messageFields": [],
+  "messagePreview": "",
+  "completionTokens": null,
+  "error": {
+    "code": null,
+    "type": "MissingSessionID",
+    "message": "Request is missing x-opencode-session and cannot be routed efficiently. Please see https://opencode.ai/docs/go/#where-can-i-use-it"
+  }
+}

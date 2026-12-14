@@ -1,0 +1,6 @@
+fix(dossier): P27g PREFETCH_TRACE 自动建父目录（此前相对路径缺失目录 → 静默丢失追踪）
+
+server 子进程 cwd 为 server/，相对路径（training/eval/reports/…）下父目录不存在，
+appendFileSync 抛错被 catch 吞掉 → 整轮追踪静默为空。改为 mkdirSync(dirname, recursive)
+后再写。首跑（P27f）追踪因此缺失，数据从 wire 采样补齐。
+(experiment: dossier-workflow P27g)

@@ -1,0 +1,7 @@
+{
+  "ok": true,
+  "endpointHost": "api.commandcode.ai",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "contentChars": 0,
+  "toolCalls": 0
+}

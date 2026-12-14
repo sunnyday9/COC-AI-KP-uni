@@ -1,0 +1,110 @@
+{
+  "url": "https://api.github.com/repos/Kaggle/kaggle-cli/issues/821",
+  "repository_url": "https://api.github.com/repos/Kaggle/kaggle-cli",
+  "labels_url": "https://api.github.com/repos/Kaggle/kaggle-cli/issues/821/labels{/name}",
+  "comments_url": "https://api.github.com/repos/Kaggle/kaggle-cli/issues/821/comments",
+  "events_url": "https://api.github.com/repos/Kaggle/kaggle-cli/issues/821/events",
+  "html_url": "https://github.com/Kaggle/kaggle-cli/issues/821",
+  "id": 3218811340,
+  "node_id": "I_kwDOBxWSx86_2ynM",
+  "number": 821,
+  "title": "How to enable GPU T4 x 2 in API?",
+  "user": {
+    "login": "Vander-Bilt",
+    "id": 180902934,
+    "node_id": "U_kgDOCshcFg",
+    "avatar_url": "https://avatars.githubusercontent.com/u/180902934?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/Vander-Bilt",
+    "html_url": "https://github.com/Vander-Bilt",
+    "followers_url": "https://api.github.com/users/Vander-Bilt/followers",
+    "following_url": "https://api.github.com/users/Vander-Bilt/following{/other_user}",
+    "gists_url": "https://api.github.com/users/Vander-Bilt/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/Vander-Bilt/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/Vander-Bilt/subscriptions",
+    "organizations_url": "https://api.github.com/users/Vander-Bilt/orgs",
+    "repos_url": "https://api.github.com/users/Vander-Bilt/repos",
+    "events_url": "https://api.github.com/users/Vander-Bilt/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/Vander-Bilt/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "labels": [
+    {
+      "id": 815803968,
+      "node_id": "MDU6TGFiZWw4MTU4MDM5Njg=",
+      "url": "https://api.github.com/repos/Kaggle/kaggle-cli/labels/bug",
+      "name": "bug",
+      "color": "d73a4a",
+      "default": true,
+      "description": "Something isn't working"
+    }
+  ],
+  "state": "closed",
+  "locked": false,
+  "assignees": [
+
+  ],
+  "milestone": null,
+  "comments": 21,
+  "created_at": "2025-07-10T10:38:29Z",
+  "updated_at": "2026-08-16T00:04:51Z",
+  "closed_at": "2026-02-03T17:19:05Z",
+  "assignee": null,
+  "author_association": "NONE",
+  "issue_field_values": [
+
+  ],
+  "type": null,
+  "active_lock_reason": null,
+  "sub_issues_summary": {
+    "total": 0,
+    "completed": 0,
+    "percent_completed": 0
+  },
+  "issue_dependencies_summary": {
+    "blocked_by": 0,
+    "total_blocked_by": 0,
+    "blocking": 0,
+    "total_blocking": 0
+  },
+  "body": "kaggle-api is great. \nBut how to enable GPU T4 x 2 in API?",
+  "closed_by": {
+    "login": "stevemessick",
+    "id": 8518285,
+    "node_id": "MDQ6VXNlcjg1MTgyODU=",
+    "avatar_url": "https://avatars.githubusercontent.com/u/8518285?v=4",
+    "gravatar_id": "",
+    "url": "https://api.github.com/users/stevemessick",
+    "html_url": "https://github.com/stevemessick",
+    "followers_url": "https://api.github.com/users/stevemessick/followers",
+    "following_url": "https://api.github.com/users/stevemessick/following{/other_user}",
+    "gists_url": "https://api.github.com/users/stevemessick/gists{/gist_id}",
+    "starred_url": "https://api.github.com/users/stevemessick/starred{/owner}{/repo}",
+    "subscriptions_url": "https://api.github.com/users/stevemessick/subscriptions",
+    "organizations_url": "https://api.github.com/users/stevemessick/orgs",
+    "repos_url": "https://api.github.com/users/stevemessick/repos",
+    "events_url": "https://api.github.com/users/stevemessick/events{/privacy}",
+    "received_events_url": "https://api.github.com/users/stevemessick/received_events",
+    "type": "User",
+    "user_view_type": "public",
+    "site_admin": false
+  },
+  "reactions": {
+    "url": "https://api.github.com/repos/Kaggle/kaggle-cli/issues/821/reactions",
+    "total_count": 1,
+    "+1": 1,
+    "-1": 0,
+    "laugh": 0,
+    "hooray": 0,
+    "confused": 0,
+    "heart": 0,
+    "rocket": 0,
+    "eyes": 0
+  },
+  "timeline_url": "https://api.github.com/repos/Kaggle/kaggle-cli/issues/821/timeline",
+  "performed_via_github_app": null,
+  "state_reason": "completed",
+  "pinned_comment": null
+}

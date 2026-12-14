@@ -1,0 +1,28 @@
+fix(dossier): 残档不再静默放行——分节重试加固 + 低覆盖开局门闩（#55）
+
+#55：同一剧本两次生成 2 场景/3% vs 18 场景/56.2%，残档照常落盘可开局
+（事实无优势 + 延迟劣化 70%），质量警告只记录不阻断。
+
+生成期（分节解析失败重试加固）：
+- chatForRag 抛错（上游 400/503/超时）此前直接逃出内层循环零重试，现纳入
+  重试预算（每节最多 4 次尝试，parse 失败与抛错同口径）；
+- 第 3/4 次尝试 maxTokens 16k→32k：temp=0 下原样重发近似复现同一截断
+  （生成 A 三节 4 次重发全灭），抬上限沿用 8k→16k 的先例；端点拒绝更大值
+  则计入失败，不劣于现状；
+- 降级语义不变：重试耗尽仍失败 → 该节计入 failedBatches，部分档案照常产出。
+
+产物期（低覆盖产物不静默放行）：
+- assessDossier 新增 degraded 判定：coveragePct < DOSSIER_MIN_COVERAGE_PCT(30)
+  且剧本 >5000 字符（小剧本不判，避免"重生成也过不了"死循环；阈值常量钉单测）；
+- quality 快照 {coveragePct, degraded, failedBatches, at} 随档案落盘，
+  GenerateResult.degraded / 档案清单（GET /api/dossier）透传；
+- 开局门闩：startRoom dossier 分支与 createSoloRoom（solo 出生即 playing，
+  A/B harness 走的正是它）在「已生成」检查后调 dossierDegradedNotice，
+  命中则 409 conflict 提示重新生成——与「尚未生成档案」两条 409 文案严格分开；
+  旧档案退回 .gaps.json 缺口比兜底估算（仅当前算法版本，v1 偏高宁放行）；
+- createSoloRoom 同步改 async（route .then 链，既有调用点补 await）。
+
+验证：server 764 绿(+17 用例)/client 112 绿/training 48 绿/双端 tsc 净
+（training eval/lib 存量披露）/e2e dossier.journey 7/7；真实验证——
+无知的幸福_20231101.pdf 重新生成 19 分钟：20 场景/coveragePct 54.7%/
+degraded=false 显式落盘，solo 开局门闩放行（残档对照见票 #55 证据）。

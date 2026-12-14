@@ -1,0 +1,18 @@
+{
+  "startedAt": "2026-09-28T16:31:35.187Z",
+  "provider": "Command Code",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "realStory": "test-agent/fixtures/black-campus.txt",
+  "mockAi": false,
+  "journeys": {},
+  "providerHost": "api.commandcode.ai",
+  "realProvider": true,
+  "storyId": "black-campus.txt",
+  "storyBytes": 6081,
+  "status": "failed",
+  "error": {
+    "name": "Error",
+    "message": "Solo create failed: HTTP 409 {\"error\":\"该剧本缺少可用的剧透保护锚点，请先重新生成档案后再开局\"}"
+  },
+  "completedAt": "2026-09-28T16:32:44.001Z"
+}

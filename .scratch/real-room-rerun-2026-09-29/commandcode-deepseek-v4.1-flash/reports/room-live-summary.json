@@ -1,0 +1,45 @@
+{
+  "startedAt": "2026-09-28T16:41:54.975Z",
+  "provider": "Command Code",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "realStory": "test-agent/fixtures/black-campus.txt",
+  "mockAi": false,
+  "journeys": {
+    "solo": {
+      "roomId": "room_53dbaa71",
+      "startGateHttp": 200,
+      "phase": "playing",
+      "openingSeq": 2,
+      "playerSeq": 4,
+      "kpSeq": 6,
+      "kpReplyChars": 594,
+      "persisted": true,
+      "systemEvents": [
+        "场景切换: 校长办公室",
+        "侦查检定(常规) d100: 6 / 目标≤65 → 极难成功",
+        "获得线索: 办公桌上摊开的学生档案并非完整——去年春天前后的一整段花名册页脚被整齐裁去，断口很平整，像用尺子压着撕的。多处名册末尾重复出现同一个手写批注缩写（形如\"Y.M.\"），标注在几个孩子名字旁。档案里没有一处提及\"西翼\"，但住宿区的分布草图却把西翼画得比东翼更宽，且学生宿舍紧贴着校园最深处的那堵围墙。"
+      ]
+    },
+    "multiplayer": {
+      "roomId": "room_cc05ae63",
+      "memberCount": 2,
+      "startGateHttp": 200,
+      "openingSeq": 2,
+      "memberSawOpening": true,
+      "playerSeq": 4,
+      "kpSeq": 5,
+      "kpReplyChars": 727,
+      "sameReplyToBoth": true,
+      "persisted": true
+    }
+  },
+  "providerHost": "api.commandcode.ai",
+  "realProvider": true,
+  "storyId": "black-campus.txt",
+  "storyBytes": 6081,
+  "dossierAttempts": 1,
+  "dossierProviderRetries": [],
+  "dossierGate409Retries": [],
+  "status": "passed",
+  "completedAt": "2026-09-28T16:44:42.539Z"
+}

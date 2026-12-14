@@ -1,0 +1,8 @@
+chore(eval): P25 A/B 汇总脚本 + ab-compare 档案文件路径修复
+
+- ab-runtime-summary.mjs：从 wire 回填内容统计 verify_original 调用数/命中/未取得/
+  剧透层标注，并打印房间级延迟与对局内事实问（P10 次要口径）对照表。
+- ab-compare.mjs：dossier JSON 查找改为同时试原始 id 与 sanitizeScriptId 结果——
+  此前只试 `${storyId}.json`，服务端实际落盘 `<sanitized>.json`，导致档案房
+  注入 token 恒 0（P25 首跑即此 bug）；另加 rec.verifyResults 捕获查证工具回填原文。
+(experiment: dossier-workflow P25d)

@@ -1,0 +1,56 @@
+{
+  "inspectedAt": "2026-09-28T20:18:00.306Z",
+  "dataDir": "C:\\Users\\ZIXUAN~1\\AppData\\Local\\Temp\\aw-BUqYbw\\data",
+  "rows": [
+    {
+      "userId": 1,
+      "protocol": "openai_chat",
+      "baseHost": "api.commandcode.ai",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "apiKeyPresent": true,
+      "apiKeyMatchesCommandCodeConfig": true,
+      "keyChars": 93,
+      "maxTokens": 4096
+    },
+    {
+      "userId": 2,
+      "protocol": "openai_chat",
+      "baseHost": "api.commandcode.ai",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "apiKeyPresent": true,
+      "apiKeyMatchesCommandCodeConfig": true,
+      "keyChars": 93,
+      "maxTokens": 4096
+    },
+    {
+      "userId": 3,
+      "protocol": "openai_chat",
+      "baseHost": "api.commandcode.ai",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "apiKeyPresent": true,
+      "apiKeyMatchesCommandCodeConfig": true,
+      "keyChars": 93,
+      "maxTokens": 4096
+    },
+    {
+      "userId": 4,
+      "protocol": "openai_chat",
+      "baseHost": "api.commandcode.ai",
+      "model": "deepseek/deepseek-v4.1-flash",
+      "apiKeyPresent": true,
+      "apiKeyMatchesCommandCodeConfig": true,
+      "keyChars": 93,
+      "maxTokens": 4096
+    },
+    {
+      "userId": 5,
+      "protocol": "openai_chat",
+      "baseHost": null,
+      "model": "",
+      "apiKeyPresent": false,
+      "apiKeyMatchesCommandCodeConfig": false,
+      "keyChars": 0,
+      "maxTokens": 2048
+    }
+  ]
+}

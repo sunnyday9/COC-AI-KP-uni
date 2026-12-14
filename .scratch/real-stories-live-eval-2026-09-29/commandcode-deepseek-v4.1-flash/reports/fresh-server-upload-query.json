@@ -1,0 +1,10 @@
+{
+  "endpointHost": "api.commandcode.ai",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "uploadStatus": 200,
+  "uploadOk": true,
+  "chatStatus": 200,
+  "contentChars": 0,
+  "error": null,
+  "uploadResponseChars": 63
+}

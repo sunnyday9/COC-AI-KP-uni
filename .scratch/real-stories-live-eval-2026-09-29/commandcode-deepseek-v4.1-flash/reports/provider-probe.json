@@ -1,0 +1,4 @@
+{
+  "directProviderRequest": "HTTP 200 from https://api.commandcode.ai/provider/v1/chat/completions",
+  "directOpenAiSdkWithSafeOutboundFetch": "HTTP 200; model deepseek/deepseek-v4.1-flash; 3-char completion"
+}

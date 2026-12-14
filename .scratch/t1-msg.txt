@@ -1,0 +1,14 @@
+feat(rag): M1-T1 服务端递归语义切块器（纯函数，带字符偏移）
+
+索引从"客户端切好块上传"改为"服务端自读自切"的地基（spec #44 / ADR-0007）。
+
+- `chunkStoryText(text, opts)`：递归层级 标题（Markdown `#`）→ 段落（空行）→ 句末标点
+  （。！？含收尾引号），逐级下沉直到 ≤ 目标长度（缺省 800 字符 / 重叠 100）；
+  无句末标点的超长串走硬切兜底。
+- 每块带 `start` 字符偏移：`text.slice(start, start + content.length) === content`
+  （spec 断言在测试里对三种语料逐块验证）；偏移供后续场景归属与原文还原使用。
+- 超短片段（< minChunkChars）并入相邻块；CRLF / 连续空行 / 全空白输入均已覆盖。
+- 产出形状对齐索引输入契约（`ChunkerChunkInput`，索引编排按序补 id）。
+
+测试：14 例（基本契约 5 / 递归层级 5 / 边界健壮性 4），全绿；server 592 绿、tsc 净。
+(experiment: dossier-workflow M1-T1)

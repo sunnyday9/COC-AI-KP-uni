@@ -1,0 +1,428 @@
+{
+  "schemaVersion": 1,
+  "createdAt": "2026-09-28T08:00:00.357Z",
+  "endpoint": {
+    "baseUrl": "https://api.commandcode.ai/provider/v1",
+    "model": "deepseek/deepseek-v4.1-flash",
+    "temperature": 0.7,
+    "maxTokens": 2048
+  },
+  "sampleCount": 57,
+  "judgedCount": 57,
+  "formatRate": 0.7543859649122807,
+  "verdictRate": 0.6140350877192983,
+  "failureBreakdown": {
+    "no_tool_call": 8,
+    "wrong_tool": 7,
+    "bad_args": 7
+  },
+  "failures": [
+    {
+      "id": "adjust-hp-12",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: adjust_hp）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "major-wound-dying-14",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: apply_major_wound）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "first-aid-15",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: first_aid）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "first-aid-fail-16",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: first_aid）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "medicine-17",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: medicine）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "opposed-dodge-20",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: melee_attack；期望其一: opposed_check）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "opposed-social-21",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 opposed_check: {\"sideAValue\":55,\"sideBValue\":40,\"tieBreaker\":\"attacker\"}；差异: tieBreaker: 期望 \"attacker\" 实际 \"defender\"",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "opposed-assist-22",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 opposed_check: {\"sideAValue\":65,\"sideABonusDice\":1,\"sideBValue\":40,\"tieBreaker\":\"attacker\"}；差异: sideAValue: 期望 65 实际 60；缺参数 sideABonusDice；tieBreaker: 期望 \"attacker\" 实际 \"defender\"",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "ranged-long-27",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 ranged_attack: {\"skillName\":\"步枪\",\"skillValue\":45,\"difficulty\":\"hard\",\"damageExpr\":\"2d6\",\"targetIsInvestigator\":false,\"isImpaling\":true}；差异: difficulty: 期望 \"hard\" 实际 \"regular\"",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "ranged-npc-28",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 ranged_attack: {\"skillName\":\"手枪\",\"skillValue\":45,\"damageExpr\":\"1d8\",\"targetIsInvestigator\":true}；差异: skillName: 期望 \"手枪\" 实际 \"射击\"",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "clue-freeform-31",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: skill_check；期望其一: grant_clue）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "inspiration-hard-37",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: inspiration_check）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "inspiration-extreme-38",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: skill_check；期望其一: inspiration_check）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "cast-repeat-40",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: adjust_mp, adjust_san；期望其一: cast_spell）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "adjust-mp-41",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: adjust_mp）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "chase-start-45",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 chase_turn: {\"participants\":[{\"name\":\"林逸\",\"mov\":8},{\"name\":\"教徒\",\"mov\":7}],\"map\":[{\"id\":\"鱼市\"}],\"actions\":[{\"name\":\"林逸\",\"action\":\"move\"}],\"speedChecksDone\":true}；差异: participants: 期望 [{\"name\":\"林逸\",\"mov\":8},{\"name\":\"教徒\",\"mov\":7}] 实际 [{\"name\":\"林逸\",\"mov\":8,\"dex\":70,\"actionPoints\":1,\"location\":\"悬崖小径\"},{\"name\":\"教徒\",\"mov\":8,\"dex\":55,\"actionPoints\":1,\"location\":\"鱼市\"}]",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "chase-hazard-46",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: skill_check；期望其一: chase_turn）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "chase-attack-47",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: melee_attack；期望其一: chase_turn）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "env-fire-49",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: environment_damage）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "multi-characterId-53",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 skill_check: {\"skillName\":\"侦查\",\"skillValue\":65,\"characterId\":\"char_lin\"}；差异: 缺参数 characterId",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "multi-two-actions-54",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 skill_check: {\"skillName\":\"侦查\",\"skillValue\":65,\"characterId\":\"char_lin\"}；差异: 缺参数 characterId",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "narr-routine-55",
+      "category": "wrong_tool",
+      "detail": "纯叙事情境不应调用工具，实际调用了: skill_check",
+      "formatOk": true,
+      "verdictOk": false
+    }
+  ],
+  "perTool": [
+    {
+      "tool": "adjust_hp",
+      "samples": 2,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "adjust_mp",
+      "samples": 1,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "adjust_san",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "apply_major_wound",
+      "samples": 2,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "cast_spell",
+      "samples": 2,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "chase_turn",
+      "samples": 3,
+      "formatPass": 1,
+      "verdictPass": 0
+    },
+    {
+      "tool": "development_phase",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "end_game",
+      "samples": 2,
+      "formatPass": 2,
+      "verdictPass": 2
+    },
+    {
+      "tool": "environment_damage",
+      "samples": 4,
+      "formatPass": 3,
+      "verdictPass": 3
+    },
+    {
+      "tool": "first_aid",
+      "samples": 2,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "grant_clue",
+      "samples": 3,
+      "formatPass": 2,
+      "verdictPass": 2
+    },
+    {
+      "tool": "inspiration_check",
+      "samples": 3,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "medicine",
+      "samples": 1,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "melee_attack",
+      "samples": 3,
+      "formatPass": 3,
+      "verdictPass": 3
+    },
+    {
+      "tool": "opposed_check",
+      "samples": 4,
+      "formatPass": 3,
+      "verdictPass": 1
+    },
+    {
+      "tool": "ranged_attack",
+      "samples": 3,
+      "formatPass": 3,
+      "verdictPass": 1
+    },
+    {
+      "tool": "read_tome",
+      "samples": 3,
+      "formatPass": 3,
+      "verdictPass": 3
+    },
+    {
+      "tool": "reset_day",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "roll_dice",
+      "samples": 3,
+      "formatPass": 3,
+      "verdictPass": 3
+    },
+    {
+      "tool": "san_check",
+      "samples": 3,
+      "formatPass": 3,
+      "verdictPass": 3
+    },
+    {
+      "tool": "skill_check",
+      "samples": 9,
+      "formatPass": 9,
+      "verdictPass": 7
+    },
+    {
+      "tool": "spend_luck",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "transition_scene",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "trigger_insanity",
+      "samples": 2,
+      "formatPass": 2,
+      "verdictPass": 2
+    }
+  ],
+  "toolCoverage": [
+    {
+      "tool": "skill_check",
+      "covered": true
+    },
+    {
+      "tool": "opposed_check",
+      "covered": true
+    },
+    {
+      "tool": "san_check",
+      "covered": true
+    },
+    {
+      "tool": "roll_dice",
+      "covered": true
+    },
+    {
+      "tool": "adjust_hp",
+      "covered": true
+    },
+    {
+      "tool": "first_aid",
+      "covered": true
+    },
+    {
+      "tool": "adjust_san",
+      "covered": true
+    },
+    {
+      "tool": "adjust_mp",
+      "covered": true
+    },
+    {
+      "tool": "medicine",
+      "covered": true
+    },
+    {
+      "tool": "spend_luck",
+      "covered": true
+    },
+    {
+      "tool": "transition_scene",
+      "covered": true
+    },
+    {
+      "tool": "grant_clue",
+      "covered": true
+    },
+    {
+      "tool": "end_game",
+      "covered": true
+    },
+    {
+      "tool": "trigger_insanity",
+      "covered": true
+    },
+    {
+      "tool": "apply_major_wound",
+      "covered": true
+    },
+    {
+      "tool": "reset_day",
+      "covered": true
+    },
+    {
+      "tool": "melee_attack",
+      "covered": true
+    },
+    {
+      "tool": "ranged_attack",
+      "covered": true
+    },
+    {
+      "tool": "inspiration_check",
+      "covered": true
+    },
+    {
+      "tool": "cast_spell",
+      "covered": true
+    },
+    {
+      "tool": "read_tome",
+      "covered": true
+    },
+    {
+      "tool": "chase_turn",
+      "covered": true
+    },
+    {
+      "tool": "environment_damage",
+      "covered": true
+    },
+    {
+      "tool": "development_phase",
+      "covered": true
+    }
+  ],
+  "endpointErrors": [],
+  "usage": {
+    "promptTokens": 479613,
+    "completionTokens": 28904
+  },
+  "durationMs": 492411,
+  "traceFiles": [
+    ".scratch/real-provider-retest-2026-09-28/commandcode-deepseek-v4.1-flash/traces/golden-eval-http.jsonl"
+  ]
+}

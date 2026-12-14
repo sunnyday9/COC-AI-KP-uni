@@ -1,0 +1,19 @@
+fix(rag): M1-T2 code-review 修复——mock 判定单源 / 失败不缓存 / 诊断信息 / sigmoid 钉住
+
+审查发现四条真问题，逐条修：
+
+1. **同名异义**：本模块自建 `isMockAiMode`（还接受 'true'）与 config 的唯一判定语义相左 →
+   改为从 config 导入（单源；仓库约定见 config.ts 注释）。
+2. **失败永久化**：加载失败曾把 null 写进单例 Promise，一次瞬时故障(网络/磁盘)让进程余生
+   全部降级 → 改为失败时清掉 promise（下次调用重试），并新增测试钉住"两次调用两次尝试"。
+3. **诊断信息丢失**：`modelScorer` 的 `tolist` 缺失曾静默返回空数组（错误退化为"0 scores"）→
+   改为显式抛"not tensor-like"；`loadRerankModel` 不再吞原始错误。
+4. **sigmoid 未被钉住**：冒烟断言对原始 logits 同样成立 → 补"分数值域 ∈ [0,1]"断言
+   （若误用 softmax 全 1.0 或原始 logits 会越界）。
+
+另：模型缺失路径新增两条测试（用 vi.doMock 桩掉 transformers 模块，覆盖
+`loadRerankModel → null` 的真实分支，此前只有注入 scorer 抛错一条）；MOCK_AI 测试改用
+`vi.stubEnv`（仓库先例）；删除无消费方的 `isRerankerLoaded`。
+
+测试 13 例（12 绿 + 1 冒烟 skip）；server 608 绿、tsc 净。
+(experiment: dossier-workflow M1-T2)

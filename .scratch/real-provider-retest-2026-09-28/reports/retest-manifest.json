@@ -1,0 +1,195 @@
+{
+  "generatedAt": "2026-09-28T07:14:38.199138+00:00",
+  "worktree": {
+    "branch": "main",
+    "head": "5e231ae4f6dcb4d80539c86a369c904b4e54b626",
+    "clean": false,
+    "statusCounts": {
+      "M ": 1,
+      " M": 239,
+      "??": 99
+    },
+    "scopeNote": "The rerun used the current modified worktree. No tracked project files were intentionally changed, staged, committed, or pushed by this rerun. Artifacts and helper scripts are under .scratch/real-provider-retest-2026-09-28/."
+  },
+  "runtime": {
+    "unitBuildEnvironment": "WSL Node 22.23.1",
+    "liveProviderAndPlaywright": "Windows Node 24.19.0"
+  },
+  "provider": {
+    "providerHost": "api.edgefn.net",
+    "model": "DeepSeek-V4-Flash-0731",
+    "credentialSource": "Existing local ZCode provider profile",
+    "credentialSavedToArtifacts": false,
+    "mockAiForLiveRuns": false,
+    "otherProviderAttempts": [
+      "OpenCode Go endpoint rejected chat calls because the local account lacked the required subscription entitlement.",
+      "DeepSeek V4 Pro produced only a partial run; requests later failed with insufficient balance and reasoning-mode compatibility errors."
+    ]
+  },
+  "checks": [
+    {
+      "name": "npm run test:all",
+      "status": "passed",
+      "results": {
+        "serverFiles": "89 passed, 1 skipped",
+        "serverTests": "921 passed, 2 skipped",
+        "clientFiles": "10 passed",
+        "clientTests": 115,
+        "trainingFiles": "2 passed",
+        "trainingTests": 49,
+        "trainingEvalTests": 23,
+        "totalPassed": 1108,
+        "totalSkipped": 2,
+        "totalFailed": 0
+      },
+      "log": "logs/test-all.log"
+    },
+    {
+      "name": "client TypeScript check",
+      "status": "passed",
+      "log": "logs/client-typecheck.log"
+    },
+    {
+      "name": "training TypeScript check",
+      "status": "passed",
+      "log": "logs/training-typecheck.log"
+    },
+    {
+      "name": "server build",
+      "status": "passed",
+      "log": "logs/server-build.log"
+    },
+    {
+      "name": "H5 build",
+      "status": "passed",
+      "log": "logs/build-h5.log",
+      "warning": "Dart Sass legacy JavaScript API deprecation only."
+    },
+    {
+      "name": "WeChat mini-program build",
+      "status": "passed",
+      "log": "logs/build-mp-weixin.log",
+      "warning": "Dart Sass legacy JavaScript API deprecation only."
+    },
+    {
+      "name": "mock test-agent room protocol",
+      "status": "passed",
+      "stepsPassed": 10,
+      "stepsFailed": 0,
+      "log": "logs/test-agent-mock.log"
+    },
+    {
+      "name": "mock H5 Playwright journey",
+      "status": "passed_on_retry",
+      "passed": 15,
+      "failed": 0,
+      "firstAttempt": "Failed at dossier action lookup; same journey passed on retry. Preserve logs/screenshots for both attempts.",
+      "log": "logs/h5-mock-journey.log"
+    },
+    {
+      "name": "mock rooms Playwright journey",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "log": "logs/rooms-mock-journey.log"
+    },
+    {
+      "name": "mock multiroom journey",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "log": "logs/multiroom-mock.log"
+    },
+    {
+      "name": "mock room stress",
+      "status": "passed",
+      "checksPassed": 3,
+      "checksFailed": 0,
+      "load": "50 rooms, 25 WebSocket subscriptions, 25 broadcasts; reported p95 6 ms, max 6 ms.",
+      "log": "logs/room-stress-mock.log"
+    },
+    {
+      "name": "real BYOK Playwright + API smoke",
+      "status": "passed",
+      "checks": [
+        {
+          "check": "BYOK settings save/non-disclosure / models / real chat",
+          "pass": true
+        },
+        {
+          "check": "server-side settings save and key non-disclosure",
+          "pass": true
+        },
+        {
+          "check": "Playwright UI test connection reached real provider",
+          "pass": true
+        }
+      ],
+      "playwrightChatStatus": 200,
+      "playwrightChatContent": "OK",
+      "mockAi": false,
+      "report": "reports/live-byok-playwright.json",
+      "events": "traces/playwright-live-events.jsonl",
+      "screenshot": "screenshots/live-settings-connection.png",
+      "limit": "Verified setting save, non-disclosure through GET, model listing, and live chat. Database ciphertext was not inspected."
+    },
+    {
+      "name": "real golden evaluation",
+      "status": "complete",
+      "sampleCount": 57,
+      "judgedCount": 57,
+      "endpointErrors": 0,
+      "formatPass": 43,
+      "formatRate": 0.7543859649122807,
+      "verdictPass": 35,
+      "verdictRate": 0.6140350877192983,
+      "failureBreakdown": {
+        "bad_args": 8,
+        "wrong_tool": 7,
+        "no_tool_call": 5,
+        "text_dice": 2
+      },
+      "toolCoverage": "24/24",
+      "usage": {
+        "promptTokens": 482302,
+        "completionTokens": 31274
+      },
+      "durationMs": 1066575,
+      "report": "reports/golden-eval.json",
+      "cases": "reports/golden-eval-cases.json",
+      "analysis": "reports/evaluation-analysis.md",
+      "traces": [
+        ".scratch/real-provider-retest-2026-09-28/traces/golden-eval-initial-http.jsonl",
+        ".scratch/real-provider-retest-2026-09-28/traces/golden-eval-resume-http.jsonl"
+      ]
+    },
+    {
+      "name": "real room protocol journey",
+      "status": "failed_before_gameplay",
+      "attempts": 3,
+      "failure": "Dossier generation did not complete. The selected live model returned an empty, length-truncated completion; server-side RAG LLM calls timed out at 240 seconds. The longest isolated test wait was 300 seconds.",
+      "environmentWarning": "During RAG indexing the Windows Node runtime could not load the Linux-installed win32-x64 sharp optional dependency; index returned 200 with rerank prefetch warning.",
+      "logs": [
+        "logs/test-agent-real-dossier-timeout.log",
+        "logs/test-agent-real-step-timeout.log",
+        "logs/test-agent-real-extended.log",
+        "logs/room-server-real.log"
+      ],
+      "traces": [
+        "traces/room-http-dossier-timeout.jsonl",
+        "traces/room-http-step-timeout.jsonl",
+        "traces/room-http.jsonl",
+        "traces/room-ws-frames.jsonl"
+      ]
+    }
+  ],
+  "securityAndPreservation": {
+    "configuredApiKeysFoundInArtifacts": false,
+    "authorizationAndPasswordFieldsRedacted": true,
+    "providerReasoningPayloadsRedacted": true,
+    "unrelatedCheckoutChangesPreserved": true,
+    "githubCiChecked": false,
+    "commitCreated": false
+  },
+  "artifactRoot": ".scratch/real-provider-retest-2026-09-28/"
+}

@@ -1,0 +1,17 @@
+refactor(rag): 退役 buildContext 死代码——生产装配已由 supplementService plain 模式单源（架构走查候选 5 部分）
+
+全仓 grep 核实：vectorStore.buildContext 唯一消费方是它自己的测试
+（server/src/rag/__tests__/vectorStore.spec.ts），生产检索装配已在
+ragService 以 supplementService mode:'plain' 重新实现同一概念
+（ADR-0007 检索补充层）。零生产消费方，属零涟漪死代码。
+
+- 删除 vectorStore.ts 的 buildContext 导出（含 JSDoc，共 40 行）；
+  它无专属私有 helper（仅调用公共 queryChunks，保留不动）。
+- 删除 vectorStore.spec.ts 对应用例 buildContext formats output with
+  headings（1 个用例，17 行）。
+- 其余导出（索引/检索/路径安全）与 ragService/supplementService
+  零改动。
+
+验证：npx tsc --noEmit 净；npx vitest run 77 文件 792 passed +
+1 skipped（基线 793 passed + 1 skipped，差值恰为删除的 1 个用例）。
+userGraphStore 不在本次范围，未触碰。

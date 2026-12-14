@@ -1,0 +1,24 @@
+feat(dossier): P26b 提高 verify_original 触发率——场景块覆盖提示 + 落空引导 + 事实问规则
+
+P25 观测：30 个游玩回合里查证工具只被调用 1 次，KP 偏好查档案（20 次）且从不
+主动判断"档案可能不全"——同一批问题房内 1.8 分 vs 工具直答 3.4 分。三处修复：
+
+1) 场景级覆盖度（coverageGaps.computeSceneCoverage 纯函数）：把 story 级 gap spans
+   按场景锚点区域（首锚点-300..末锚点+2500）归属，得出该场景的 region/gapChars/pct/
+   gapSpans；无锚点（纯摘要）或未知场景返回 null。
+2) buildSceneBlock 增加可选 coverage 参数 → 覆盖不足时追加一行
+   "原文收录：约 X%（另有 N 段未收录）——需要原文级细节时用 verify_original 查证"。
+   调用点（roomService.fetchDossierContext 与 scene_dossier 工具分支）传入。
+3) 档案落空引导：scene_dossier 未命中场景 / lexical_search 零命中时，回包统一追加
+   "档案可能不全——可用 verify_original 在剧本原文中查证"（renderSceneNotFound /
+   renderLexicalMiss，供单测直接断言）。
+
+配套：kpPromptService 知识源说明改为"档案没写清的具体事实（人名/地点/时间/数字）必须
+先 verify_original 查证，禁止凭印象作答"；同时修掉 baseInstructionsFor 的 rag 分支回归
+——此前直接返回 BASE_INSTRUCTIONS，字面占位符 {KNOWLEDGE_SOURCE_INSTRUCTION} 原样进了
+system prompt（P3 引入），rag 措辞恢复为 main 的历史文本。
+
+测试：coverageGaps 场景覆盖度 4 例、storyDossierService 提示/落空 1 例、新
+kpPromptWorkflow.spec 3 例（rag 不含查证工具 / dossier 齐备 / 占位符两分支都不残留）。
+server 全量 560 绿、tsc 净。
+(experiment: dossier-workflow P26b)

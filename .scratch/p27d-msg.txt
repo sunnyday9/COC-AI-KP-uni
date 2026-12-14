@@ -1,0 +1,15 @@
+fix(dossier): P27d 预取内联等待收到 15s + 超时不取消（异步预热缓存）
+
+P27 首跑实测的延迟风险：预取在 system 组装前同步等待，90s 上限直接把一个问句回合
+顶过 harness 的 240s 等待上限（该回合判失败）。修：
+
+- INLINE_TIMEOUT_MS=15s：内联只等一小段（verify_original 实测中位 22–33s），
+  命中率换延迟——超时即按"本回合不注入"处理；
+- 超时**不取消**底层 verify 调用：它继续跑完并写入 verify_original 的进程内
+  TTL 缓存（同问同场景 10 分钟），后续回合（KP 自己调用或再次触发）直接命中，
+  等效异步预热——内联超时只损失"本回合注入"，不浪费这次查证；
+- pending.catch 吞掉超时后的 late reject，避免 unhandledRejection；
+- PREFETCH_TIMEOUT_MS 保留为兜底（测试注入/未来后台模式）。
+
+测试 +2（超时后底层仍 settle；超时后 late reject 不炸）。server 578 绿、tsc 净。
+(experiment: dossier-workflow P27d)

@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>架构走查 · 第 5 轮（收敛复扫）</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
+  mermaid.initialize({ startOnLoad: true, theme: 'dark', themeVariables: { fontFamily: 'ui-sans-serif, system-ui' } });
+</script>
+<style>
+  body { background: #0b1020; color: #e2e8f0; font-family: ui-sans-serif, system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .card { background: #111a30; border: 1px solid #1e293b; border-radius: 16px; }
+  .badge { font-size: 12px; font-weight: 700; padding: 2px 10px; border-radius: 9999px; white-space: nowrap; }
+  .badge strong, .badge.strong { background: #7f1d1d; color: #fecaca; }
+  .badge.worth { background: #78350f; color: #fde68a; }
+  .badge.notw { background: #1e293b; color: #94a3b8; }
+  .code { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; background: #0b1020; border: 1px solid #1e293b; border-radius: 8px; padding: 10px 12px; color: #a5f3fc; }
+  .mermaid { background: #0b1020; border-radius: 12px; padding: 8px; }
+  h2 { scroll-margin-top: 80px; }
+  a { color: #7dd3fc; }
+</style>
+</head>
+<body class="min-h-screen">
+<div class="max-w-5xl mx-auto px-6 py-10">
+
+<header class="mb-10">
+  <h1 class="text-3xl font-black tracking-tight">架构走查 · 第 5 轮 — deepening opportunity 复扫（收敛验证）</h1>
+  <p class="mt-2 text-slate-400 text-sm">范围：server / client / training / shared / e2e / scripts（忽略 .scratch、node_modules、dist、original）。方法：fresh grep 死代码 / 孤儿导出 / 同名函数 / 导入图 + 近 60 commit 热点 + 4 条指名线索复核。基线：#57–#81 全关，HEAD f3e5b77。</p>
+  <div class="mt-4 flex flex-wrap gap-3 text-sm">
+    <span class="badge strong">Strong ×2</span>
+    <span class="badge worth">Worth exploring ×3</span>
+    <span class="badge notw">Not worth（防回锅留档）×6</span>
+  </div>
+  <p class="mt-4 text-slate-300 text-sm leading-relaxed">
+    <b>结论先行：未达 0 条，但已深度收敛。</b>候选体量 9→5→5→3→<b>5</b>，其中两条 Strong 均是「声明了但从未运转 / 零消费垂直面」类（不是新的接缝摩擦，而是残留死重），三条 WE 全部是逐字副本级小票。前 4 轮 25 刀修复面（#74 shared/types、#75 kpTurnWireShape、#76 fileNames、#63 promptMarkers、#79 骰子链、#80 Bridge、#81 继位收编）本轮逐一核验<b>全部干净</b>——消费面完整、无断链、无回潮。roomService / kpGraph / turnKnowledge / roomLedger / startGate / roomStore 等上一轮已走查热点本轮未发现新摩擦。
+  </p>
+</header>
+
+<!-- ═══════════════ S1 ═══════════════ -->
+<section class="card p-6 mb-8">
+  <h2 class="text-2xl font-bold mb-4 flex items-center gap-3">S1 · 房间 TTL 回收链从未接线：CONTEXT.md 声明了不存在的运行时行为 <span class="badge strong">Strong</span></h2>
+
+  <div class="grid md:grid-cols-2 gap-6">
+    <div>
+      <h3 class="font-bold text-blue-300 mb-2">Files</h3>
+      <ul class="text-sm text-slate-300 list-disc pl-5 space-y-1">
+        <li><code>server/src/services/roomService.ts:1215-1232</code> — <code>reapStaleRooms</code> / <code>startRoomReaper</code>（注释自称「进程启动时定期调用」）</li>
+        <li><code>server/src/services/roomService.ts:79</code>（<code>ROOM_TTL_MS</code>）、<code>:186</code>（<code>isStale()</code>）</li>
+        <li><code>server/src/app.ts</code> — 零 reap / roomService 引用（启动未接线）</li>
+        <li><code>server/src/services/roomService.ts:9</code> 头注释 — 声明「持久化：变更节流落库 + <b>TTL 回收</b> + 重连游标」</li>
+        <li><code>CONTEXT.md</code>「活跃实例」条目 — 声明「…节流落库、<b>TTL 回收</b>」</li>
+      </ul>
+      <h3 class="font-bold text-blue-300 mt-4 mb-2">Problem / 证据</h3>
+      <p class="text-sm text-slate-300 leading-relaxed">
+        全仓 grep（.ts/.vue/.mts/.mjs/.js，含测试与脚本）中 <code>startRoomReaper</code> / <code>reapStaleRooms</code> <b>零调用点</b>；
+        <code>git log -S startRoomReaper --all</code> 只有引入 commit（fbfd019，Phase B1）——<b>它自诞生起就没有被任何生产或测试代码调用过</b>。
+        <code>roomRegistry</code> 的清空路径只有 reaper（:1222）与测试重置（:1237），即生产路径上活跃实例<b>只增不减</b>、永不 <code>dispose()</code>；
+        <code>:789</code> 注释「TTL 回收重进都依赖此步」描述的恢复路径同样从未运转。
+        这是双向失实：文档（CONTEXT.md + 模块头注释）把「TTL 回收」列为活跃实例的既有行为，而实现是一段<b>从未通电的 seam</b>——接口写好了（<code>startRoomReaper(intervalMs)</code>，测试可注入间隔），adapter（app.ts 启动调用）不存在。
+      </p>
+      <h3 class="font-bold text-blue-300 mt-4 mb-2">Solution</h3>
+      <p class="text-sm text-slate-300 leading-relaxed">二选一，都极小：</p>
+      <ol class="text-sm text-slate-300 list-decimal pl-5 space-y-1 mt-1">
+        <li><b>接线</b>：app.ts 启动序列加一行 <code>startRoomReaper()</code>（自带 <code>unref</code>，测试可注入间隔），并补一条「30 分钟无活动实例被回收→重进走 restore」的单测——让文档声明的语义成真；</li>
+        <li><b>退役</b>：删 <code>reapStaleRooms</code> / <code>startRoomReaper</code> / <code>isStale</code> / <code>ROOM_TTL_MS</code> 四件套，CONTEXT.md 与头注释同步改写为「实例存活至进程重启」。</li>
+      </ol>
+      <p class="text-sm text-slate-400 mt-2">倾向接线：回收语义与「节流落库 + 重连游标」配套（闲置实例持久化最终快照后释放），是 D7/D-10 内存注册表设计的一半。</p>
+    </div>
+    <div>
+      <h3 class="font-bold text-blue-300 mb-2">Benefits</h3>
+      <ul class="text-sm text-slate-300 list-disc pl-5 space-y-1">
+        <li><b>locality</b>：不管接线还是退役，「活跃实例生命周期」的真相重新集中到 roomService 一处；</li>
+        <li><b>deletion test</b>：删四件套 → 复杂度消失（无人调用），证明它是未接线的死重；接线 → 已写好的实现立即兑付 N 处文档声明；</li>
+        <li>消灭「文档说有、跑起来没有」这类 AI 导航陷阱——这正是本系列前四轮反复清退的失实叙述类；</li>
+        <li>附带消除长时运行进程的慢内存增长面（活跃实例不释放）。</li>
+      </ul>
+      <div class="mermaid mt-3">
+flowchart LR
+  subgraph BEFORE["BEFORE — 写好但从未通电"]
+    A["app.ts 启动"] -->|"无任何调用"| X["reapStaleRooms / startRoomReaper\n(零调用点, 自 Phase B1)"]
+    A2["CONTEXT.md / 头注释"] -.->|"声称存在"| X
+    R["roomRegistry"] -->|"生产路径只增不减"| R
+  end
+  subgraph AFTER["AFTER — 接线 (或整链退役)"]
+    B["app.ts 启动"] -->|"startRoomReaper()"| T["定时扫描 isStale"]
+    T --> P["persistSnapshot → dispose → 出册"]
+    D["CONTEXT.md"] -.->|"声明 = 现实"| T
+  end
+      </div>
+    </div>
+  </div>
+  <p class="mt-4 text-xs text-slate-500">Recommendation: <b>Strong</b> — 证据闭合（零调用 + git -S 单提交），修复面一行或一删，文档失实同时消除。</p>
+</section>
+
+<!-- ═══════════════ S2 ═══════════════ -->
+<section class="card p-6 mb-8">
+  <h2 class="text-2xl font-bold mb-4 flex items-center gap-3">S2 · story-overview 垂直死链：三层五个文件，唯一消费者是路由自测 <span class="badge strong">Strong</span></h2>
+
+  <div class="grid md:grid-cols-2 gap-6">
+    <div>
+      <h3 class="font-bold text-blue-300 mb-2">Files</h3>
+      <ul class="text-sm text-slate-300 list-disc pl-5 space-y-1">
+        <li><code>client/src/services/ragService.ts:50</code> — <code>getStoryOverview()</code>（客户端唯一入口，页面/组件/store 零引用）</li>
+        <li><code>client/src/platform/bridge.ts:410</code> — <code>ragStoryOverview()</code></li>
+        <li><code>server/src/routes/rag.routes.ts:75-78</code> — <code>POST /api/rag/story-overview</code></li>
+        <li><code>server/src/services/ragService.ts:158</code> — <code>storyOverview()</code></li>
+        <li><code>server/src/rag/vectorStore.ts:369</code> — <code>getStoryOverview()</code></li>
+        <li>唯一消费者：<code>server/src/routes/__tests__/rag.routes.test.ts:163</code>（路由存在性测试）</li>
+      </ul>
+      <h3 class="font-bold text-blue-300 mb-2 mt-4">Problem / 证据</h3>
+      <p class="text-sm text-slate-300 leading-relaxed">
+        「故事概览」是一条从 vectorStore 到页面组件的<b>完整垂直面</b>，但全仓 grep（含 e2e/scripts/tools/test-agent/training）显示没有任何页面、store 或组件调用它——
+        <code>ragService</code> 的其余 7 个导出都有活消费方（home / scripts / rag-inspector / SearchTester / storyStore），唯独 <code>getStoryOverview</code> 是死面。
+        语境：ADR-0002 把上下文注入收口服务端、M1-T3 把索引也搬服务端后，客户端「开局取概览」的原始用例已被「房间→KP 服务端装配」整体取代（original/ 原型时代的残链）。
+        与 #60（客户端 saves 死面清退）同类：同一批 ADR-0002 迁移留下的另一条未清退的垂直残面。
+      </p>
+      <h3 class="font-bold text-blue-300 mt-4 mb-2">Solution</h3>
+      <p class="text-sm text-slate-300 leading-relaxed">
+        照 #60 先例两步走：① 先清客户端死面（删 <code>ragService.getStoryOverview</code> + <code>bridge.ragStoryOverview</code>，零风险零行为变化）；
+        ② REST 链（route + 两个服务端函数 + 路由测试）的退役与 <code>/api/saves*</code>（#60 留档的待拍板项）<b>同一次拍板</b>处理——两者的裁决逻辑完全一致：ADR-0002 后客户端不再消费、仅路由自测喂养。
+      </p>
+    </div>
+    <div>
+      <h3 class="font-bold text-blue-300 mb-2">Benefits</h3>
+      <ul class="text-sm text-slate-300 list-disc pl-5 space-y-1">
+        <li><b>deletion test</b> 直接通过：删除后复杂度消失，没有任何调用方需要补偿；</li>
+        <li><b>AI 导航</b>：ragService 的接口收缩为「全部有真消费方」的 7 个方法，页面开发者不再需要判断 overview 是否是活路径；</li>
+        <li>vectorStore 巨型文件（≈500 行）少一个无人走的分支；api-contract.md §9 对应行同步清退；</li>
+        <li>与 /api/saves* 拍板合并处理，一次决策清两条 ADR-0002 残链。</li>
+      </ul>
+      <div class="mermaid mt-3">
+flowchart TB
+  subgraph CHAIN["BEFORE — 垂直死链（页面 0 调用）"]
+    V["vectorStore\ngetStoryOverview"] --> S["server ragService\nstoryOverview"] --> Rt["POST /api/rag/story-overview"] --> B["bridge\nragStoryOverview"] --> C["client ragService\ngetStoryOverview"]
+    C -.->|"零调用"| P["pages / stores / components"]
+    Rt -.->|"唯一消费者"| T["rag.routes.test.ts:163"]
+  end
+  NOTE["AFTER — 整链删除\n(或先清客户端面, REST 与 /api/saves* 同拍板)"]
+      </div>
+    </div>
+  </div>
+  <p class="mt-4 text-xs text-slate-500">Recommendation: <b>Strong</b> — 零消费垂直面、与已拍板先例（#60）同构；客户端面清退是机械票，REST 退役可与 #60 残留合并拍板。</p>
+</section>
+
+<!-- ═══════════════ W1 ═══════════════ -->
+<section class="card p-6 mb-8">
+  <h2 class="text-2xl font-bold mb-4 flex items-center gap-3">W1 · IndexedStory 双定义：#80 关票留档的最后一个 wire 类型双胞胎 <span class="badge worth">Worth exploring</span></h2>
+  <div class="grid md:grid-cols-2 gap-6">
+    <div>
+      <h3 class="font-bold text-blue-300 mb-2">Files / 证据</h3>
+      <ul class="text-sm text-slate-300 list-disc pl-5 space-y-1">
+        <li><code>client/src/services/ragService.ts:13</code> — 本地 <code>IndexedStory</code> 定义</li>
+        <li><code>shared/types/bridge.ts:41</code> — <b>逐字相同</b>的 wire 真源（bridge.ts:25 已 import 此版）</li>
+        <li>消费面分裂：<code>pages/home</code>、<code>pages/scripts</code>、<code>pages/rag-inspector</code> 走 ragService 版；<code>pages/game/rooms/room.vue:21</code> 直接走 shared 版</li>
+        <li><code>docs/api-contract.md:132</code> — §9 已定 shared 为 wire 类型家（#80 票据表述）</li>
+      </ul>
+      <p class="text-sm text-slate-300 leading-relaxed mt-3">
+        同一 wire 概念两条 import 路（#74 消灭过的 seam 分裂形态）；<code>ragService.listIndexedStories()</code> 实际返回 bridge 的 shared 版，却声明本地版——结构相同所以 tsc 不报，<b>漂移无类型兜底</b>。
+      </p>
+      <h3 class="font-bold text-blue-300 mt-3 mb-2">Solution</h3>
+      <p class="text-sm text-slate-300">ragService 删本地定义、改 <code>export type { IndexedStory } from '.../shared/types/bridge'</code>（re-export 保持三条页面 import 不动）；纯类型层，运行时零变更。</p>
+    </div>
+    <div>
+      <h3 class="font-bold text-blue-300 mb-2">Benefits</h3>
+      <ul class="text-sm text-slate-300 list-disc pl-5 space-y-1">
+        <li>「索引故事列表项」单源：改名/加字段只动 shared 一处，<b>locality</b> 回收；</li>
+        <li>#80 关票留档残项清零，§9 表述与代码完全对齐；</li>
+        <li>纯类型层，无测试变更、无 e2e 影响。</li>
+      </ul>
+      <div class="mermaid mt-3">
+flowchart LR
+  subgraph BEFORE["BEFORE"]
+    SH1["shared/types/bridge.ts\nIndexedStory"] --> BR["bridge.ts"] --> RS["ragService.listIndexedStories\n(声明本地版!)"]
+    RS --> L["本地 IndexedStory 副本"] --> P1["home / scripts / rag-inspector"]
+    SH1 --> P2["room.vue (直引 shared)"]
+  end
+  subgraph AFTER["AFTER"]
+    SH2["shared IndexedStory"] --> BR2["bridge.ts"] --> RS2["ragService re-export"] --> P3["全部页面"]
+  end
+      </div>
+    </div>
+  </div>
+  <p class="mt-4 text-xs text-slate-500">Recommendation: <b>Worth exploring</b> — 5 行机械票，消灭漂移无兜底的类型双胞胎。</p>
+</section>
+
+<!-- ═══════════════ W2 ═══════════════ -->
+<section class="card p-6 mb-8">
+  <h2 class="text-2xl font-bold mb-4 flex items-center gap-3">W2 · toOpenAiToolCall 逐字副本 ×2：#75 单源化漏掉的最后一块 wire 形态 <span class="badge worth">Worth exploring</span></h2>
+  <div class="grid md:grid-cols-2 gap-6">
+    <div>
+      <h3 class="font-bold text-blue-300 mb-2">Files / 证据</h3>
+      <ul class="text-sm text-slate-300 list-disc pl-5 space-y-1">
+        <li><code>server/src/services/wireSampleService.ts:37-43</code> — <code>toOpenAiToolCall</code></li>
+        <li><code>training/src/distill/sample.ts:14-20</code> — <b>逐字相同</b>副本</li>
+        <li>两侧消费语境相同：拼 assistant <code>tool_calls</code> 的 OpenAI wire 形态（wire 采样序列 / distill 样本序列）</li>
+        <li><code>server/src/services/kpTurnWireShape.ts</code> — #75 建立的零依赖叶子，双侧已各自 import（kpTurnService + training replay）</li>
+      </ul>
+      <p class="text-sm text-slate-300 leading-relaxed mt-3">
+        #75 把 summarize/truncate 收进 kpTurnWireShape，但「tool_call → OpenAI 形态」这个 6 行映射仍是一对逐字副本。
+        distill replay 已经 live-import kpTurnWireShape（非冻结副本），不存在「训练侧刻意封存」的论证——这是收编时漏掉的邻接块。
+        若 OpenAI tool_call 形态变化（如附加字段），两份漂移会让 wire 采样与训练样本的 wire 形态静默分叉。
+      </p>
+      <h3 class="font-bold text-blue-300 mt-3 mb-2">Solution</h3>
+      <p class="text-sm text-slate-300"><code>toOpenAiToolCall</code> 上收进 <code>kpTurnWireShape.ts</code>（零依赖叶子，语义同族），wireSampleService 与 training/sample.ts 各改一行 import。</p>
+    </div>
+    <div>
+      <h3 class="font-bold text-blue-300 mb-2">Benefits</h3>
+      <ul class="text-sm text-slate-300 list-disc pl-5 space-y-1">
+        <li>wire 形态常量回到既有单源叶（<b>one adapter 原则</b>：这条 seam 的两个真实消费方本来就都在）。</li>
+        <li>#75 的「线上同形态」承诺覆盖到最后一小块，评测/训练数据卡与 wire 采样可比性不再依赖人肉同步。</li>
+      </ul>
+      <div class="mermaid mt-3">
+flowchart LR
+  subgraph BEFORE["BEFORE"]
+    K1["kpTurnWireShape\n(summarize/truncate)"] --> S1["wireSampleService"]
+    K1 --> T1["distill replay"]
+    D1["toOpenAiToolCall 副本A"] --> S1
+    D2["toOpenAiToolCall 副本B"] --> T1
+  end
+  subgraph AFTER["AFTER"]
+    K2["kpTurnWireShape\n+ toOpenAiToolCall"] --> S2["wireSampleService"]
+    K2 --> T2["distill sample"]
+  end
+      </div>
+    </div>
+  </div>
+  <p class="mt-4 text-xs text-slate-500">Recommendation: <b>Worth exploring</b> — 3 行机械票，与 #75/#65 同性质收尾。</p>
+</section>
+
+<!-- ═══════════════ W3 ═══════════════ -->
+<section class="card p-6 mb-8">
+  <h2 class="text-2xl font-bold mb-4 flex items-center gap-3">W3 · #64 收编漏网：ab-fallback.mjs 仍持私有 parseJudgeJson <span class="badge worth">Worth exploring</span></h2>
+  <div class="grid md:grid-cols-2 gap-6">
+    <div>
+      <h3 class="font-bold text-blue-300 mb-2">Files / 证据</h3>
+      <ul class="text-sm text-slate-300 list-disc pl-5 space-y-1">
+        <li><code>scripts/eval/ab-fallback.mjs:169</code> — 私有 <code>parseJudgeJson</code></li>
+        <li><code>scripts/eval/lib/harness.mjs:22</code> — #64 共享单源，<b>逻辑逐字相同</b>（首 <code>{</code> 到末 <code>}</code> 抠 JSON）</li>
+        <li><code>ab-reconstruct.mjs:32</code>、<code>ab-compare.mjs:52</code> — 均已改 import（#64 注释在案）</li>
+        <li>ab-fallback 最后改动（b9a4100，P23）早于 #64——该文件从未进入收编范围</li>
+      </ul>
+      <p class="text-sm text-slate-300 leading-relaxed mt-3">
+        round4「#64 收编后逐字节相同面已单源」的结论对 ab-fallback <b>不成立</b>：lib 已有单源，脚本留私有副本。注意 ab-* 的 callLLM/judgeAnswer/withRetry 属<b>配置差异副本</b>（默认 maxTokens / REAL 配置源不同），是已知定调保留类，不在本票范围——只有 parseJudgeJson 是逐字节重复且 lib 已有。
+      </p>
+      <h3 class="font-bold text-blue-300 mt-3 mb-2">Solution</h3>
+      <p class="text-sm text-slate-300">ab-fallback.mjs 删私有函数、<code>import { parseJudgeJson } from './lib/harness.mjs'</code>，一行改。</p>
+    </div>
+    <div>
+      <h3 class="font-bold text-blue-300 mb-2">Benefits</h3>
+      <ul class="text-sm text-slate-300 list-disc pl-5 space-y-1">
+        <li>judge 输出解析规则回归单源（<b>locality</b>：解析规则变化只改 lib 一处）。</li>
+        <li>修正 round4 留档的过强结论，防未来复扫按「已单源」放过。</li>
+      </ul>
+      <div class="mermaid mt-3">
+flowchart LR
+  LIB["lib/harness.mjs\nparseJudgeJson"] --> RC["ab-reconstruct ✓"] --> CP["ab-compare ✓"]
+  FB["ab-fallback\n私有副本 (漏网)"]
+  LIB -.->|"一行 import"| FB
+      </div>
+    </div>
+  </div>
+  <p class="mt-4 text-xs text-slate-500">Recommendation: <b>Worth exploring</b> — 一行票；价值一半在修正 round4 留档结论。</p>
+</section>
+
+<!-- ═══════════════ NOT WORTH ═══════════════ -->
+<section class="card p-6 mb-8">
+  <h2 class="text-2xl font-bold mb-4">Not worth it（本轮探针记录，防未来复扫回锅）</h2>
+  <ul class="text-sm text-slate-300 list-disc pl-5 space-y-2 leading-relaxed">
+    <li><b>client bridge 死包装 ×3</b>（<code>characterDelete</code> / <code>characterDetail</code> bridge.ts:373,376；<code>listScripts</code> :252 — 客户端零调用，对应 REST 端点 GET/DELETE /api/characters/:id、GET /api/scripts 亦无 e2e/脚本消费）——机械清理成立，但 REST 端点退役与 <code>/api/saves*</code>（#60 待拍板）是同一裁决，建议并入同一次 REST 拍板而不单独立票。</li>
+    <li><b><code>roomSetTurnWindow</code>（bridge.ts:320）零调用</b> — 不是死面：CONTEXT.md「房主可调回合窗口」是已文档化产品能力，此方法是<b>已备好的 seam</b>（UI 未接线是产品缺口非架构债）。盲删会删掉唯一客户端接入点。</li>
+    <li><b><code>tokenize</code> ×2</b>（dossierCore.ts:317 词面数组 vs vectorStore.ts:68 字符计数 Map）— 同名不同义：输出类型、分词策略、消费域（lexical_search 打分 vs FTS 索引）均不同。round3 <code>findScene</code> 同类裁决。</li>
+    <li><b>ab-* callLLM / judgeAnswer / withRetry 多副本</b> — REAL 配置源与默认 maxTokens 各异的行为差异副本，已知定调保留类（同 spawnServer）。</li>
+    <li><b>孤儿导出杂集</b>（vectorStore.getChunksByIds、authService.validateCredentials 等约 40 处零外部引用导出）— N1 机械杂集，round4 已判不值得；本轮复扫确认无新增「整段死概念」混入其中（reaper 与 overview 两条已升级立项）。</li>
+    <li><b>training 深引 server/src（kpTurnWireShape / promptMarkers）的 seam 位置</b> — 零依赖叶子 + 跨 workspace 深引是 #63/#75 的刻意设计（相对 shared 化省一次搬家且消费注释在案），继续保留。</li>
+  </ul>
+
+  <h2 class="text-2xl font-bold mb-4 mt-8">本轮核验为干净的面（挑刺后放行）</h2>
+  <ul class="text-sm text-slate-300 list-disc pl-5 space-y-2 leading-relaxed">
+    <li><b>线索① ragService IndexedStory</b> — 证实为 W1（双定义均活，非死面）。</li>
+    <li><b>线索② #79 骰子链自洽性</b> — <code>diceResultOf</code> 单源收窄谓词，classify 与 diceGlow 各自「字段优先 + 文本兜底」读不同字段（target / outcome）非重复；<code>diceRoll</code> 留文本正则有注释论证（近战卡带 result.roll 但无 dN 段）。三分叉收口后结构自洽，无新摩擦。</li>
+    <li><b>线索③ #74 后 shared/types 完整性</b> — 全 shared 包（types/tools/coc/constants）导出级扫描：coc/dice 等域是规则库型公共面（N1 类），types 五文件零孤儿、零断链，未回锅。</li>
+    <li><b>线索④ 22+3 叶子模块消费面</b> — roomStateCodec（roomService/roomStorage/startGate 三方）、promptMarkers（supplementAssembly/originalLookup/kpPromptService/training corpus+test 五方）、kpTurnWireShape（kpTurnService/training replay+types 三方）、fileNames（4 routes + 3 services + 自测 七方）、e2e/lib + eval/lib：全部活、无死副本复活。</li>
+    <li><b>#80 Bridge 退役收尾</b> — 无 <code>implements Bridge</code> 残留；api-contract §9 表述已改「实现 + wire 类型」；唯一残项即 W1（IndexedStory）。</li>
+    <li><b>#81 继位收编</b> — <code>transferToSuccessorOrDissolve</code> 单实现双调用点（REST leave :1139 / WS 断线 :1199），无回潮。</li>
+    <li><b>ws/progress、roomMemory</b>（round4 未走查的剩余角落）— progress 注册/广播/测试三段闭合；roomMemory 经 roomService 动态 import 活接线。</li>
+  </ul>
+</section>
+
+<!-- ═══════════════ TOP ═══════════════ -->
+<section class="card p-6 mb-8 border-blue-800/50">
+  <h2 class="text-2xl font-bold text-blue-300 mb-3">Top recommendation — S1 · TTL 回收接线</h2>
+  <p class="text-sm text-slate-300 leading-relaxed">
+    五张票里只有 S1 是「声明的运行时行为不存在」：CONTEXT.md（AI 与新人理解活跃实例生命周期的第一入口）与模块头注释都在描述一个从未运转的机制。
+    一行接线（+ 一条 restore 单测）即可让文档失实清零、让 D7/D-10 设计闭环；即便最终拍板退役，四件套删除也是零风险。
+    建议顺序：<b>S1 → S2（客户端面先行，REST 与 /api/saves* 同拍板）→ W1/W2/W3（三张机械小票可合并一次提交）</b>。
+    若五张全清，本轮即可宣布收敛——残留将只剩已知 tracked 债务与 N1 机械杂集。
+  </p>
+</section>
+
+<footer class="text-xs text-slate-600 pb-6">round 5 · HEAD f3e5b77 · 扫描脚本：.scratch/scan-orphans.py（可复跑） · 分级：Strong / Worth exploring / Not worth</footer>
+</div>
+</body>
+</html>

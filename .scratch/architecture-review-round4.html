@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>架构走查 · 第 4 轮（收敛验证轮）— AI-COC-KP</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true, theme: 'dark', themeVariables: { fontFamily: 'ui-sans-serif, system-ui' } })</script>
+<style>
+  body { background: #0b1020; color: #e2e8f0; font-family: ui-sans-serif, system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  .card { background: #111831; border: 1px solid #24304f; border-radius: 1rem; }
+  .badge { display:inline-block; padding: .15rem .7rem; border-radius: 9999px; font-size: .75rem; font-weight: 700; letter-spacing: .05em; }
+  .strong { background:#7f1d1d; color:#fecaca; }
+  .worth  { background:#78350f; color:#fde68a; }
+  .notw   { background:#1f2937; color:#9ca3af; }
+  code { background:#1a2340; color:#93c5fd; padding:.05rem .35rem; border-radius:.3rem; font-size:.85em; }
+  .mono { font-family: ui-monospace, Consolas, monospace; }
+  .filepill { background:#1a2340; border:1px solid #2c3a63; border-radius:.5rem; padding:.1rem .5rem; font-size:.78rem; font-family:ui-monospace,Consolas,monospace; color:#a5b4fc; display:inline-block; margin:.1rem; }
+  .glow { box-shadow: 0 0 24px rgba(248,113,113,.15); }
+  h2 { scroll-margin-top: 5rem; }
+  .vs-arrow { font-size:1.6rem; color:#f87171; }
+</style>
+</head>
+<body class="min-h-screen">
+<div class="max-w-5xl mx-auto px-6 py-10">
+
+<header class="mb-10">
+  <div class="text-sm text-slate-400 mono mb-1">improve-codebase-architecture · round 4 / convergence check</div>
+  <h1 class="text-3xl font-black tracking-tight">架构走查 · 第 4 轮 <span class="text-slate-500 font-normal text-xl">收敛验证轮</span></h1>
+  <p class="mt-3 text-slate-300 leading-relaxed">
+    基线 <code>01bc6de</code>（#78 后）。前三轮 22 票（#57–#78）全关、CI 绿。本轮按 SKILL.md 方法论复扫
+    <code>server/ client/ training/ shared/ e2e/ scripts/</code>：fresh grep 孤儿导出（含 #74/#75/#76/#63 修复后消费面完整性）、
+    重复模式探针、近 60 commit 热点（rag/dossier、房间回合链、wire/采样、client bridge/store）走查。
+  </p>
+  <div class="mt-4 grid grid-cols-2 md:grid-cols-4 gap-3 text-center text-sm">
+    <div class="card p-3"><div class="text-2xl font-black text-red-400">1</div><div class="text-slate-400">Strong</div></div>
+    <div class="card p-3"><div class="text-2xl font-black text-amber-400">2</div><div class="text-slate-400">Worth exploring</div></div>
+    <div class="card p-3"><div class="text-2xl font-black text-slate-400">4</div><div class="text-slate-400">Not worth it（防回锅留档）</div></div>
+    <div class="card p-3"><div class="text-2xl font-black text-emerald-400">0</div><div class="text-slate-400">回锅（前三轮已修面全数核验干净）</div></div>
+  </div>
+  <div class="mt-4 card p-4 text-sm text-slate-300">
+    <b>结论先行：</b>未达「0 条」。22 刀之后仍露出一处新接缝（骰子显示链：结构字段在客户端 store 门口被丢弃、死事件面残留、正则重建已知事实），
+    另有两处低成本 Worth exploring。其余热点（roomService / kpGraph / turnKnowledge / roomLedger / roomStateCodec / startGate /
+    kpTurnService / kpPromptService / roomStore / config / 双 harness）走查均干净，前三轮修复面（#74 shared/types 消费、#75 kpTurnWireShape、
+    #76 fileNames、#63 promptMarkers）消费完整、无新断链。
+  </div>
+</header>
+
+<!-- ═══════════════════════ S1 ═══════════════════════ -->
+<h2 class="text-2xl font-bold mb-4 flex items-center gap-3">S1 · 骰子显示接缝三分叉 <span class="badge strong">Strong</span></h2>
+<div class="card glow p-6 mb-10">
+  <div class="mb-4">
+    <span class="text-slate-400 text-sm font-semibold">Files</span>
+    <div class="mt-1">
+      <span class="filepill">server/src/rule-engine/handlers/checkHandler.ts:34-43, 99-108, 116-124</span>
+      <span class="filepill">combatHandler.ts:139, 214</span>
+      <span class="filepill">sanityHandler.ts:43, 54, 63</span>
+      <span class="filepill">rulesHandler.ts:31, 315</span>
+      <span class="filepill">shared/types/game.ts（DiceMessage）</span>
+      <span class="filepill">client/src/stores/roomStore.ts:52-60（toMessage 断链点）</span>
+      <span class="filepill">client/src/utils/classifySystemMessage.ts:31-32</span>
+      <span class="filepill">client/src/pages/game/components/SystemMessage.vue:22-37</span>
+      <span class="filepill">shared/types/room.ts:41,43,71-83（死事件面）</span>
+    </div>
+  </div>
+
+  <div class="mb-4">
+    <span class="text-slate-400 text-sm font-semibold">Problem</span>
+    <p class="mt-1 text-slate-200 leading-relaxed">
+      「骰子结果如何到达玩家屏幕」这一个问题，仓库里有<b>三条并行的设计通道</b>，一条死了、一条被丢、一条靠正则活着：
+    </p>
+    <ol class="mt-2 list-decimal list-inside space-y-2 text-slate-300">
+      <li><b>死通道</b>：<code>RoomEventPayloadMap.dice_result</code> / <code>.trace</code>（shared/types/room.ts）——注释写明新增事件应「server emit → client applyEvent」，但服务端对这两个事件<b>零发射</b>（全仓 grep 仅 client 分支与 roomStore.spec.ts:157 在给死面做测试）。</li>
+      <li><b>被丢弃的结构通道</b>：4 个 rule-engine handler 在 displayMessages 里发射结构化 <code>DiceMessage{ type:'dice', result:{ roll, target } }</code>（约 10 处），走 <code>message_appended</code> 完整过 wire；但 <code>roomStore.toMessage()</code>（roomStore.ts:52-60）重建 Message 时<b>只保留 id/timestamp/role/playerName/content/isStreaming</b>，<code>type</code>/<code>result</code> 在 store 门口被剥掉（game/index.vue:247 与 room.vue:128 的全部渲染都经它）。</li>
+      <li><b>活通道 = 正则重建</b>：<code>classifySystemMessage</code> 用两条正则从文本猜「这是骰子」；<code>SystemMessage.vue</code> 再用 <code>/d100: (\d+)/</code> 从文本抠回掷骰数字、用成败关键词正则推辉光——全部是对服务端已知事实的二次解析。</li>
+    </ol>
+    <p class="mt-3 text-slate-200">
+      还有一条<b>反向注释</b>坐实漂移：<code>classifySystemMessage.ts:6-8</code> 声称「服务端 rule-engine displayMessages 不携带 type 字段」——
+      这在 #19/T4 时代为真，现行 handlers 早已携带。改服务端骰子文案（如「检定」→「判定」）会<b>静默</b>打断骰子卡与辉光，无任何类型错误兜底。
+    </p>
+  </div>
+
+  <div class="mb-4 grid md:grid-cols-2 gap-4">
+    <div class="card p-4">
+      <div class="text-xs text-red-300 font-bold mb-2">BEFORE — 三条通道，一条活</div>
+      <pre class="mermaid">
+flowchart LR
+  H["rule-engine handlers\n(≈10 处)"] -->|"DiceMessage\ntype:'dice'+result"| W["message_appended\nwire（结构字段在）"]
+  H -.->|"设计了从未发射"| DX["dice_result 事件\n(死面)"]
+  W --> S["roomStore.toMessage\n丢弃 type/result"]
+  S --> R1["classify 正则\n猜类别"]
+  S --> R2["diceRoll 正则\n抠回数字"]
+  S --> R3["diceGlow 正则\n猜成败"]
+      </pre>
+    </div>
+    <div class="card p-4">
+      <div class="text-xs text-emerald-300 font-bold mb-2">AFTER — 结构字段单源，正则只做旧数据兜底</div>
+      <pre class="mermaid">
+flowchart LR
+  H["rule-engine handlers\n唯一生产点"] -->|"type+result"| W["message_appended"]
+  W --> S["roomStore\nRoomMessageRecord 透传"]
+  S --> C["classify\n读 type / result.roll\n(正则=restore 旧快照兜底)"]
+  DX["dice_result / trace\n死事件面"] --> X["删除\n(map 条目+client 分支+死面测试)"]
+      </pre>
+    </div>
+  </div>
+
+  <div class="mb-4">
+    <span class="text-slate-400 text-sm font-semibold">Solution</span>
+    <ul class="mt-1 list-disc list-inside space-y-1 text-slate-300">
+      <li>清退死事件面：<code>RoomEventPayloadMap</code> 删 <code>dice_result</code>/<code>trace</code> 两条目及 <code>RoomDiceResultPayload</code>/<code>RoomTracePayload</code>；删 roomStore 两个 case 与 roomStore.spec 的死面用例。</li>
+      <li>接通结构字段：<code>RoomMessageRecord</code> 增加 <code>type?/result?</code>，<code>toMessage</code> 透传（单点收口，两个游戏页自动受益）。</li>
+      <li>classifySystemMessage 先读 <code>msg.type === 'dice'</code> 与 <code>result.roll</code>，正则降级为 restore 旧快照历史消息的兜底；顺带修正反向注释。</li>
+      <li>可选后续：handlers 补 <code>result.outcome</code>（成败结构化，当前无生产者）后，diceGlow 关键词正则同收口。</li>
+    </ul>
+  </div>
+
+  <div class="mb-2">
+    <span class="text-slate-400 text-sm font-semibold">Benefits</span>
+    <p class="mt-1 text-slate-300">
+      <b>locality</b>：「这是什么事件」的判定从 3 组客户端正则收口到生产端结构字段（deletion test 通过：删正则后复杂度集中在 handlers 一处）；
+      <b>leverage</b>：服务端改骰子文案/新增骰类不再有静默 UI 断链；测试面从「文案正则」变为「结构字段」，classifySystemMessage.spec 与
+      roomStore.spec 直接简化。改动全在既有 seam 上，无新模块。
+    </p>
+  </div>
+  <div class="mt-3 text-xs text-slate-500">e2e 影响面：journey 断言的是渲染文本（diceText 形态保持），不受结构化迁移影响。</div>
+</div>
+
+<!-- ═══════════════════════ W1 ═══════════════════════ -->
+<h2 class="text-2xl font-bold mb-4 flex items-center gap-3">W1 · shared Bridge 接口：装饰性契约面，已与实现双向漂移 <span class="badge worth">Worth exploring</span></h2>
+<div class="card p-6 mb-10">
+  <div class="mb-4">
+    <span class="text-slate-400 text-sm font-semibold">Files</span>
+    <div class="mt-1">
+      <span class="filepill">shared/types/bridge.ts（Bridge 接口 ≈60 方法）</span>
+      <span class="filepill">client/src/platform/bridge.ts:162（唯一消费者 implements Bridge）</span>
+      <span class="filepill">client/src/platform/index.ts:13（getBridge(): PlatformBridge）</span>
+      <span class="filepill">docs/api-contract.md:132</span>
+    </div>
+  </div>
+  <div class="mb-4">
+    <span class="text-slate-400 text-sm font-semibold">Problem / 证据</span>
+    <ul class="mt-1 list-disc list-inside space-y-1 text-slate-300">
+      <li><code>Bridge</code> 接口的唯一消费者是 <code>PlatformBridge implements Bridge</code> 一个子句；所有页面/store 消费的是 <code>getBridge(): PlatformBridge</code> 具体类——接口是 <b>one adapter = hypothetical seam</b>，却以「契约真源」姿态存在（api-contract §9 称其逐方法对应端点）。</li>
+      <li><b>已漂移（方向一）</b>：实现有而接口无——<code>roomCreateSolo</code> / <code>roomListSolo</code> / <code>connectWs</code> / <code>setImportFilePath</code>。<b>ADR-0002 的主入口（单人开局一体动作）不在契约里</b>，读 shared 的人拿到的是旧契约。</li>
+      <li><b>已漂移（方向二）</b>：接口 <code>onRoomFrame(handler: (frame: unknown) =&gt; void)</code> vs 实现 <code>(frame: RoomServerFrame) =&gt; void</code>——方法参数 bivariance 掩盖了帧类型缺口，<code>implements</code> 实际提供的安全 ≈ 0。</li>
+      <li>接口内<b>活的部分</b>只有 wire 类型：<code>AuthResult / BridgeUser / IndexedStory / RAG*Params</code>（settingsStore、room.vue、bridge.ts 引用）。</li>
+    </ul>
+  </div>
+  <div class="mb-4">
+    <span class="text-slate-400 text-sm font-semibold">Solution（二选一）</span>
+    <ul class="mt-1 list-disc list-inside space-y-1 text-slate-300">
+      <li><b>删接口</b>（推荐）：bridge.ts 收窄为纯 wire 类型模块，方法契约单源落在 PlatformBridge（deletion test：删掉接口，契约集中到唯一真源，solo 方法不再有「第二份过时账本」）；api-contract §9 改指 PlatformBridge。</li>
+      <li><b>补全并真实启用</b>：接口补 solo/connectWs 四方法、onRoomFrame 帧参对齐 <code>RoomServerFrame</code>，<code>getBridge(): Bridge</code>——让页面只见领域面。改动更大，收益是 mock/DI 面。</li>
+    </ul>
+  </div>
+  <div class="text-slate-400 text-sm font-semibold">Benefits</div>
+  <p class="text-slate-300">AI-navigability 直接收益：消灭「两个契约面、一个过时」的陷阱。与 #74（client/types 门面退役）同族，是那刀漏掉的最后一层门面。</p>
+</div>
+
+<!-- ═══════════════════════ W2 ═══════════════════════ -->
+<h2 class="text-2xl font-bold mb-4 flex items-center gap-3">W2 · 房主离场继承尾双份 <span class="badge worth">Worth exploring</span></h2>
+<div class="card p-6 mb-10">
+  <div class="mb-4">
+    <span class="text-slate-400 text-sm font-semibold">Files</span>
+    <div class="mt-1">
+      <span class="filepill">server/src/services/roomService.ts:1132-1148（leaveRoomAsOwner）</span>
+      <span class="filepill">roomService.ts:1188-1200（handleOwnerWsDisconnect）</span>
+    </div>
+  </div>
+  <div class="mb-4">
+    <span class="text-slate-400 text-sm font-semibold">Problem / 证据</span>
+    <p class="mt-1 text-slate-300">
+      两个入口（REST leave / WS 断线）各持一份逐行同构的继承尾：
+      <code>listMembersOrdered → find(m =&gt; m.user_id !== userId) → 无继位者则 deleteRoomRows，否则 transferOwnerRow + syncActiveRoom</code>。
+      这是 #77（同文件回合入口微重复收编）未覆盖的最后一对——ADR-0005「无宽限 + 最早成员继位」策略存在两份实现。
+    </p>
+  </div>
+  <div class="mb-4 grid md:grid-cols-2 gap-4">
+    <div class="card p-4">
+      <div class="text-xs text-red-300 font-bold mb-2">BEFORE</div>
+      <div class="mono text-xs text-slate-300 leading-6">REST leave ─┐<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ 各自内联：找继位者 / 解散 / 转让 / 对账<br>WS 断线 ──┘</div>
+    </div>
+    <div class="card p-4">
+      <div class="text-xs text-emerald-300 font-bold mb-2">AFTER</div>
+      <div class="mono text-xs text-slate-300 leading-6">REST leave ─┐<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├─ transferToSuccessorOrDissolve(roomId, oldOwnerId)<br>WS 断线 ──┘</div>
+    </div>
+  </div>
+  <div class="text-slate-400 text-sm font-semibold">Benefits</div>
+  <p class="text-slate-300">继位规则若变（如 ready 优先）只改一处，杜绝 WS/REST 行为漂移；成本 ≈ 10 分钟。规模小，故仅 Worth exploring。</p>
+</div>
+
+<!-- ═══════════════════════ Not worth ═══════════════════════ -->
+<h2 class="text-2xl font-bold mb-4">Not worth it（本轮探针记录，防回锅）</h2>
+<div class="space-y-4 mb-10">
+  <div class="card p-5">
+    <div class="flex items-center gap-3 mb-2"><span class="badge notw">Not worth</span><b>N1 · 孤儿 export 卫生杂集（~40 个符号）</b></div>
+    <p class="text-sm text-slate-300">全仓孤儿导出探针结果：<code>shared/coc/diceService.ts</code> 仅 <code>rollD</code> 有消费（rollD100/rollD20/dndResult/cocResult/cocResultText/RuleSystem 死面，dnd 分支零调用）；<code>shared/types/game.ts MessageRole</code> 全死；<code>storyLookupTools</code> 四个 TOOL 常量、<code>pathSafety</code> 内部函数、<code>kpAgentService</code> harness 类型等仅为内部使用而带 <code>export</code>。属机械清理，无接缝收益；diceService 面收窄可作低优先票材料，不构成 deepening。</p>
+  </div>
+  <div class="card p-5">
+    <div class="flex items-center gap-3 mb-2"><span class="badge notw">Not worth</span><b>N2 · training estimateTokens(len/1.6) vs scripts/eval estTokens(CJK 加权)</b></div>
+    <p class="text-sm text-slate-300"><code>training/src/distill/replay.ts:41</code> 与 <code>scripts/eval/lib/harness.mjs</code> 公式不同，但服务不同预算域：前者是离线蒸馏序列 cap（~6k），后者是 A/B 报告统计口径。#64 已定调「口径即接口」——统一反而让蒸馏 cap 跟随报告口径漂移。</p>
+  </div>
+  <div class="card p-5">
+    <div class="flex items-center gap-3 mb-2"><span class="badge notw">Not worth</span><b>N3 · e2e/verify-shots walk-*.mjs / tools/mp-test 帮助函数与 journey harness 同名不同行为</b></div>
+    <p class="text-sm text-slate-300">手动 QA 走查工具（docs/CI 零引用，自包含），#64 已定调「不为抽取而统一行为差异副本」；与 test-agent 自包含同判。</p>
+  </div>
+  <div class="card p-5">
+    <div class="flex items-center gap-3 mb-2"><span class="badge notw">Not worth</span><b>N4 · getRoomDetail 裸透传 rooms.state（含 kpMemory/longTermSummary）</b></div>
+    <p class="text-sm text-slate-300">客户端对 <code>detail.state</code> 零消费；内容均为已广播消息流的衍生（无新增剧透面）。收窄 wire 面属顺带票材料，单独成刀收益不足。</p>
+  </div>
+</div>
+
+<!-- ═══════════════════════ 核验干净清单 ═══════════════════════ -->
+<h2 class="text-2xl font-bold mb-4">本轮核验为干净的面（挑刺后放行）</h2>
+<div class="card p-6 mb-10 text-sm text-slate-300 leading-relaxed">
+  <ul class="list-disc list-inside space-y-1">
+    <li><b>#75 kpTurnWireShape</b>：消费面 = kpTurnService（线上）+ training replay/types（离线直引），单源成立。</li>
+    <li><b>#76 fileNames</b>：6 消费方（3 routes + saveService/scriptService/storyService + 自测），死副本未复活。</li>
+    <li><b>#63 promptMarkers</b>：SUPPLEMENT_HEADING / VERIFY_* / VERIFY_SECTION_HEADING 五方消费（supplementAssembly / originalLookup / kpPromptService / ab-compare / training corpus+test），无手抄回潮。</li>
+    <li><b>#74 shared/types 消费完整性</b>：bridge.ts 的 wire 类型、character/game/room/settings 各类型均有活消费；唯一疑点即 W1 的接口部分。</li>
+    <li><b>roomService / startGate / roomStateCodec / turnKnowledge / roomLedger / ws-rooms / rooms.routes / kpTurnService / kpPromptService / mockAi / config</b>：分层与注释所述一致，路由是薄 adapter，领域 SQL 不出 roomStorage；未发现新浅模块。</li>
+    <li><b>client roomStore</b>：服务端权威 + 唯一乐观面结构成立（其 toMessage 断链点即 S1）。</li>
+    <li><b>e2e vs scripts/eval 双 harness</b>：#64 收编后逐字节相同面已单源，剩余为定调保留的行为差异副本。</li>
+  </ul>
+</div>
+
+<!-- ═══════════════════════ Top rec ═══════════════════════ -->
+<h2 class="text-2xl font-bold mb-4">Top recommendation</h2>
+<div class="card glow p-6 mb-6">
+  <p class="text-slate-200 leading-relaxed">
+    先做 <b>S1（骰子显示接缝收敛）</b>：它是 22 刀之后唯一「结构字段已在线上流动、却被客户端 store 丢弃、再用正则重建」的真接缝——
+    死事件面（dice_result/trace）与反向注释说明这条链已经困惑过至少两代人；改动全部落在既有 seam（RoomMessageRecord/toMessage/classify），
+    不新增模块、不碰 wire 协议形态，测试面只减不增。做完后 W1/W2 可作小票顺手收口；届时下一轮复扫预期可达 0 条。
+  </p>
+</div>
+
+<footer class="text-xs text-slate-500 border-t border-slate-800 pt-4">
+  方法：SKILL.md（improve-codebase-architecture）· 词汇：codebase-design（module / interface / depth / seam / deletion test / one adapter = hypothetical seam）
+  · 扫描范围：server/ client/ training/ shared/ e2e/ scripts/（忽略 .scratch/ node_modules dist original/）· 基线 01bc6de · 2026-09-13
+</footer>
+</div>
+</body>
+</html>

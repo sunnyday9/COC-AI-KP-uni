@@ -1,0 +1,102 @@
+{
+    "createdAt":  "2026-09-28T22:32:40.0145849Z",
+    "run":  "fullstream-final-live-real-stories-20260929",
+    "fileCount":  19,
+    "files":  [
+                  {
+                      "path":  "conversations/cocoon-of-abyss-multiplayer.json",
+                      "bytes":  44743,
+                      "sha256":  "6860eacac3716daf86e139d495647c1273ef8e7f2a5db20dab350b1779c312b1"
+                  },
+                  {
+                      "path":  "conversations/cocoon-of-abyss-multiplayer.md",
+                      "bytes":  19081,
+                      "sha256":  "61d867143898dd6bff9fcdf9c74c14a8213d5051196d81c8702ecbeb3bc4b041"
+                  },
+                  {
+                      "path":  "conversations/cocoon-of-abyss-solo.json",
+                      "bytes":  45770,
+                      "sha256":  "f536f2342ed755f87c1c3e6880cd69dd9af1c3c9544ffed7858b7ba01e11ca89"
+                  },
+                  {
+                      "path":  "conversations/cocoon-of-abyss-solo.md",
+                      "bytes":  19673,
+                      "sha256":  "7a884cde98dd2f7e2f911310bdc9b439a550be8f22a9009d85488aaaacc8c866"
+                  },
+                  {
+                      "path":  "conversations/ignorance-happiness-multiplayer.json",
+                      "bytes":  33980,
+                      "sha256":  "799471e471933f0971559468d8dfe7e173ccd551c84c2d79ae621202e175643a"
+                  },
+                  {
+                      "path":  "conversations/ignorance-happiness-multiplayer.md",
+                      "bytes":  14227,
+                      "sha256":  "121ea58b2ac3cb0dc74db77f4b4f5718ffafbe02dc0bb752cf68a49f36797985"
+                  },
+                  {
+                      "path":  "conversations/ignorance-happiness-solo.json",
+                      "bytes":  57362,
+                      "sha256":  "e9e964117a7c881e6974ea0947c37737bb53202a66583a6933e112bc8c181d4c"
+                  },
+                  {
+                      "path":  "conversations/ignorance-happiness-solo.md",
+                      "bytes":  25683,
+                      "sha256":  "fb14f5d883f94493f5c5ccb8197b407d280a1ec2005d1e79ddcceed785fd09c4"
+                  },
+                  {
+                      "path":  "logs/api-key-audit.json",
+                      "bytes":  78,
+                      "sha256":  "bda15fb3a228f1688942c9d33ce6b81bca4e8a59040254d9fe7f714dfbb29df9"
+                  },
+                  {
+                      "path":  "logs/runner.stderr.log",
+                      "bytes":  179,
+                      "sha256":  "90d640cb65af0bcd0bcb59ce6080d58f80b722db41a47562323355c16539c535"
+                  },
+                  {
+                      "path":  "logs/runner.stdout.log",
+                      "bytes":  2189,
+                      "sha256":  "0777ce6e35dea4b919adda50e56ca590e25a994b898da501e2314549b4e8f977"
+                  },
+                  {
+                      "path":  "logs/server.stderr.log",
+                      "bytes":  1112,
+                      "sha256":  "e67ae26b3b6f8a4c231a352560d1e737dc4cbe659568ef7c07ccb74403efed4a"
+                  },
+                  {
+                      "path":  "logs/server.stdout.log",
+                      "bytes":  1520,
+                      "sha256":  "975007ec05d9e6b2e83c58b965bb72212d33beba6f7de5bd36d1d0545dd5d6bb"
+                  },
+                  {
+                      "path":  "reports/analysis-extract.json",
+                      "bytes":  131963,
+                      "sha256":  "9fc9afe323d64ad2fcd0aa6dbb9993821bbc83dfa13ddfe867b2d3904b966c51"
+                  },
+                  {
+                      "path":  "reports/live-evaluation-summary.json",
+                      "bytes":  131317,
+                      "sha256":  "0091966775a19c3ad0ad9421c7e88a7c2fec073a6a8446f6e4c3dd0e917af020"
+                  },
+                  {
+                      "path":  "scripts/real-agent-trace-hook-fullstream.mjs",
+                      "bytes":  9802,
+                      "sha256":  "8c19808f43618c8123855713e1d387689d6e77834821f07225e6de941bbf3669"
+                  },
+                  {
+                      "path":  "scripts/room-protocol-fullstream-live-evaluation.mjs",
+                      "bytes":  22493,
+                      "sha256":  "f97fdb8049e96f65767f30515db31af4d14f68910f6cb7dce589c0f4b80a54a3"
+                  },
+                  {
+                      "path":  "traces/provider-http-and-local-api.jsonl",
+                      "bytes":  9672286,
+                      "sha256":  "2f8b14214f4c38cee2fd33c011c4ee620e6c97aad8d82ca14403744491fd99af"
+                  },
+                  {
+                      "path":  "traces/websocket-frames.jsonl",
+                      "bytes":  423701,
+                      "sha256":  "d90fa4d4c074c0e18e3cc998bb823eb6981f6c3b13b4226eb1173496c004d964"
+                  }
+              ]
+}

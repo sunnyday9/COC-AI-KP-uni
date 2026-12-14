@@ -1,0 +1,20 @@
+[
+  {
+    "key": "cocoon-of-abyss",
+    "originalPdf": "AI-COC-KP Story Document/stories/奈落之蛹_20220810.pdf",
+    "sha256": "4db2d722d75c5ab035a81c90a7ffa3594434acd341ec56fa88624410fcf3fc22",
+    "pdfBytes": 2753623,
+    "extractedTextFile": "cocoon-of-abyss-original-pdf.txt",
+    "extractedCharacters": 22676,
+    "pageCount": 28
+  },
+  {
+    "key": "ignorance-happiness",
+    "originalPdf": "AI-COC-KP Story Document/stories/无知的幸福_20231101.pdf",
+    "sha256": "b1aff124557f65c62ab9bdda8577ca2f2da1326ca7de7c061c2e2d9903c7deb7",
+    "pdfBytes": 3045131,
+    "extractedTextFile": "ignorance-happiness-original-pdf.txt",
+    "extractedCharacters": 41956,
+    "pageCount": 36
+  }
+]

@@ -1,0 +1,495 @@
+{
+  "schemaVersion": 1,
+  "createdAt": "2026-09-28T06:03:33.416Z",
+  "endpoint": {
+    "baseUrl": "https://opencode.ai/zen/go/v1",
+    "model": "mimo-v2.5",
+    "temperature": 0.7,
+    "maxTokens": 2048
+  },
+  "sampleCount": 57,
+  "judgedCount": 0,
+  "formatRate": 0,
+  "verdictRate": 0,
+  "failureBreakdown": {},
+  "failures": [],
+  "perTool": [
+    {
+      "tool": "adjust_hp",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "adjust_mp",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "adjust_san",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "apply_major_wound",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "cast_spell",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "chase_turn",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "development_phase",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "end_game",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "environment_damage",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "first_aid",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "grant_clue",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "inspiration_check",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "medicine",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "melee_attack",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "opposed_check",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "ranged_attack",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "read_tome",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "reset_day",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "roll_dice",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "san_check",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "skill_check",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "spend_luck",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "transition_scene",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "trigger_insanity",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    }
+  ],
+  "toolCoverage": [
+    {
+      "tool": "skill_check",
+      "covered": true
+    },
+    {
+      "tool": "opposed_check",
+      "covered": true
+    },
+    {
+      "tool": "san_check",
+      "covered": true
+    },
+    {
+      "tool": "roll_dice",
+      "covered": true
+    },
+    {
+      "tool": "adjust_hp",
+      "covered": true
+    },
+    {
+      "tool": "first_aid",
+      "covered": true
+    },
+    {
+      "tool": "adjust_san",
+      "covered": true
+    },
+    {
+      "tool": "adjust_mp",
+      "covered": true
+    },
+    {
+      "tool": "medicine",
+      "covered": true
+    },
+    {
+      "tool": "spend_luck",
+      "covered": true
+    },
+    {
+      "tool": "transition_scene",
+      "covered": true
+    },
+    {
+      "tool": "grant_clue",
+      "covered": true
+    },
+    {
+      "tool": "end_game",
+      "covered": true
+    },
+    {
+      "tool": "trigger_insanity",
+      "covered": true
+    },
+    {
+      "tool": "apply_major_wound",
+      "covered": true
+    },
+    {
+      "tool": "reset_day",
+      "covered": true
+    },
+    {
+      "tool": "melee_attack",
+      "covered": true
+    },
+    {
+      "tool": "ranged_attack",
+      "covered": true
+    },
+    {
+      "tool": "inspiration_check",
+      "covered": true
+    },
+    {
+      "tool": "cast_spell",
+      "covered": true
+    },
+    {
+      "tool": "read_tome",
+      "covered": true
+    },
+    {
+      "tool": "chase_turn",
+      "covered": true
+    },
+    {
+      "tool": "environment_damage",
+      "covered": true
+    },
+    {
+      "tool": "development_phase",
+      "covered": true
+    }
+  ],
+  "endpointErrors": [
+    {
+      "id": "san-check-script-04",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "skill-check-library-02",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "skill-check-regular-01",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "san-check-script-05",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "san-check-script-06",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "insanity-int-08",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "adjust-san-07",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "insanity-permanent-09",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "roll-random-11",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "roll-damage-10",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "adjust-hp-12",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "major-wound-13",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "first-aid-15",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "major-wound-dying-14",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "first-aid-fail-16",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "medicine-17",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "opposed-counter-19",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "spend-luck-18",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "opposed-dodge-20",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "opposed-social-21",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "melee-basic-23",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "opposed-assist-22",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "melee-impale-24",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "melee-npc-25",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "ranged-pointblank-26",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "ranged-long-27",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "ranged-npc-28",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "clue-obvious-29",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "clue-hidden-30",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "clue-freeform-31",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "scene-transition-32",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "end-victory-33",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "end-defeat-34",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "skill-check-push-03",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "reset-day-35",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "inspiration-regular-36",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "inspiration-hard-37",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "inspiration-extreme-38",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "cast-first-39",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "cast-repeat-40",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "adjust-mp-41",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "tome-browse-42",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "tome-consult-44",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "chase-start-45",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "chase-hazard-46",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "tome-study-43",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "chase-attack-47",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "env-fall-48",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "env-poison-50",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "env-drowning-51",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "env-fire-49",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "multi-characterId-53",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "multi-two-actions-54",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "narr-chitchat-56",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "development-52",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "narr-routine-55",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    },
+    {
+      "id": "narr-no-dice-57",
+      "message": "端点调用失败: 403 Upstream request failed: An active OpenCode Go subscription is required to use Go models."
+    }
+  ],
+  "usage": {
+    "promptTokens": 0,
+    "completionTokens": 0
+  },
+  "durationMs": 11283
+}

@@ -1,0 +1,234 @@
+{
+  "storyChars": 22676,
+  "sceneTextChars": 7018,
+  "gapCount": 6,
+  "gapChars": 15089,
+  "gapPct": 66.5,
+  "spans": [
+    {
+      "start": 17,
+      "end": 5766,
+      "chars": 5749,
+      "preview": "本作品采用知识共享署名-非商业性使用-相同方式共享4.0国际许可协议进行许可您可以自由地:共享——在任何媒介以任何形式复"
+    },
+    {
+      "start": 8704,
+      "end": 11505,
+      "chars": 2801,
+      "preview": "身份，秦子月会认为这可能是查出史建西事情的契机，并希望与他们同行。调查员与秦子月交谈可以得到下列信息：●关于在干什么：我"
+    },
+    {
+      "start": 12903,
+      "end": 13318,
+      "chars": 415,
+      "preview": "就是那样的人啦……她最近不太对劲的地方也就是昨天下午五点多正上课的时候她突然说肚子疼想出去，让我帮她打了个掩护来着。●关"
+    },
+    {
+      "start": 14230,
+      "end": 17429,
+      "chars": 3199,
+      "preview": "破坏了蛹，否则夏盖妖虫将源源不断地从蛹中飞出来。调查员在战斗中可以尝试通过敏捷检定以绕开夏盖妖虫并靠近蛹。这之后，调查员"
+    },
+    {
+      "start": 18342,
+      "end": 19728,
+      "chars": 1386,
+      "preview": "和印章，羽毛样式的蘸水笔斜插在墨水瓶里。通过侦查检定的调查员可以发现其中一个文件夹从侧面看显得色彩丰富，和其他白纸黑字的"
+    },
+    {
+      "start": 21137,
+      "end": 22676,
+      "chars": 1539,
+      "preview": "里都打了个寒战，连忙赶往临近天桥的地方，打算和警方一起蹲守。但一个小时过去了，天桥却没有丝毫动静。就在你们面面相觑的时候"
+    }
+  ],
+  "sceneAnchors": [
+    {
+      "id": "scene_1",
+      "name": "家属院大门及侧门",
+      "matched": true,
+      "starts": [
+        5633
+      ]
+    },
+    {
+      "id": "scene_2",
+      "name": "天桥",
+      "matched": true,
+      "starts": [
+        6015,
+        6141,
+        6267,
+        6415,
+        6544
+      ]
+    },
+    {
+      "id": "scene_3",
+      "name": "游乐场",
+      "matched": true,
+      "starts": [
+        6600,
+        6726,
+        6854,
+        7178,
+        7304
+      ]
+    },
+    {
+      "id": "scene_4",
+      "name": "商店",
+      "matched": true,
+      "starts": [
+        7434,
+        7560,
+        7966
+      ]
+    },
+    {
+      "id": "scene_5",
+      "name": "花坛",
+      "matched": true,
+      "starts": [
+        8030,
+        8156,
+        8282,
+        8411
+      ]
+    },
+    {
+      "id": "scene_school_gate_xiao",
+      "name": "古科附小校门与门卫室",
+      "matched": true,
+      "starts": [
+        9217,
+        9399
+      ]
+    },
+    {
+      "id": "scene_teacher_office_xiao",
+      "name": "古科附小老师办公室与校长室",
+      "matched": true,
+      "starts": [
+        9753
+      ]
+    },
+    {
+      "id": "scene_classroom_xiao",
+      "name": "古科附小教学楼与教室",
+      "matched": true,
+      "starts": [
+        10292,
+        10449
+      ]
+    },
+    {
+      "id": "scene_headmaster_office_xiao",
+      "name": "古科附小校长室（空置）",
+      "matched": true,
+      "starts": [
+        11086
+      ]
+    },
+    {
+      "id": "scene_toilet操场",
+      "name": "古科附小厕所",
+      "matched": true,
+      "starts": [
+        11522,
+        11647
+      ]
+    },
+    {
+      "id": "scene_alley垃圾堆",
+      "name": "古科附小与附中连接处小道",
+      "matched": true,
+      "starts": [
+        11694,
+        12151
+      ]
+    },
+    {
+      "id": "scene_gate_para",
+      "name": "古科附中校门与门卫室",
+      "matched": false,
+      "matchFailure": "no-exact-source-match"
+    },
+    {
+      "id": "scene_classroom_para",
+      "name": "古科附中祝可的教室",
+      "matched": true,
+      "starts": [
+        12474,
+        12600
+      ]
+    },
+    {
+      "id": "scene_toolroom_para",
+      "name": "古科附中工具间（地下室）",
+      "matched": true,
+      "starts": [
+        13354,
+        13496
+      ]
+    },
+    {
+      "id": "scene_dormitory_para",
+      "name": "古科附中学生宿舍",
+      "matched": true,
+      "starts": [
+        15225
+      ]
+    },
+    {
+      "id": "scene_admin_building_para",
+      "name": "古科附中教办楼",
+      "matched": true,
+      "starts": [
+        16532
+      ]
+    },
+    {
+      "id": "scene_teacher_office_para",
+      "name": "古科附中教师办公室",
+      "matched": true,
+      "starts": [
+        16611
+      ]
+    },
+    {
+      "id": "scene_medical_room_para",
+      "name": "古科附中医务室",
+      "matched": true,
+      "starts": [
+        16877,
+        17043
+      ]
+    },
+    {
+      "id": "scene_headmaster_office_para",
+      "name": "古科附中校长室",
+      "matched": true,
+      "starts": [
+        17464
+      ]
+    },
+    {
+      "id": "scene_shi_jian_lin_jia",
+      "name": "史建林家",
+      "matched": true,
+      "starts": [
+        19343,
+        19469,
+        19862,
+        19988,
+        20389,
+        20518
+      ]
+    }
+  ],
+  "scriptId": "奈落之蛹_20220810.pdf",
+  "storyName": "奈落之蛹_20220810.pdf",
+  "generatedAt": 1790625745282,
+  "gapsVersion": 3
+}

@@ -1,0 +1,19 @@
+feat(dossier): P27a 服务端自动预取原文查证——不依赖 KP 自觉的 (c) 方案
+
+P26 证伪了纯提示词路线（40 个 dossier 游玩回合合计调用 verify_original 1 次），
+改为服务端判定 + 预取：
+
+- 新模块 `server/src/rag/dossier/prefetch.ts`：decidePrefetch（纯函数）三条件——
+  (1) 玩家发言是事实问句（问号/疑问词 + 非陈述收尾 + 长度/二元组下限）；
+  (2) 当前场景档案对不上问题措辞（问题 CJK 二元组在档案块命中率 < 0.5），或无场景块；
+  (3) 场景覆盖率未达 85%（档案基本完整时问题多半不在剧本里，省一次调用）。
+  runPrefetch：查证 + 90s 超时 + ok=false/抛错 → null（永不阻断回合）；onEvent 诊断。
+- 接线：roomService.maybePrefetchVerification（dossier 房，flushTurn 时）→
+  kpPromptService.buildKnowledgeBlock 新增 verifyBlock → system 追加
+  `## 原文查证（服务端已自动检索，供你对齐事实）`（对玩家不可见）；
+  fetchKnowledge 回传 sceneName 供预取定位。
+- 复用 verify_original 的进程内 TTL 缓存（同问同场景不重复花调用）与剧透层标注。
+
+测试：prefetch.spec 14 例（判定 6 类 + 执行/超时/抛错/不触发/事件）；
+kpPromptWorkflow 新增预取块 2 例（含"缺省逐字节不变"）。server 全量 577 绿、tsc 净。
+(experiment: dossier-workflow P27a)

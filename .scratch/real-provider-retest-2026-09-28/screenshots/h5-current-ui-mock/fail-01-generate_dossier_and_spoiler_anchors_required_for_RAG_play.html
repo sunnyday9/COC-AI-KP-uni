@@ -1,0 +1,4435 @@
+<!DOCTYPE html><html lang="en" style="font-size: 16px; --status-bar-height: 0px; --top-window-height: 0px; --window-left: 0px; --window-right: 0px; --window-margin: 0px; --tab-bar-height: 0px; --window-top: calc(44px + env(safe-area-inset-top)); --window-bottom: calc(0px + env(safe-area-inset-bottom));"><head>
+    <script>if (typeof globalThis === 'undefined') {
+  window.globalThis = window
+}</script>
+
+    <script type="module" src="/@vite/client"></script>
+
+    <meta charset="UTF-8">
+    <script>
+      var coverSupport = 'CSS' in window && typeof CSS.supports === 'function' && (CSS.supports('top: env(a)') ||
+        CSS.supports('top: constant(a)'))
+      document.write(
+        '<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0' +
+        (coverSupport ? ', viewport-fit=cover' : '') + '" />')
+    </script><meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, viewport-fit=cover">
+    <title>故事管理</title>
+    <!--preload-links-->
+    <!--app-context-->
+  <style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-h5/style/framework/base.css">* {
+  margin: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  -webkit-user-select: none;
+  -moz-user-select: none;
+       user-select: none;
+  width: 100%;
+  height: 100%;
+}
+
+body {
+  overflow-x: hidden;
+  font-size: 16px;
+}
+
+uni-app,
+uni-page,
+uni-page-wrapper,
+uni-page-body {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+}
+
+uni-page-wrapper {
+  position: relative;
+}
+
+#app,
+uni-app,
+uni-page,
+uni-page-wrapper {
+  height: 100%;
+}
+
+/* toast,modal,actionSheet,picker,layout */
+.uni-mask {
+  position: fixed;
+  z-index: 999;
+  top: 0;
+  right: 0;
+  left: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+/* toast,modal,actionSheet,picker */
+.uni-fade-enter-active,
+.uni-fade-leave-active {
+  transition-duration: 0.25s;
+  transition-property: opacity;
+  transition-timing-function: ease;
+}
+
+.uni-fade-enter-from,
+.uni-fade-leave-active {
+  opacity: 0;
+}
+
+.uni-loading,
+uni-button[loading]:before {
+  background-color: transparent;
+  background-image: url('data:image/svg+xml;base64, PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iMTIwIiB2aWV3Qm94PSIwIDAgMTAwIDEwMCI+PHBhdGggZmlsbD0ibm9uZSIgZD0iTTAgMGgxMDB2MTAwSDB6Ii8+PHJlY3Qgd2lkdGg9IjciIGhlaWdodD0iMjAiIHg9IjQ2LjUiIHk9IjQwIiBmaWxsPSIjRTlFOUU5IiByeD0iNSIgcnk9IjUiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAgLTMwKSIvPjxyZWN0IHdpZHRoPSI3IiBoZWlnaHQ9IjIwIiB4PSI0Ni41IiB5PSI0MCIgZmlsbD0iIzk4OTY5NyIgcng9IjUiIHJ5PSI1IiB0cmFuc2Zvcm09InJvdGF0ZSgzMCAxMDUuOTggNjUpIi8+PHJlY3Qgd2lkdGg9IjciIGhlaWdodD0iMjAiIHg9IjQ2LjUiIHk9IjQwIiBmaWxsPSIjOUI5OTlBIiByeD0iNSIgcnk9IjUiIHRyYW5zZm9ybT0icm90YXRlKDYwIDc1Ljk4IDY1KSIvPjxyZWN0IHdpZHRoPSI3IiBoZWlnaHQ9IjIwIiB4PSI0Ni41IiB5PSI0MCIgZmlsbD0iI0EzQTFBMiIgcng9IjUiIHJ5PSI1IiB0cmFuc2Zvcm09InJvdGF0ZSg5MCA2NSA2NSkiLz48cmVjdCB3aWR0aD0iNyIgaGVpZ2h0PSIyMCIgeD0iNDYuNSIgeT0iNDAiIGZpbGw9IiNBQkE5QUEiIHJ4PSI1IiByeT0iNSIgdHJhbnNmb3JtPSJyb3RhdGUoMTIwIDU4LjY2IDY1KSIvPjxyZWN0IHdpZHRoPSI3IiBoZWlnaHQ9IjIwIiB4PSI0Ni41IiB5PSI0MCIgZmlsbD0iI0IyQjJCMiIgcng9IjUiIHJ5PSI1IiB0cmFuc2Zvcm09InJvdGF0ZSgxNTAgNTQuMDIgNjUpIi8+PHJlY3Qgd2lkdGg9IjciIGhlaWdodD0iMjAiIHg9IjQ2LjUiIHk9IjQwIiBmaWxsPSIjQkFCOEI5IiByeD0iNSIgcnk9IjUiIHRyYW5zZm9ybT0icm90YXRlKDE4MCA1MCA2NSkiLz48cmVjdCB3aWR0aD0iNyIgaGVpZ2h0PSIyMCIgeD0iNDYuNSIgeT0iNDAiIGZpbGw9IiNDMkMwQzEiIHJ4PSI1IiByeT0iNSIgdHJhbnNmb3JtPSJyb3RhdGUoLTE1MCA0NS45OCA2NSkiLz48cmVjdCB3aWR0aD0iNyIgaGVpZ2h0PSIyMCIgeD0iNDYuNSIgeT0iNDAiIGZpbGw9IiNDQkNCQ0IiIHJ4PSI1IiByeT0iNSIgdHJhbnNmb3JtPSJyb3RhdGUoLTEyMCA0MS4zNCA2NSkiLz48cmVjdCB3aWR0aD0iNyIgaGVpZ2h0PSIyMCIgeD0iNDYuNSIgeT0iNDAiIGZpbGw9IiNEMkQyRDIiIHJ4PSI1IiByeT0iNSIgdHJhbnNmb3JtPSJyb3RhdGUoLTkwIDM1IDY1KSIvPjxyZWN0IHdpZHRoPSI3IiBoZWlnaHQ9IjIwIiB4PSI0Ni41IiB5PSI0MCIgZmlsbD0iI0RBREFEQSIgcng9IjUiIHJ5PSI1IiB0cmFuc2Zvcm09InJvdGF0ZSgtNjAgMjQuMDIgNjUpIi8+PHJlY3Qgd2lkdGg9IjciIGhlaWdodD0iMjAiIHg9IjQ2LjUiIHk9IjQwIiBmaWxsPSIjRTJFMkUyIiByeD0iNSIgcnk9IjUiIHRyYW5zZm9ybT0icm90YXRlKC0zMCAtNS45OCA2NSkiLz48L3N2Zz4=');
+  background-repeat: no-repeat;
+}
+
+.uni-loading {
+  width: 20px;
+  height: 20px;
+  display: inline-block;
+  vertical-align: middle;
+  animation: uni-loading 1s steps(12, end) infinite;
+  background-size: 100%;
+}
+
+@keyframes uni-loading {
+  0% {
+    transform: rotate3d(0, 0, 1, 0deg);
+  }
+
+  100% {
+    transform: rotate3d(0, 0, 1, 360deg);
+  }
+}
+
+html {
+  /* --UI-BG-0: #ededed; */
+  --primary-color: #007aff;
+  --UI-BG: #fff;
+  --UI-BG-1: #f7f7f7;
+  --UI-BG-2: #fff;
+  --UI-BG-3: #f7f7f7;
+  --UI-BG-4: #4c4c4c;
+  --UI-BG-5: #fff;
+  --UI-FG: #000;
+  --UI-FG-0: rgba(0, 0, 0, 0.9);
+  --UI-FG-HALF: rgba(0, 0, 0, 0.9);
+  --UI-FG-1: rgba(0, 0, 0, 0.5);
+  --UI-FG-2: rgba(0, 0, 0, 0.3);
+  --UI-FG-3: rgba(0, 0, 0, 0.1);
+}
+
+uni-page[data-type] uni-page-body {
+  background-color: transparent;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-h5/style/framework/async.css">.uni-async-error {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  color: #999;
+  padding: 100px 10px;
+  text-align: center;
+}
+.uni-async-loading {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 50px;
+  text-align: center;
+}
+
+.uni-async-loading .uni-loading {
+  width: 30px;
+  height: 30px;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-h5/style/framework/pageHead.css">uni-page-head {
+  display: block;
+  box-sizing: border-box;
+}
+
+.uni-page-head {
+  position: fixed;
+  left: var(--window-left);
+  right: var(--window-right);
+  height: 44px;
+  height: calc(44px + constant(safe-area-inset-top));
+  height: calc(44px + env(safe-area-inset-top));
+  padding: 7px 3px;
+  padding-top: calc(7px + constant(safe-area-inset-top));
+  padding-top: calc(7px + env(safe-area-inset-top));
+  display: flex;
+  overflow: hidden;
+  justify-content: space-between;
+  box-sizing: border-box;
+  z-index: 998;
+  color: #fff;
+  background-color: #000;
+  transition-property: all;
+}
+
+.uni-page-head * {
+  box-sizing: border-box;
+}
+
+.uni-page-head .uni-btn-icon {
+  overflow: hidden;
+  min-width: 1em;
+  font-style: normal;
+}
+
+.uni-page-head-titlePenetrate,
+.uni-page-head-titlePenetrate .uni-page-head-bd,
+.uni-page-head-titlePenetrate .uni-page-head-bd * {
+  pointer-events: none;
+}
+
+.uni-page-head-titlePenetrate * {
+  pointer-events: auto;
+}
+
+.uni-page-head.uni-page-head-transparent .uni-page-head-ft > div {
+  justify-content: center;
+}
+
+.uni-page-head ~ .uni-placeholder {
+  width: 100%;
+  height: 44px;
+  height: calc(44px + constant(safe-area-inset-top));
+  height: calc(44px + env(safe-area-inset-top));
+}
+
+.uni-placeholder-titlePenetrate {
+  pointer-events: none;
+}
+
+.uni-page-head-hd {
+  display: flex;
+  align-items: center;
+  font-size: 16px;
+}
+
+.uni-page-head-bd {
+  position: absolute;
+  left: 70px;
+  right: 70px;
+  min-width: 0;
+  -webkit-user-select: auto;
+     -moz-user-select: auto;
+          user-select: auto;
+}
+
+.uni-page-head-btn {
+  position: relative;
+  width: auto;
+  margin: 0 2px;
+  word-break: keep-all;
+  white-space: pre;
+  cursor: pointer;
+  font-size: 0px;
+}
+
+/* .uni-page-head-btn svg {
+} */
+
+.uni-page-head-transparent .uni-page-head-btn {
+  display: flex;
+  align-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background-color: rgba(0, 0, 0, 0.5);
+}
+
+.uni-page-head-btn-red-dot::after {
+  content: attr(badge-text);
+  position: absolute;
+  right: 0;
+  top: 0;
+  background-color: red;
+  color: white;
+  width: 18px;
+  height: 18px;
+  line-height: 18px;
+  border-radius: 18px;
+  overflow: hidden;
+  transform: scale(0.5) translate(40%, -40%);
+  transform-origin: 100% 0;
+}
+
+.uni-page-head-btn-red-dot[badge-text]::after {
+  font-size: 12px;
+  width: auto;
+  min-width: 18px;
+  max-width: 42px;
+  text-align: center;
+  padding: 0 3px;
+  transform: scale(0.7) translate(40%, -40%);
+}
+
+.uni-page-head-btn-select svg {
+  vertical-align: middle;
+  margin-left: 2px;
+  transform: rotate(270deg) scale(0.8);
+}
+
+.uni-page-head-search {
+  position: relative;
+  display: flex;
+  flex: 1;
+  margin: 0 2px;
+  line-height: 30px;
+  font-size: 15px;
+}
+
+.uni-page-head-search-input {
+  width: 100%;
+  height: 100%;
+  padding-left: 34px;
+  text-align: left;
+}
+
+.uni-page-head-search-input .uni-input-input:disabled {
+  pointer-events: none;
+}
+
+.uni-page-head-search-placeholder {
+  position: absolute;
+  max-width: 100%;
+  height: 100%;
+  padding-left: 34px;
+  overflow: hidden;
+  word-break: keep-all;
+  white-space: pre;
+}
+
+.uni-page-head-search-placeholder-right {
+  right: 0;
+}
+
+.uni-page-head-search-placeholder-center {
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.uni-page-head-search-icon {
+  position: absolute;
+  top: 0;
+  left: 2px;
+  width: 30px;
+  height: 30px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.uni-page-head-ft {
+  display: flex;
+  align-items: center;
+  flex-direction: row-reverse;
+  font-size: 13px;
+}
+
+.uni-page-head__title {
+  font-weight: bold;
+  font-size: 16px;
+  line-height: 30px;
+  text-align: center;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.uni-page-head__title .uni-loading {
+  width: 16px;
+  height: 16px;
+  margin-top: -3px;
+}
+
+.uni-page-head__title .uni-page-head__title_image {
+  width: auto;
+  height: 26px;
+  vertical-align: middle;
+}
+
+.uni-page-head-shadow {
+  overflow: visible;
+}
+
+.uni-page-head-shadow::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 5px;
+  background-size: 100% 100%;
+}
+
+uni-page-head[uni-page-head-type='default'] ~ uni-page-wrapper {
+  height: calc(100% - 44px);
+  height: calc(100% - 44px - constant(safe-area-inset-top));
+  height: calc(100% - 44px - env(safe-area-inset-top));
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-h5/style/framework/nvue.css">[nvue] uni-view,
+[nvue] uni-label,
+[nvue] uni-swiper-item,
+[nvue] uni-scroll-view {
+  display: flex;
+  flex-shrink: 0;
+  flex-grow: 0;
+  flex-basis: auto;
+  align-items: stretch;
+  align-content: flex-start;
+}
+
+[nvue] uni-button {
+  margin: 0;
+}
+
+[nvue-dir-row] uni-view,
+[nvue-dir-row] uni-label,
+[nvue-dir-row] uni-swiper-item {
+  flex-direction: row;
+}
+
+[nvue-dir-column] uni-view,
+[nvue-dir-column] uni-label,
+[nvue-dir-column] uni-swiper-item {
+  flex-direction: column;
+}
+
+[nvue-dir-row-reverse] uni-view,
+[nvue-dir-row-reverse] uni-label,
+[nvue-dir-row-reverse] uni-swiper-item {
+  flex-direction: row-reverse;
+}
+
+[nvue-dir-column-reverse] uni-view,
+[nvue-dir-column-reverse] uni-label,
+[nvue-dir-column-reverse] uni-swiper-item {
+  flex-direction: column-reverse;
+}
+
+[nvue] uni-view,
+[nvue] uni-image,
+[nvue] uni-input,
+[nvue] uni-scroll-view,
+[nvue] uni-swiper,
+[nvue] uni-swiper-item,
+[nvue] uni-text,
+[nvue] uni-textarea,
+[nvue] uni-video {
+  position: relative;
+  border: 0px solid #000000;
+  box-sizing: border-box;
+}
+
+[nvue] uni-swiper-item {
+  position: absolute;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/input.css">uni-input {
+  display: block;
+  font-size: 16px;
+  line-height: 1.4em;
+  height: 1.4em;
+  min-height: 1.4em;
+  overflow: hidden;
+}
+
+uni-input[hidden] {
+  display: none;
+}
+
+.uni-input-wrapper,
+.uni-input-placeholder,
+.uni-input-form,
+.uni-input-input {
+  outline: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  text-decoration: inherit;
+}
+
+.uni-input-wrapper,
+.uni-input-form {
+  display: flex;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.uni-input-placeholder,
+.uni-input-input {
+  width: 100%;
+}
+
+.uni-input-placeholder {
+  position: absolute;
+  top: auto !important;
+  left: 0;
+  color: gray;
+  overflow: hidden;
+  text-overflow: clip;
+  white-space: pre;
+  word-break: keep-all;
+  pointer-events: none;
+  line-height: inherit;
+}
+
+.uni-input-input {
+  position: relative;
+  display: block;
+  height: 100%;
+  background: none;
+  color: inherit;
+  opacity: 1;
+  font: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  text-align: inherit;
+  text-indent: inherit;
+  text-transform: inherit;
+  text-shadow: inherit;
+}
+
+.uni-input-input[type='search']::-webkit-search-cancel-button,
+.uni-input-input[type="search"]::-webkit-search-decoration {
+  display: none;
+}
+
+.uni-input-input::-webkit-outer-spin-button,
+.uni-input-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+          appearance: none;
+  margin: 0;
+}
+
+.uni-input-input[type='number'] {
+  -moz-appearance: textfield;
+}
+
+.uni-input-input:disabled {
+  /* 用于重置iOS14以下禁用状态文字颜色 */
+  -webkit-text-fill-color: currentcolor;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-h5/style/api/modal.css">uni-modal {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 999;
+  display: block;
+  box-sizing: border-box;
+}
+
+.uni-modal {
+  position: fixed;
+  z-index: 999;
+  width: 80%;
+  max-width: 300px;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background-color: #ffffff;
+  text-align: center;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.uni-modal * {
+  box-sizing: border-box;
+}
+
+.uni-modal__hd {
+  padding: 1em 1.6em 0.3em;
+}
+
+.uni-modal__title {
+  font-weight: 400;
+  font-size: 18px;
+  word-wrap: break-word;
+  word-break: break-all;
+  white-space: pre-wrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.uni-modal__bd {
+  padding: 1.3em 1.6em 1.3em;
+  min-height: 40px;
+  font-size: 15px;
+  line-height: 1.4;
+  word-wrap: break-word;
+  word-break: break-all;
+  white-space: pre-wrap;
+  color: #999999;
+  max-height: 400px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.uni-modal__textarea {
+  resize: none;
+  border: 0;
+  margin: 0;
+  width: 90%;
+  padding: 10px;
+  font-size: 20px;
+  outline: none;
+  border: none;
+  background-color: #eee;
+  text-decoration: inherit;
+  /* 解决单行中文内容会出现滚动条的问题 */
+  line-height: 1.2;
+}
+
+.uni-modal__ft {
+  position: relative;
+  line-height: 48px;
+  font-size: 18px;
+  display: flex;
+}
+
+.uni-modal__ft:after {
+  content: ' ';
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  height: 1px;
+  border-top: 1px solid #d5d5d6;
+  color: #d5d5d6;
+  transform-origin: 0 0;
+  transform: scaleY(0.5);
+}
+
+.uni-modal__btn {
+  display: block;
+  flex: 1;
+  color: #3cc51f;
+  text-decoration: none;
+  -webkit-tap-highlight-color: rgba(0, 0, 0, 0);
+  position: relative;
+  cursor: pointer;
+}
+
+.uni-modal__btn:active {
+  background-color: #eeeeee;
+}
+
+.uni-modal__btn:after {
+  content: ' ';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 1px;
+  bottom: 0;
+  border-left: 1px solid #d5d5d6;
+  color: #d5d5d6;
+  transform-origin: 0 0;
+  transform: scaleX(0.5);
+}
+
+.uni-modal__btn:first-child:after {
+  display: none;
+}
+
+.uni-modal__btn_default {
+  color: #353535;
+}
+
+.uni-modal__btn_primary {
+  color: #007aff;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-h5/style/api/toast.css">uni-toast {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 999;
+  display: block;
+  box-sizing: border-box;
+  pointer-events: none;
+  font-size: 16px;
+}
+
+.uni-sample-toast {
+  position: fixed;
+  z-index: 999;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  max-width: 80%;
+}
+
+.uni-simple-toast__text {
+  display: inline-block;
+  vertical-align: middle;
+  color: #ffffff;
+  background-color: rgba(17, 17, 17, 0.7);
+  padding: 10px 20px;
+  border-radius: 5px;
+  font-size: 13px;
+  text-align: center;
+  max-width: 100%;
+  word-break: break-word;
+  white-space: normal;
+}
+
+uni-toast .uni-mask {
+  pointer-events: auto;
+}
+
+.uni-toast {
+  position: fixed;
+  z-index: 999;
+  width: 8em;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(17, 17, 17, 0.7);
+  text-align: center;
+  border-radius: 5px;
+  color: #ffffff;
+}
+
+.uni-toast * {
+  box-sizing: border-box;
+}
+
+.uni-toast__icon {
+  margin: 20px 0 0;
+  width: 38px!important;
+  height: 38px!important;
+  vertical-align: baseline!important;
+}
+
+.uni-icon_toast {
+  margin: 15px 0 0;
+}
+
+.uni-icon_toast.uni-icon-success-no-circle:before {
+  color: #ffffff;
+  font-size: 55px;
+}
+
+.uni-icon_toast.uni-loading {
+  margin: 20px 0 0;
+  width: 38px;
+  height: 38px;
+  vertical-align: baseline;
+}
+
+.uni-toast__content {
+  margin: 0 auto 15px;
+	width: 86%;
+	overflow: hidden;
+	white-space: nowrap;
+}</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-h5/style/api/action-sheet.css">uni-actionsheet {
+  display: block;
+  box-sizing: border-box;
+}
+
+.uni-actionsheet {
+  position: fixed;
+  left: 6px;
+  right: 6px;
+  bottom: 6px;
+  transform: translate(0, 100%);
+  backface-visibility: hidden;
+  z-index: 999;
+  visibility: hidden;
+  transition: transform 0.3s, visibility 0.3s;
+}
+
+.uni-actionsheet.uni-actionsheet_toggle {
+  visibility: visible;
+  transform: translate(0, 0);
+}
+
+.uni-actionsheet * {
+  box-sizing: border-box;
+}
+
+.uni-actionsheet__menu,
+.uni-actionsheet__action {
+  border-radius: 5px;
+  background-color: #fcfcfd;
+}
+
+.uni-actionsheet__action {
+  margin-top: 6px;
+}
+
+.uni-actionsheet__cell,
+.uni-actionsheet__title {
+  position: relative;
+  padding: 10px 6px;
+  text-align: center;
+  font-size: 18px;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.uni-actionsheet__title {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 1;
+  color: var(--UI-FG);
+  background-color: #fff;
+  border-radius: 5px 5px 0 0;
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.uni-actionsheet__cell:before {
+  content: ' ';
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  height: 1px;
+  border-top: 1px solid #e5e5e5;
+  color: #e5e5e5;
+  transform-origin: 0 0;
+  transform: scaleY(0.5);
+}
+
+.uni-actionsheet__cell:active {
+  background-color: #ececec;
+}
+
+.uni-actionsheet__cell:first-child:before {
+  display: none;
+}
+
+@media screen and (min-width: 500px) and (min-height: 500px) {
+  .uni-mask.uni-actionsheet__mask {
+    background: none;
+  }
+
+  .uni-actionsheet {
+    width: 300px;
+    left: 50%;
+    right: auto;
+    top: 50%;
+    bottom: auto;
+    transform: translate(-50%, -50%);
+    opacity: 0;
+    transition: opacity 0.3s, visibility 0.3s;
+  }
+
+  .uni-actionsheet.uni-actionsheet_toggle {
+    opacity: 1;
+    transform: translate(-50%, -50%);
+  }
+
+  .uni-actionsheet__menu {
+    box-shadow: 0px 0 20px 5px rgba(0, 0, 0, 0.3);
+  }
+
+  .uni-actionsheet__action {
+    display: none;
+  }
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/resize-sensor.css">@keyframes once-show {
+  from {
+    top: 0;
+  }
+}
+uni-resize-sensor,
+uni-resize-sensor > div {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  overflow: hidden;
+}
+uni-resize-sensor {
+  display: block;
+  z-index: -1;
+  visibility: hidden;
+  animation: once-show 1ms;
+}
+uni-resize-sensor > div > div {
+  position: absolute;
+  left: 0;
+  top: 0;
+}
+uni-resize-sensor > div:first-child > div {
+  width: 100000px;
+  height: 100000px;
+}
+uni-resize-sensor > div:last-child > div {
+  width: 200%;
+  height: 200%;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/swiper.css">uni-swiper {
+  display: block;
+  height: 150px;
+}
+
+uni-swiper[hidden] {
+  display: none;
+}
+
+.uni-swiper-wrapper {
+  overflow: hidden;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform: translateZ(0);
+}
+
+.uni-swiper-slides {
+  position: absolute;
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+}
+
+.uni-swiper-slide-frame {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  will-change: transform;
+}
+
+.uni-swiper-dots {
+  position: absolute;
+  font-size: 0;
+}
+
+.uni-swiper-dots-horizontal {
+  left: 50%;
+  bottom: 10px;
+  text-align: center;
+  white-space: nowrap;
+  transform: translate(-50%, 0);
+}
+
+.uni-swiper-dots-horizontal .uni-swiper-dot {
+  margin-right: 8px;
+}
+
+.uni-swiper-dots-horizontal .uni-swiper-dot:last-child {
+  margin-right: 0;
+}
+
+.uni-swiper-dots-vertical {
+  right: 10px;
+  top: 50%;
+  text-align: right;
+  transform: translate(0, -50%);
+}
+
+.uni-swiper-dots-vertical .uni-swiper-dot {
+  display: block;
+  margin-bottom: 9px;
+}
+
+.uni-swiper-dots-vertical .uni-swiper-dot:last-child {
+  margin-bottom: 0;
+}
+
+.uni-swiper-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  cursor: pointer;
+  transition-property: background-color;
+  transition-timing-function: ease;
+  background: rgba(0, 0, 0, 0.3);
+  border-radius: 50%;
+}
+
+.uni-swiper-dot-active {
+  background-color: #000000;
+}
+
+.uni-swiper-navigation {
+  width: 26px;
+  height: 26px;
+  cursor: pointer;
+  position: absolute;
+  top: 50%;
+  margin-top: -13px;
+  display: flex;
+  align-items: center;
+  transition: all 0.2s;
+  border-radius: 50%;
+  opacity: 1;
+}
+
+.uni-swiper-navigation-disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.uni-swiper-navigation-hide {
+  opacity: 0;
+  cursor: auto;
+  pointer-events: none;
+}
+
+.uni-swiper-navigation-prev {
+  left: 10px;
+}
+
+.uni-swiper-navigation-prev svg {
+  margin-left: -1px;
+  left: 10px;
+}
+
+.uni-swiper-navigation-prev.uni-swiper-navigation-vertical {
+  top: 18px;
+  left: 50%;
+  margin-left: -13px;
+}
+
+.uni-swiper-navigation-prev.uni-swiper-navigation-vertical svg {
+  transform: rotate(90deg);
+  margin-left: auto;
+  margin-top: -2px;
+}
+
+.uni-swiper-navigation-next {
+  right: 10px;
+}
+
+.uni-swiper-navigation-next svg {
+  transform: rotate(180deg);
+}
+
+.uni-swiper-navigation-next.uni-swiper-navigation-vertical {
+  top: auto;
+  bottom: 5px;
+  left: 50%;
+  margin-left: -13px;
+}
+
+.uni-swiper-navigation-next.uni-swiper-navigation-vertical svg {
+  margin-top: 2px;
+  transform: rotate(270deg);
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/swiper-item.css">uni-swiper-item {
+  display: block;
+  overflow: hidden;
+  will-change: transform;
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+}
+
+uni-swiper-item[hidden] {
+  display: none;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/movable-area.css">uni-movable-area {
+  display: block;
+  position: relative;
+  width: 10px;
+  height: 10px;
+}
+
+uni-movable-area[hidden] {
+  display: none;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/movable-view.css">uni-movable-view {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  top: 0px;
+  left: 0px;
+  position: absolute;
+  cursor: grab;
+}
+
+uni-movable-view[hidden] {
+  display: none;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-h5/style/api/location-view.css">.uni-system-open-location {
+  display: block;
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  background: #f8f8f8;
+  z-index: 999;
+}
+
+.uni-system-open-location .map {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  bottom: 80px;
+  height: auto;
+}
+
+.uni-system-open-location .info {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 80px;
+  background-color: white;
+  padding: 15px;
+  box-sizing: border-box;
+  line-height: 1.5;
+}
+
+.uni-system-open-location .info>.name {
+  font-size: 17px;
+  color: #111111;
+  /* vue3 一行展示避免被导航图标挡住 */
+  padding-right: 50px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.uni-system-open-location .info>.address {
+  font-size: 14px;
+  color: #666666;
+}
+
+.uni-system-open-location .info>.nav {
+  position: absolute;
+  top: 50%;
+  right: 15px;
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  margin-top: -25px;
+  background-color: #007aff;
+}
+
+.uni-system-open-location .info>.nav>svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 10px;
+  box-sizing: border-box;
+}
+
+.uni-system-open-location .map-move {
+  position: absolute;
+  bottom: 50px;
+  right: 10px;
+  width: 40px;
+  height: 40px;
+  box-sizing: border-box;
+  line-height: 40px;
+  background-color: white;
+  border-radius: 50%;
+  pointer-events: auto;
+  cursor: pointer;
+  box-shadow: 0px 0 5px 1px rgba(0, 0, 0, 0.3);
+}
+
+.uni-system-open-location .map-move>svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+}
+
+.uni-system-open-location .nav-btn-back {
+  position: absolute;
+  box-sizing: border-box;
+  top: 0;
+  left: 0;
+  width: 44px;
+  height: 44px;
+  padding: 6px;
+  cursor: pointer;
+}
+
+.uni-system-open-location .nav-btn-back>svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background-color: rgba(0, 0, 0, 0.5);
+  padding: 3px;
+  box-sizing: border-box;
+}
+
+.uni-system-open-location .map-content {
+  position: absolute;
+  left: 0;
+  top: 0px;
+  width: 100%;
+  bottom: 0;
+  overflow: hidden;
+}
+
+.uni-system-open-location .map-content.fix-position {
+  top: -74px;
+  bottom: -44px;
+}
+
+.uni-system-open-location .map-content>iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+}
+
+.uni-system-open-location .actTonav {
+  position: absolute;
+  right: 16px;
+  bottom: 56px;
+  width: 60px;
+  height: 60px;
+  border-radius: 60px;
+}</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-h5/style/api/location-picker.css">.uni-system-choose-location {
+  display: block;
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  background: #f8f8f8;
+  z-index: 999;
+}
+
+.uni-system-choose-location .map {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 300px;
+}
+
+.uni-system-choose-location .map-location {
+  position: absolute;
+  left: 50%;
+  bottom: 50%;
+  width: 32px;
+  height: 52px;
+  margin-left: -16px;
+  cursor: pointer;
+  background-size: 100%;
+}
+
+.uni-system-choose-location .map-move {
+  position: absolute;
+  bottom: 50px;
+  right: 10px;
+  width: 40px;
+  height: 40px;
+  box-sizing: border-box;
+  line-height: 40px;
+  background-color: white;
+  border-radius: 50%;
+  pointer-events: auto;
+  cursor: pointer;
+  box-shadow: 0px 0 5px 1px rgba(0, 0, 0, 0.3);
+}
+
+.uni-system-choose-location .map-move>svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 8px;
+}
+
+.uni-system-choose-location .nav {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 44px;
+  background-color: transparent;
+  background-image: linear-gradient( to bottom, rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0));
+}
+
+.uni-system-choose-location .nav-btn {
+  position: absolute;
+  box-sizing: border-box;
+  top: 0;
+  left: 0;
+  width: 60px;
+  height: 44px;
+  padding: 6px;
+  line-height: 32px;
+  font-size: 26px;
+  color: white;
+  text-align: center;
+  cursor: pointer;
+}
+
+.uni-system-choose-location .nav-btn.confirm {
+  left: auto;
+  right: 0;
+}
+
+.uni-system-choose-location .nav-btn.disable {
+  opacity: 0.4;
+}
+
+.uni-system-choose-location .nav-btn>svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  /* line-height: inherit; */
+  border-radius: 2px;
+  box-sizing: border-box;
+  padding: 3px;
+}
+
+.uni-system-choose-location .nav-btn.confirm>svg {
+  background-color: #007aff;
+  padding: 5px;
+}
+
+.uni-system-choose-location .menu {
+  position: absolute;
+  top: 300px;
+  left: 0;
+  width: 100%;
+  bottom: 0;
+  background-color: white;
+}
+
+.uni-system-choose-location .search {
+  display: flex;
+  flex-direction: row;
+  height: 50px;
+  padding: 8px;
+  line-height: 34px;
+  box-sizing: border-box;
+  background-color: white;
+}
+
+.uni-system-choose-location .search-input {
+  flex: 1;
+  height: 100%;
+  border-radius: 5px;
+  padding: 0 5px;
+  background: #ebebeb;
+}
+
+.uni-system-choose-location .search-btn {
+  margin-left: 5px;
+  color: #007aff;
+  font-size: 17px;
+  text-align: center;
+}
+
+.uni-system-choose-location .list {
+  position: absolute;
+  top: 50px;
+  left: 0;
+  width: 100%;
+  bottom: 0;
+  padding-bottom: 10px;
+  /* background-color: #f6f6f6; */
+}
+
+.uni-system-choose-location .list-loading {
+  display: flex;
+  height: 50px;
+  justify-content: center;
+  align-items: center;
+}
+
+.uni-system-choose-location .list-item {
+  position: relative;
+  padding: 10px;
+  padding-right: 40px;
+  cursor: pointer;
+}
+
+.uni-system-choose-location .list-item>svg {
+  display: none;
+  position: absolute;
+  top: 50%;
+  right: 10px;
+  width: 30px;
+  height: 30px;
+  margin-top: -15px;
+  box-sizing: border-box;
+  padding: 5px;
+}
+
+.uni-system-choose-location .list-item.selected>svg {
+  display: block;
+}
+
+.uni-system-choose-location .list-item:not(:last-child)::after {
+  position: absolute;
+  content: "";
+  height: 1px;
+  left: 10px;
+  bottom: 0;
+  width: 100%;
+  background-color: #d3d3d3;
+}
+
+.uni-system-choose-location .list-item-title {
+  font-size: 14px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.uni-system-choose-location .list-item-detail {
+  font-size: 12px;
+  color: #808080;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+@media screen and (min-width: 800px) {
+  .uni-system-choose-location .map {
+    top: 0;
+    height: 100%;
+  }
+  .uni-system-choose-location .map-move {
+    bottom: 10px;
+    right: 320px;
+  }
+  .uni-system-choose-location .menu {
+    top: 54px;
+    left: auto;
+    right: 10px;
+    width: 300px;
+    bottom: 10px;
+    max-height: 600px;
+    box-shadow: 0px 0 20px 5px rgba(0, 0, 0, 0.3);
+  }
+}</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-h5/style/map.css">uni-map {
+  position: relative;
+  width: 300px;
+  height: 150px;
+  display: block;
+}
+
+uni-map[hidden] {
+  display: none;
+}
+/* 处理高德地图 marker label 默认样式 */
+.amap-marker-label {
+  padding: 0;
+  border: none;
+  background-color: transparent;
+}
+/* 处理高德地图 open-location icon 被遮挡问题 */
+.amap-marker > .amap-icon > img {
+  left: 0 !important;
+  top: 0 !important;
+}
+
+.uni-map-control {
+  position: absolute;
+  width: 0;
+  height: 0;
+  top: 0;
+  left: 0;
+  z-index: 999;
+}
+.uni-map-control-icon {
+  position: absolute;
+  max-width: initial;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/scroll-view.css">uni-scroll-view {
+  display: block;
+  width: 100%;
+}
+
+uni-scroll-view[hidden] {
+  display: none;
+}
+
+.uni-scroll-view {
+  position: relative;
+  -webkit-overflow-scrolling: touch;
+  width: 100%;
+  /* display: flex; 时在安卓下会导致scrollWidth和offsetWidth一样 */
+  height: 100%;
+  max-height: inherit;
+}
+
+.uni-scroll-view-scrollbar-hidden::-webkit-scrollbar {
+  display: none;
+}
+
+.uni-scroll-view-scrollbar-hidden {
+  -moz-scrollbars: none;
+  scrollbar-width: none;
+}
+
+.uni-scroll-view-content {
+  width: 100%;
+  height: 100%;
+}</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/client/src/App.vue?vue&amp;type=style&amp;index=0&amp;lang.scss">/**
+ * 这里是uni-app内置的常用样式变量
+ *
+ * uni-app 官方扩展插件及插件市场（https://ext.dcloud.net.cn）上很多三方插件均使用了这些样式变量
+ * 如果你是插件开发者，建议你使用scss预处理，并在插件代码中直接使用这些变量（无需 import 这个文件），方便用户通过搭积木的方式开发整体风格一致的App
+ *
+ */
+/**
+ * 如果你是App开发者（插件使用者），你可以通过修改这些变量来定制自己的插件主题，实现自定义主题功能
+ *
+ * 如果你的项目同样使用了scss预处理，你也可以直接在你的 scss 代码中使用如下变量，同时无需 import 这个文件
+ */
+/* 颜色变量 */
+/* 行为相关颜色 */
+/* 文字基本颜色 */
+/* 背景颜色 */
+/* 边框颜色 */
+/* 尺寸变量 */
+/* 文字尺寸 */
+/* 图片尺寸 */
+/* Border Radius */
+/* 水平间距 */
+/* 垂直间距 */
+/* 透明度 */
+/* 文章场景相关 */
+/* ══════════════════════════════════════════════════════════════════
+   AI COC Keeper 设计令牌（Task 8，提取自 original/tailwind.config.js）
+   颜色 / 字体 / 阴影 —— 供各页面与组件 \3c style lang="scss"> 使用
+   （自动注入所有 scss 样式块，无需手动 @import）
+   ══════════════════════════════════════════════════════════════════ */
+/* ── 墨与纸（主导色系）── */
+/* 羊皮纸（正文/标题暖色） */
+/* 克苏鲁绿（主题强调色） */
+/* 血（伤害/危险） */
+/* 理智（紫） */
+/* 仪式金（烛光/黄铜） */
+/* 魔力蓝（神秘） */
+/* ── 字体族 ── */
+/* ── 阴影 ── */
+/* ══════════════════════════════════════════════════════════════════
+   全局样式（Task 8，迁移自 original/ai-trpg-web/src/style.css）
+   Tailwind 工具类 → 全局组件类（gothic-* / ink-divider / sigil-spinner 等）
+   ══════════════════════════════════════════════════════════════════ */
+/* ── 基础 ── */
+uni-page-body,
+body {
+  background-color: hsl(220, 20%, 4%);
+  color: var(--c-paper-300);
+  font-family: "Fira Sans", "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+body {
+  background-color: hsl(220, 20%, 4%);
+}
+
+/* 噪点纹理（原 style.css body 背景，Task 9 / Task 8 Minor ⑤）：
+   数据 URI 为 SVG（~0.6KB，体积可忽略），但 WXSS background-image 不支持
+   SVG 渲染（会静默失效）→ 仅 H5 保留；MP 端使用纯色背景。 */
+uni-page-body,
+body {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+}
+body {
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.03'/%3E%3C/svg%3E");
+}
+
+/* ══════════════════════════════════════════════════════════════════
+   设计令牌 CSS 变量层（T1 令牌地基，ADR-0004）
+   uni.scss 为单一事实源；此处把 scss 变量编译为 :root/page 级 CSS
+   变量，供所有页面/组件以 var(--*) 引用（替换散落裸 hsl 字面量）。
+   命名对齐 docs/design/uni-scss-to-brilliant-token-map.md：
+   --c-<ramp>-<stop> 色板 + --c-<semantic> 语义 + --font-* + --shadow-*。
+   ══════════════════════════════════════════════════════════════════ */
+uni-page-body {
+  /* 墨与纸 */
+  --c-void: hsl(220, 20%, 4%);
+  --c-abyss: hsl(220, 18%, 7%);
+  --c-obsidian: hsl(220, 16%, 11%);
+  --c-obsidian-light: hsl(220, 15%, 14%);
+  --c-slate: hsl(220, 14%, 16%);
+  --c-slate-light: hsl(220, 12%, 22%);
+  --c-ash: hsl(220, 10%, 30%);
+  --c-fog: hsl(220, 8%, 50%);
+  --c-paper-50: hsl(38, 50%, 95%);
+  --c-paper-100: hsl(38, 50%, 88%);
+  --c-paper-200: hsl(38, 45%, 82%);
+  --c-paper-300: hsl(38, 40%, 78%);
+  --c-paper-400: hsl(38, 35%, 68%);
+  --c-paper-500: hsl(38, 30%, 60%);
+  --c-paper-600: hsl(38, 25%, 55%);
+  --c-paper-700: hsl(38, 22%, 42%);
+  --c-paper-800: hsl(38, 20%, 30%);
+  --c-paper-900: hsl(38, 18%, 18%);
+  /* 克苏鲁绿（主题强调） */
+  --c-eld-50: hsl(165, 50%, 90%);
+  --c-eld-100: hsl(165, 50%, 78%);
+  --c-eld-200: hsl(165, 55%, 65%);
+  --c-eld-300: hsl(165, 60%, 50%);
+  --c-eld-400: hsl(165, 70%, 45%);
+  --c-eld-500: hsl(165, 60%, 35%);
+  --c-eld-600: hsl(165, 55%, 28%);
+  --c-eld-700: hsl(165, 45%, 22%);
+  --c-eld-800: hsl(165, 40%, 15%);
+  --c-eld-900: hsl(165, 35%, 10%);
+  /* 血 / 理智 / 仪式金 / 魔力蓝 */
+  --c-blood-50: hsl(0, 60%, 92%);
+  --c-blood-100: hsl(0, 55%, 82%);
+  --c-blood-200: hsl(0, 60%, 65%);
+  --c-blood-300: hsl(0, 65%, 50%);
+  --c-blood-400: hsl(0, 70%, 45%);
+  --c-blood-500: hsl(0, 65%, 35%);
+  --c-blood-600: hsl(0, 60%, 28%);
+  --c-blood-700: hsl(0, 55%, 22%);
+  --c-blood-800: hsl(0, 50%, 15%);
+  --c-blood-900: hsl(0, 45%, 10%);
+  --c-sanity-50: hsl(260, 50%, 92%);
+  --c-sanity-100: hsl(260, 45%, 80%);
+  --c-sanity-200: hsl(260, 50%, 68%);
+  --c-sanity-300: hsl(260, 55%, 58%);
+  --c-sanity-400: hsl(260, 60%, 55%);
+  --c-sanity-500: hsl(260, 50%, 45%);
+  --c-sanity-600: hsl(260, 45%, 35%);
+  --c-sanity-700: hsl(260, 40%, 25%);
+  --c-sanity-800: hsl(260, 35%, 18%);
+  --c-sanity-900: hsl(260, 30%, 12%);
+  --c-ritual-50: hsl(42, 70%, 92%);
+  --c-ritual-100: hsl(42, 65%, 80%);
+  --c-ritual-200: hsl(42, 68%, 68%);
+  --c-ritual-300: hsl(42, 70%, 58%);
+  --c-ritual-400: hsl(42, 70%, 50%);
+  --c-ritual-500: hsl(42, 65%, 42%);
+  --c-ritual-600: hsl(42, 55%, 32%);
+  --c-ritual-700: hsl(42, 50%, 24%);
+  --c-ritual-800: hsl(42, 45%, 16%);
+  --c-ritual-900: hsl(42, 40%, 10%);
+  --c-mana-50: hsl(210, 55%, 92%);
+  --c-mana-100: hsl(210, 50%, 78%);
+  --c-mana-200: hsl(210, 55%, 65%);
+  --c-mana-300: hsl(210, 60%, 55%);
+  --c-mana-400: hsl(210, 60%, 45%);
+  --c-mana-500: hsl(210, 55%, 38%);
+  --c-mana-600: hsl(210, 50%, 30%);
+  --c-mana-700: hsl(210, 45%, 22%);
+  --c-mana-800: hsl(210, 40%, 15%);
+  --c-mana-900: hsl(210, 35%, 10%);
+  /* 语义 alias（对齐 token map 语义面，供 var(--c-primary) 等） */
+  --c-bg: hsl(220, 20%, 4%);
+  --c-surface: hsl(220, 18%, 7%);
+  --c-card: hsl(220, 16%, 11%);
+  --c-hover: hsl(220, 15%, 14%);
+  --c-pressed: hsl(220, 14%, 16%);
+  --c-outline: hsl(220, 12%, 22%);
+  --c-outline-weak: hsl(220, 10%, 30%);
+  --c-text-primary: hsl(38, 50%, 88%);
+  --c-text-secondary: hsl(38, 30%, 60%);
+  --c-text-disabled: hsl(220, 8%, 50%);
+  --c-text-display: hsl(165, 60%, 50%);
+  --c-text-bright: hsl(38, 50%, 95%);
+  --c-text-eld: hsl(165, 50%, 78%);
+  --c-primary: hsl(165, 60%, 50%);
+  --c-primary-dim: hsl(165, 55%, 65%);
+  --c-primary-deep: hsl(165, 70%, 45%);
+  --c-primary-bg: hsl(165, 40%, 15%);
+  --c-primary-bg-deep: hsl(165, 35%, 10%);
+  --c-danger: hsl(0, 65%, 50%);
+  --c-danger-dim: hsl(0, 60%, 65%);
+  --c-danger-bg: hsl(0, 45%, 10%);
+  --c-on-primary: hsl(220, 20%, 4%);
+  --c-on-danger: hsl(38, 50%, 95%);
+  --c-warning: hsl(42, 70%, 58%);
+  --c-info: hsl(210, 60%, 55%);
+  --c-sanity: hsl(260, 55%, 58%);
+  /* 字体族 */
+  --font-display: Cinzel Decorative, Georgia, Noto Serif SC, STZhongsong, SimSun, serif;
+  --font-serif: Crimson Text, Georgia, Noto Serif SC, Songti SC, SimSun, 华文宋体, serif;
+  --font-body: Fira Sans, Noto Sans SC, system-ui, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, PingFang SC, Hiragino Sans GB, Microsoft YaHei, Helvetica Neue, Helvetica, Arial, sans-serif;
+  --font-mono: Fira Code, Consolas, Monaco, Andale Mono, Ubuntu Mono, monospace;
+  /* 阴影（对齐 token map 三档 + 既有 ink 系） */
+  --shadow-eldritch: 0 0 15px hsla(165, 60%, 35%, 0.25), inset 0 0 30px hsla(165, 60%, 35%, 0.05);
+  --shadow-eldritch-lg: 0 0 30px hsla(165, 60%, 35%, 0.35), inset 0 0 60px hsla(165, 60%, 35%, 0.08);
+  --shadow-blood: 0 0 12px hsla(0, 65%, 35%, 0.3);
+  --shadow-sanity: 0 0 12px hsla(260, 50%, 45%, 0.3);
+  --shadow-ritual: 0 0 12px hsla(42, 70%, 50%, 0.3);
+  --shadow-mana: 0 0 12px hsla(210, 60%, 45%, 0.3);
+  --shadow-ink: 0 1px 3px hsla(220, 20%, 4%, 0.6), 0 0 0 1px hsla(220, 14%, 16%, 0.6);
+  --shadow-ink-lg: 0 4px 16px hsla(220, 20%, 4%, 0.5), 0 0 0 1px hsla(220, 14%, 16%, 0.5);
+  /* 辉光浓度层（语义色半透明；收敛 .btn-* 等散落 rgba(51,204,166,…) 字面量，
+     页面同款发光一律 color-mix(in srgb, var(--c-X) 浓度, transparent) 引用） */
+  --glow-primary: color-mix(in srgb, var(--c-primary) 20%, transparent);
+  --glow-primary-strong: color-mix(in srgb, var(--c-primary) 40%, transparent);
+  --glow-danger: color-mix(in srgb, var(--c-danger) 20%, transparent);
+  --glow-warning: color-mix(in srgb, var(--c-warning) 20%, transparent);
+}
+
+/* 大气滚动条（H5；小程序使用原生滚动条） */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: var(--c-abyss);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--c-slate);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--c-ash);
+}
+
+/* 选中色（H5） */
+::-moz-selection {
+  background: color-mix(in srgb, var(--c-eld-500) 30%, transparent);
+  color: var(--c-paper-100);
+}
+::selection {
+  background: color-mix(in srgb, var(--c-eld-500) 30%, transparent);
+  color: var(--c-paper-100);
+}
+
+/* 移除 uni button 默认边框（小程序 button::after）与内边距差异 */
+uni-button::after {
+  border: none;
+}
+uni-button {
+  margin: 0;
+}
+
+/* ── 卡片：墨迹边框、微内辉光 ── */
+.gothic-card {
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--c-obsidian) 88%, transparent);
+  border: 1px solid var(--c-slate);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--c-void) 60%, transparent), 0 0 0 1px color-mix(in srgb, var(--c-slate) 30%, transparent);
+}
+
+/* ── 按钮：克苏鲁辉光主按钮 ── */
+.gothic-btn,
+.gothic-btn-danger,
+.gothic-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem 1rem;
+  border-radius: 0.5rem;
+  font-weight: 500;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  transition: all 0.2s;
+  box-sizing: border-box;
+}
+.gothic-btn {
+  background: color-mix(in srgb, var(--c-eld-700) 70%, transparent);
+  color: var(--c-eld-100);
+  border: 1px solid color-mix(in srgb, var(--c-eld-600) 60%, transparent);
+}
+.gothic-btn-danger {
+  background: color-mix(in srgb, var(--c-blood-700) 70%, transparent);
+  color: var(--c-blood-100);
+  border: 1px solid color-mix(in srgb, var(--c-blood-600) 60%, transparent);
+}
+.gothic-btn-secondary {
+  background: color-mix(in srgb, var(--c-obsidian) 75%, transparent);
+  color: var(--c-paper-600);
+  border: 1px solid var(--c-slate);
+}
+
+/* hover 态（Task 9 / Task 8 Minor ⑤）：H5 保留（原 style.css hover 规则），
+   MP 端无 :hover 概念，跳过（MP 用 hover-class 按压态，见各页关键按钮） */
+.gothic-card:hover {
+  border-color: color-mix(in srgb, var(--c-slate-light) 80%, transparent);
+  background: color-mix(in srgb, var(--c-obsidian-light) 92%, transparent);
+}
+.gothic-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--c-eld-500) 85%, transparent);
+  border-color: var(--c-eld-400);
+}
+.gothic-btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--c-blood-500) 85%, transparent);
+  border-color: var(--c-blood-400);
+}
+.gothic-btn-secondary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--c-slate) 90%, transparent);
+  color: var(--c-paper-300);
+  border-color: var(--c-slate-light);
+}
+
+/* ──────────────────────────────────────────────────────────────────
+   按钮语义变体（T2 基础基件，ADR-0004 设计稿 Btn 5 变体）
+   与 .gothic-btn* 并存，页面渐进迁移到 .btn-*；均以令牌 var() 实现。
+   尺寸：44 高 / 字号 14 / rd 4；hover 态 H5 专用，MP 用 hover-class。
+   ────────────────────────────────────────────────────────────────── */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 1rem;
+  height: 44px;
+  border-radius: 4px;
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.36;
+  border: 1px solid transparent;
+  box-sizing: border-box;
+  transition: all 0.2s;
+}
+
+/* primary — 克苏鲁绿实底（主操作） */
+.btn-primary {
+  background: var(--c-primary);
+  color: var(--c-on-primary);
+  box-shadow: 0 0 10px var(--glow-primary);
+}
+
+/* outline 绿 — 次级 */
+.btn-outline {
+  background: transparent;
+  color: var(--c-eld-200);
+  border-color: var(--c-eld-400);
+}
+
+/* outline 血 — 危险次级 */
+.btn-outline-danger {
+  background: transparent;
+  color: var(--c-blood-200);
+  border-color: var(--c-blood-300);
+}
+
+/* ghost 文字 — 低危 */
+.btn-ghost {
+  background: transparent;
+  color: var(--c-paper-500);
+}
+
+/* 实底血 — 危险主操作 */
+.btn-danger-solid {
+  background: var(--c-danger);
+  color: var(--c-paper-50);
+  box-shadow: 0 0 10px var(--glow-danger);
+}
+
+/* 实底金 — 警示主操作（如清除/重置类） */
+.btn-warning {
+  background: var(--c-warning);
+  color: var(--c-on-primary);
+  box-shadow: 0 0 10px var(--glow-warning);
+}
+.btn:disabled,
+.btn.is-disabled {
+  opacity: 0.4;
+  box-shadow: none;
+  pointer-events: none;
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--c-eld-200);
+  box-shadow: 0 0 16px var(--glow-primary-strong);
+}
+.btn-outline:hover:not(:disabled) {
+  border-color: var(--c-eld-300);
+  border-width: 1.5px;
+  color: var(--c-eld-100);
+}
+.btn-outline-danger:hover:not(:disabled) {
+  border-color: var(--c-blood-200);
+  border-width: 1.5px;
+  color: var(--c-blood-100);
+}
+.btn-ghost:hover:not(:disabled) {
+  color: var(--c-paper-100);
+}
+.btn-danger-solid:hover:not(:disabled) {
+  background: var(--c-blood-200);
+}
+
+/* 按压态（MP） */
+.btn-hover-press {
+  opacity: 0.75;
+}
+
+/* ── 输入框：羊皮纸聚焦 ── */
+.gothic-input {
+  width: 100%;
+  /* uni-h5 给 uni-input 宿主默认 height/min-height: 1.4em —— border-box 下
+     padding+border 会把内层原生 input 挤到 1.6px，输入文字被 overflow:clip
+     裁到只剩一条缝（登录页用户名不可见的根因）。显式高度保证内容区 ≥ 行高。 */
+  height: 2.5rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--c-abyss) 85%, transparent);
+  color: var(--c-paper-300);
+  border: 1px solid var(--c-slate);
+  box-sizing: border-box;
+}
+.gothic-input::-moz-placeholder {
+  color: var(--c-ash);
+}
+.gothic-input::placeholder {
+  color: var(--c-ash);
+}
+.gothic-input:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--c-eld-600) 60%, transparent);
+}
+
+/* placeholder 类（小程序 input/textarea 无 ::placeholder，用 placeholder-class） */
+.gothic-ph {
+  color: var(--c-ash);
+}
+
+/* ── 标题排版 ── */
+.gothic-heading {
+  font-family: "Cinzel Decorative", Georgia, "Noto Serif SC", "STZhongsong", "SimSun", serif;
+  letter-spacing: 0.05em;
+  color: var(--c-paper-100);
+}
+.gothic-body {
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  color: var(--c-paper-300);
+}
+
+/* ── 装饰工具 ── */
+.ink-divider {
+  height: 1px;
+  background: linear-gradient(to right, transparent, var(--c-slate), color-mix(in srgb, var(--c-eld-500) 20%, transparent), var(--c-slate), transparent);
+}
+.vignette-overlay {
+  position: relative;
+}
+.vignette-overlay::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at center, transparent 70%, color-mix(in srgb, var(--c-void) 40%, transparent) 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* ── 徽记加载转轮 ── */
+.sigil-spinner {
+  display: inline-block;
+  width: 1.5rem;
+  height: 1.5rem;
+  border: 2px solid color-mix(in srgb, var(--c-eld-500) 20%, transparent);
+  border-top-color: var(--c-eld-500);
+  border-radius: 50%;
+  animation: sigil-spin 2s linear infinite;
+}
+
+/* ── 禁用态（小程序无 :disabled 伪类，用 .is-disabled 类） ── */
+.is-disabled {
+  opacity: 0.4;
+}
+
+/* ── 动画 ── */
+@keyframes flicker {
+0%, 100% {
+    opacity: 1;
+}
+50% {
+    opacity: 0.82;
+}
+}
+@keyframes fade-in {
+from {
+    opacity: 0;
+}
+to {
+    opacity: 1;
+}
+}
+@keyframes slide-up {
+from {
+    opacity: 0;
+    transform: translateY(12px);
+}
+to {
+    opacity: 1;
+    transform: translateY(0);
+}
+}
+@keyframes glow-pulse {
+0%, 100% {
+    box-shadow: 0 0 8px color-mix(in srgb, var(--c-eld-500) 20%, transparent);
+}
+50% {
+    box-shadow: 0 0 20px color-mix(in srgb, var(--c-eld-500) 45%, transparent);
+}
+}
+@keyframes ink-spread {
+from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+}
+to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+}
+}
+@keyframes sigil-spin {
+from {
+    transform: rotate(0deg);
+}
+to {
+    transform: rotate(360deg);
+}
+}
+@keyframes breathe {
+0%, 100% {
+    opacity: 0.6;
+}
+50% {
+    opacity: 1;
+}
+}
+@keyframes pulse-slow {
+0%, 100% {
+    opacity: 1;
+}
+50% {
+    opacity: 0.7;
+}
+}
+.animate-breathe {
+  animation: breathe 4s ease-in-out infinite;
+}
+.animate-flicker {
+  animation: flicker 3s ease-in-out infinite alternate;
+}
+.animate-fade-in {
+  animation: fade-in 0.5s ease-out;
+}
+.animate-slide-up {
+  animation: slide-up 0.3s ease-out;
+}
+.animate-glow-pulse {
+  animation: glow-pulse 2.5s ease-in-out infinite;
+}
+.animate-ink-spread {
+  animation: ink-spread 0.6s ease-out;
+}
+.animate-sigil-spin {
+  animation: sigil-spin 2s linear infinite;
+}
+.animate-pulse-slow {
+  animation: pulse-slow 4s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/view.css">uni-view {
+  display: block;
+}
+uni-view[hidden] {
+  display: none;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/text.css">uni-text[selectable] {
+  cursor: auto;
+  -webkit-user-select: text;
+     -moz-user-select: text;
+          user-select: text;
+}
+
+uni-text {
+  white-space: pre-line;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/button.css">uni-button {
+  position: relative;
+  display: block;
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: 14px;
+  padding-right: 14px;
+  box-sizing: border-box;
+  font-size: 18px;
+  text-align: center;
+  text-decoration: none;
+  line-height: 2.55555556;
+  border-radius: 5px;
+  -webkit-tap-highlight-color: transparent;
+  overflow: hidden;
+  color: #000000;
+  background-color: #f8f8f8;
+  cursor: pointer;
+}
+
+uni-button[hidden] {
+  display: none !important;
+}
+
+uni-button:after {
+  content: ' ';
+  width: 200%;
+  height: 200%;
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  transform: scale(0.5);
+  transform-origin: 0 0;
+  box-sizing: border-box;
+  border-radius: 10px;
+}
+
+uni-button[native] {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+uni-button[native] .uni-button-cover-view-wrapper {
+  border: inherit;
+  border-color: inherit;
+  border-radius: inherit;
+  background-color: inherit;
+}
+
+uni-button[native] .uni-button-cover-view-inner {
+  padding-left: 14px;
+  padding-right: 14px;
+}
+
+uni-button uni-cover-view {
+  line-height: inherit;
+  white-space: inherit;
+}
+
+uni-button[type='default'] {
+  color: #000000;
+  background-color: #f8f8f8;
+}
+
+uni-button[type='primary'] {
+  color: #ffffff;
+  background-color: #007aff;
+}
+
+uni-button[type='warn'] {
+  color: #ffffff;
+  background-color: #e64340;
+}
+
+uni-button[disabled] {
+  color: rgba(255, 255, 255, 0.6);
+  cursor: not-allowed;
+}
+
+uni-button[disabled][type='default'],
+uni-button[disabled]:not([type]) {
+  color: rgba(0, 0, 0, 0.3);
+  background-color: #f7f7f7;
+}
+
+uni-button[disabled][type='primary'] {
+  background-color: rgba(0, 122, 255, 0.6);
+}
+
+uni-button[disabled][type='warn'] {
+  background-color: #ec8b89;
+}
+
+uni-button[type='primary'][plain] {
+  color: #007aff;
+  border: 1px solid #007aff;
+  background-color: transparent;
+}
+
+uni-button[type='primary'][plain][disabled] {
+  color: rgba(0, 0, 0, 0.2);
+  border-color: rgba(0, 0, 0, 0.2);
+}
+
+uni-button[type='primary'][plain]:after {
+  border-width: 0;
+}
+
+uni-button[type='default'][plain] {
+  color: #353535;
+  border: 1px solid #353535;
+  background-color: transparent;
+}
+
+uni-button[type='default'][plain][disabled] {
+  color: rgba(0, 0, 0, 0.2);
+  border-color: rgba(0, 0, 0, 0.2);
+}
+
+uni-button[type='default'][plain]:after {
+  border-width: 0;
+}
+
+uni-button[plain] {
+  color: #353535;
+  border: 1px solid #353535;
+  background-color: transparent;
+}
+
+uni-button[plain][disabled] {
+  color: rgba(0, 0, 0, 0.2);
+  border-color: rgba(0, 0, 0, 0.2);
+}
+
+uni-button[plain]:after {
+  border-width: 0;
+}
+
+uni-button[plain][native] .uni-button-cover-view-inner {
+  padding: 0;
+}
+
+uni-button[type='warn'][plain] {
+  color: #e64340;
+  border: 1px solid #e64340;
+  background-color: transparent;
+}
+
+uni-button[type='warn'][plain][disabled] {
+  color: rgba(0, 0, 0, 0.2);
+  border-color: rgba(0, 0, 0, 0.2);
+}
+
+uni-button[type='warn'][plain]:after {
+  border-width: 0;
+}
+
+uni-button[size='mini'] {
+  display: inline-block;
+  line-height: 2.3;
+  font-size: 13px;
+  padding: 0 1.34em;
+}
+
+uni-button[size='mini'][native] {
+  padding: 0;
+}
+
+uni-button[size='mini'][native] .uni-button-cover-view-inner {
+  padding: 0 1.34em;
+}
+
+uni-button[loading]:not([disabled]) {
+  cursor: progress;
+}
+
+uni-button[loading]:before {
+  content: ' ';
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  vertical-align: middle;
+  animation: uni-loading 1s steps(12, end) infinite;
+  background-size: 100%;
+}
+
+uni-button[loading][type='primary'] {
+  color: rgba(255, 255, 255, 0.6);
+  background-color: #0062cc;
+}
+
+uni-button[loading][type='primary'][plain] {
+  color: #007aff;
+  background-color: transparent;
+}
+
+uni-button[loading][type='default'] {
+  color: rgba(0, 0, 0, 0.6);
+  background-color: #dedede;
+}
+
+uni-button[loading][type='default'][plain] {
+  color: #353535;
+  background-color: transparent;
+}
+
+uni-button[loading][type='warn'] {
+  color: rgba(255, 255, 255, 0.6);
+  background-color: #ce3c39;
+}
+
+uni-button[loading][type='warn'][plain] {
+  color: #e64340;
+  background-color: transparent;
+}
+
+uni-button[loading][native]:before {
+  content: none;
+}
+
+.button-hover {
+  color: rgba(0, 0, 0, 0.6);
+  background-color: #dedede;
+}
+
+.button-hover[plain] {
+  color: rgba(53, 53, 53, 0.6);
+  border-color: rgba(53, 53, 53, 0.6);
+  background-color: transparent;
+}
+
+.button-hover[type='primary'] {
+  color: rgba(255, 255, 255, 0.6);
+  background-color: #0062cc;
+}
+
+.button-hover[type='primary'][plain] {
+  color: rgba(0, 122, 255, 0.6);
+  border-color: rgba(0, 122, 255, 0.6);
+  background-color: transparent;
+}
+
+.button-hover[type='default'] {
+  color: rgba(0, 0, 0, 0.6);
+  background-color: #dedede;
+}
+
+.button-hover[type='default'][plain] {
+  color: rgba(53, 53, 53, 0.6);
+  border-color: rgba(53, 53, 53, 0.6);
+  background-color: transparent;
+}
+
+.button-hover[type='warn'] {
+  color: rgba(255, 255, 255, 0.6);
+  background-color: #ce3c39;
+}
+
+.button-hover[type='warn'][plain] {
+  color: rgba(230, 67, 64, 0.6);
+  border-color: rgba(230, 67, 64, 0.6);
+  background-color: transparent;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/image.css">uni-image {
+  width: 320px;
+  height: 240px;
+  display: inline-block;
+  overflow: hidden;
+  position: relative;
+}
+
+uni-image[hidden] {
+  display: none;
+}
+
+uni-image > div {
+  width: 100%;
+  height: 100%;
+  background-repeat:no-repeat;
+}
+
+uni-image > img {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+     -moz-user-select: none;
+          user-select: none;
+  display: block;
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+}
+
+uni-image > .uni-image-will-change {
+  will-change: transform;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/client/src/components/ui/ToastContainer.vue?vue&amp;type=style&amp;index=0&amp;scoped=bd492da3&amp;lang.scss">/**
+ * 这里是uni-app内置的常用样式变量
+ *
+ * uni-app 官方扩展插件及插件市场（https://ext.dcloud.net.cn）上很多三方插件均使用了这些样式变量
+ * 如果你是插件开发者，建议你使用scss预处理，并在插件代码中直接使用这些变量（无需 import 这个文件），方便用户通过搭积木的方式开发整体风格一致的App
+ *
+ */
+/**
+ * 如果你是App开发者（插件使用者），你可以通过修改这些变量来定制自己的插件主题，实现自定义主题功能
+ *
+ * 如果你的项目同样使用了scss预处理，你也可以直接在你的 scss 代码中使用如下变量，同时无需 import 这个文件
+ */
+/* 颜色变量 */
+/* 行为相关颜色 */
+/* 文字基本颜色 */
+/* 背景颜色 */
+/* 边框颜色 */
+/* 尺寸变量 */
+/* 文字尺寸 */
+/* 图片尺寸 */
+/* Border Radius */
+/* 水平间距 */
+/* 垂直间距 */
+/* 透明度 */
+/* 文章场景相关 */
+/* ══════════════════════════════════════════════════════════════════
+   AI COC Keeper 设计令牌（Task 8，提取自 original/tailwind.config.js）
+   颜色 / 字体 / 阴影 —— 供各页面与组件 \3c style lang="scss"> 使用
+   （自动注入所有 scss 样式块，无需手动 @import）
+   ══════════════════════════════════════════════════════════════════ */
+/* ── 墨与纸（主导色系）── */
+/* 羊皮纸（正文/标题暖色） */
+/* 克苏鲁绿（主题强调色） */
+/* 血（伤害/危险） */
+/* 理智（紫） */
+/* 仪式金（烛光/黄铜） */
+/* 魔力蓝（神秘） */
+/* ── 字体族 ── */
+/* ── 阴影 ── */
+.toast-stack[data-v-bd492da3] {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 9999;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: none;
+}
+.toast-item[data-v-bd492da3] {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-radius: 0.5rem;
+  max-width: 320px;
+  box-shadow: 0 4px 16px hsla(220, 20%, 4%, 0.5), 0 0 0 1px hsla(220, 14%, 16%, 0.5);
+  animation: toast-in-bd492da3 0.3s ease-out;
+}
+.toast-icon[data-v-bd492da3] {
+  font-size: 1.125rem;
+  font-weight: bold;
+  flex-shrink: 0;
+}
+.toast-message[data-v-bd492da3] {
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+@keyframes toast-in-bd492da3 {
+from {
+    opacity: 0;
+    transform: translateX(32px);
+}
+to {
+    opacity: 1;
+    transform: translateX(0);
+}
+}
+.toast-base[data-v-bd492da3] {
+  backdrop-filter: blur(12px);
+}
+.toast-success[data-v-bd492da3] {
+  background: hsla(165, 45%, 15%, 0.9);
+  border: 1px solid hsla(165, 60%, 35%, 0.5);
+  color: hsl(165, 50%, 85%);
+  box-shadow: 0 4px 16px hsla(220, 20%, 4%, 0.5), 0 0 12px hsla(165, 60%, 35%, 0.15);
+}
+.toast-error[data-v-bd492da3] {
+  background: hsla(0, 50%, 15%, 0.9);
+  border: 1px solid hsla(0, 65%, 35%, 0.5);
+  color: hsl(0, 55%, 88%);
+  box-shadow: 0 4px 16px hsla(220, 20%, 4%, 0.5), 0 0 12px hsla(0, 65%, 35%, 0.2);
+}
+.toast-info[data-v-bd492da3] {
+  background: hsla(220, 18%, 12%, 0.9);
+  border: 1px solid hsla(165, 55%, 28%, 0.4);
+  color: hsl(165, 50%, 85%);
+  box-shadow: 0 4px 16px hsla(220, 20%, 4%, 0.5);
+}
+.toast-warning[data-v-bd492da3] {
+  background: hsla(42, 40%, 14%, 0.9);
+  border: 1px solid hsla(42, 70%, 50%, 0.4);
+  color: hsl(42, 65%, 88%);
+  box-shadow: 0 4px 16px hsla(220, 20%, 4%, 0.5), 0 0 12px hsla(42, 70%, 50%, 0.15);
+}</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/client/src/components/ui/AppIcon.vue?vue&amp;type=style&amp;index=0&amp;scoped=ce4e3e23&amp;lang.scss">/**
+ * 这里是uni-app内置的常用样式变量
+ *
+ * uni-app 官方扩展插件及插件市场（https://ext.dcloud.net.cn）上很多三方插件均使用了这些样式变量
+ * 如果你是插件开发者，建议你使用scss预处理，并在插件代码中直接使用这些变量（无需 import 这个文件），方便用户通过搭积木的方式开发整体风格一致的App
+ *
+ */
+/**
+ * 如果你是App开发者（插件使用者），你可以通过修改这些变量来定制自己的插件主题，实现自定义主题功能
+ *
+ * 如果你的项目同样使用了scss预处理，你也可以直接在你的 scss 代码中使用如下变量，同时无需 import 这个文件
+ */
+/* 颜色变量 */
+/* 行为相关颜色 */
+/* 文字基本颜色 */
+/* 背景颜色 */
+/* 边框颜色 */
+/* 尺寸变量 */
+/* 文字尺寸 */
+/* 图片尺寸 */
+/* Border Radius */
+/* 水平间距 */
+/* 垂直间距 */
+/* 透明度 */
+/* 文章场景相关 */
+/* ══════════════════════════════════════════════════════════════════
+   AI COC Keeper 设计令牌（Task 8，提取自 original/tailwind.config.js）
+   颜色 / 字体 / 阴影 —— 供各页面与组件 \3c style lang="scss"> 使用
+   （自动注入所有 scss 样式块，无需手动 @import）
+   ══════════════════════════════════════════════════════════════════ */
+/* ── 墨与纸（主导色系）── */
+/* 羊皮纸（正文/标题暖色） */
+/* 克苏鲁绿（主题强调色） */
+/* 血（伤害/危险） */
+/* 理智（紫） */
+/* 仪式金（烛光/黄铜） */
+/* 魔力蓝（神秘） */
+/* ── 字体族 ── */
+/* ── 阴影 ── */
+.app-icon[data-v-ce4e3e23] {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.app-icon-fallback[data-v-ce4e3e23] {
+  display: inline-block;
+  line-height: 1;
+  vertical-align: middle;
+}</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/client/src/components/layout/AppLayout.vue?vue&amp;type=style&amp;index=0&amp;scoped=43f34b0e&amp;lang.scss">/**
+ * 这里是uni-app内置的常用样式变量
+ *
+ * uni-app 官方扩展插件及插件市场（https://ext.dcloud.net.cn）上很多三方插件均使用了这些样式变量
+ * 如果你是插件开发者，建议你使用scss预处理，并在插件代码中直接使用这些变量（无需 import 这个文件），方便用户通过搭积木的方式开发整体风格一致的App
+ *
+ */
+/**
+ * 如果你是App开发者（插件使用者），你可以通过修改这些变量来定制自己的插件主题，实现自定义主题功能
+ *
+ * 如果你的项目同样使用了scss预处理，你也可以直接在你的 scss 代码中使用如下变量，同时无需 import 这个文件
+ */
+/* 颜色变量 */
+/* 行为相关颜色 */
+/* 文字基本颜色 */
+/* 背景颜色 */
+/* 边框颜色 */
+/* 尺寸变量 */
+/* 文字尺寸 */
+/* 图片尺寸 */
+/* Border Radius */
+/* 水平间距 */
+/* 垂直间距 */
+/* 透明度 */
+/* 文章场景相关 */
+/* ══════════════════════════════════════════════════════════════════
+   AI COC Keeper 设计令牌（Task 8，提取自 original/tailwind.config.js）
+   颜色 / 字体 / 阴影 —— 供各页面与组件 \3c style lang="scss"> 使用
+   （自动注入所有 scss 样式块，无需手动 @import）
+   ══════════════════════════════════════════════════════════════════ */
+/* ── 墨与纸（主导色系）── */
+/* 羊皮纸（正文/标题暖色） */
+/* 克苏鲁绿（主题强调色） */
+/* 血（伤害/危险） */
+/* 理智（紫） */
+/* 仪式金（烛光/黄铜） */
+/* 魔力蓝（神秘） */
+/* ── 字体族 ── */
+/* ── 阴影 ── */
+.app-layout[data-v-43f34b0e] {
+  position: relative;
+  display: flex;
+  height: 100vh;
+  overflow: hidden;
+  background-color: hsl(220, 20%, 4%);
+}
+
+/* ── 背景层 ── */
+.bg-layer[data-v-43f34b0e] {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 0;
+}
+.bg-img[data-v-43f34b0e] {
+  width: 100%;
+  height: 100%;
+}
+.bg-overlay[data-v-43f34b0e] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+}
+
+/* ── 桌面侧边栏（md+；小程序无媒体查询 → 默认隐藏） ── */
+.sidebar[data-v-43f34b0e] {
+  display: none;
+}
+@media (min-width: 768px) {
+.sidebar[data-v-43f34b0e] {
+    display: flex;
+    flex-direction: column;
+    width: 240px;
+    flex-shrink: 0;
+    z-index: 10;
+    position: relative;
+    border-right: 1px solid hsl(220, 14%, 16%);
+    background: linear-gradient(to bottom, hsl(220, 18%, 7%), hsl(220, 16%, 11%));
+}
+}
+.sidebar-logo[data-v-43f34b0e] {
+  position: relative;
+  padding: 20px;
+  border-bottom: 1px solid hsl(220, 14%, 16%);
+  overflow: hidden;
+}
+.corner[data-v-43f34b0e] {
+  position: absolute;
+  width: 32px;
+  height: 32px;
+  border-color: color-mix(in srgb, var(--c-eld-500) 30%, transparent);
+}
+.corner.tl[data-v-43f34b0e] {
+  top: 0;
+  left: 0;
+  border-top: 1px solid;
+  border-left: 1px solid;
+}
+.corner.tr[data-v-43f34b0e] {
+  top: 0;
+  right: 0;
+  border-top: 1px solid;
+  border-right: 1px solid;
+}
+.corner.bl[data-v-43f34b0e] {
+  bottom: 0;
+  left: 0;
+  border-bottom: 1px solid;
+  border-left: 1px solid;
+}
+.corner.br[data-v-43f34b0e] {
+  bottom: 0;
+  right: 0;
+  border-bottom: 1px solid;
+  border-right: 1px solid;
+}
+.logo-title[data-v-43f34b0e] {
+  display: block;
+  font-family: "Cinzel Decorative", Georgia, "Noto Serif SC", "STZhongsong", "SimSun", serif;
+  font-size: 1.25rem;
+  font-weight: bold;
+  letter-spacing: 0.1em;
+  color: var(--c-paper-100);
+  text-shadow: 0 0 20px color-mix(in srgb, var(--c-eld-500) 20%, transparent);
+  position: relative;
+  z-index: 10;
+}
+.logo-sub[data-v-43f34b0e] {
+  display: block;
+  margin-top: 4px;
+  font-size: 10px;
+  letter-spacing: 0.25em;
+  text-transform: uppercase;
+  color: var(--c-ash);
+  position: relative;
+  z-index: 10;
+}
+.mt-2[data-v-43f34b0e] {
+  margin-top: 8px;
+}
+.sidebar-nav[data-v-43f34b0e] {
+  flex: 1;
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.nav-item[data-v-43f34b0e] {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+  transition: all 0.3s;
+}
+.nav-item-active[data-v-43f34b0e] {
+  color: hsl(165, 50%, 78%);
+  background: hsla(165, 60%, 35%, 0.12);
+}
+.nav-item-dim[data-v-43f34b0e] {
+  color: hsl(220, 8%, 50%);
+}
+.nav-active-bar[data-v-43f34b0e] {
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 9999px;
+  background: hsl(165, 70%, 45%);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--c-eld-500) 50%, transparent);
+}
+.nav-icon[data-v-43f34b0e] {
+  font-size: 1rem;
+  width: 20px;
+  text-align: center;
+}
+.nav-label[data-v-43f34b0e] {
+  font-size: 0.875rem;
+}
+.sidebar-footer[data-v-43f34b0e] {
+  padding: 12px 20px;
+  border-top: 1px solid color-mix(in srgb, var(--c-slate) 40%, transparent);
+}
+.footer-quote[data-v-43f34b0e] {
+  display: block;
+  font-size: 9px;
+  font-style: italic;
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  line-height: 1.6;
+  color: var(--c-obsidian-light);
+}
+.footer-line[data-v-43f34b0e] {
+  margin-top: 8px;
+  height: 16px;
+  opacity: 0.1;
+  background: repeating-linear-gradient(to bottom, var(--c-eld-500) 0 1px, transparent 1px 4px);
+}
+
+/* ── 主内容区 ── */
+.content[data-v-43f34b0e] {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+  z-index: 10;
+  overflow-y: auto;
+  padding-bottom: 56px; /* 移动端底部导航占位 */
+}
+
+/* 沉浸模式（chrome=false）：无底部导航 → 无占位，内容真正全高 */
+.content-immersive[data-v-43f34b0e] {
+  padding-bottom: 0;
+}
+@media (min-width: 768px) {
+.content[data-v-43f34b0e] {
+    padding-bottom: 0;
+}
+}
+/* ── 移动端底部导航 ── */
+.bottom-nav[data-v-43f34b0e] {
+  display: flex;
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  border-top: 1px solid color-mix(in srgb, var(--c-slate) 60%, transparent);
+  background: color-mix(in srgb, var(--c-abyss) 85%, transparent);
+  backdrop-filter: blur(12px);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+@media (min-width: 768px) {
+.bottom-nav[data-v-43f34b0e] {
+    display: none;
+}
+}
+.bottom-nav-item[data-v-43f34b0e] {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 0 8px;
+  font-size: 12px;
+  position: relative;
+  transition: all 0.3s;
+}
+.bottom-nav-active[data-v-43f34b0e] {
+  color: hsl(165, 60%, 50%);
+}
+.bottom-nav-dim[data-v-43f34b0e] {
+  color: hsl(220, 8%, 50%);
+}
+.bottom-active-dot[data-v-43f34b0e] {
+  position: absolute;
+  top: 4px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: hsl(165, 70%, 45%);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--c-eld-500) 60%, transparent);
+}
+.bottom-icon[data-v-43f34b0e] {
+  font-size: 1.125rem;
+  margin-bottom: 2px;
+}
+.bottom-label[data-v-43f34b0e] {
+  font-size: 12px;
+}</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/client/src/pages/home/index.vue?vue&amp;type=style&amp;index=0&amp;scoped=2c5296db&amp;lang.scss">/**
+ * 这里是uni-app内置的常用样式变量
+ *
+ * uni-app 官方扩展插件及插件市场（https://ext.dcloud.net.cn）上很多三方插件均使用了这些样式变量
+ * 如果你是插件开发者，建议你使用scss预处理，并在插件代码中直接使用这些变量（无需 import 这个文件），方便用户通过搭积木的方式开发整体风格一致的App
+ *
+ */
+/**
+ * 如果你是App开发者（插件使用者），你可以通过修改这些变量来定制自己的插件主题，实现自定义主题功能
+ *
+ * 如果你的项目同样使用了scss预处理，你也可以直接在你的 scss 代码中使用如下变量，同时无需 import 这个文件
+ */
+/* 颜色变量 */
+/* 行为相关颜色 */
+/* 文字基本颜色 */
+/* 背景颜色 */
+/* 边框颜色 */
+/* 尺寸变量 */
+/* 文字尺寸 */
+/* 图片尺寸 */
+/* Border Radius */
+/* 水平间距 */
+/* 垂直间距 */
+/* 透明度 */
+/* 文章场景相关 */
+/* ══════════════════════════════════════════════════════════════════
+   AI COC Keeper 设计令牌（Task 8，提取自 original/tailwind.config.js）
+   颜色 / 字体 / 阴影 —— 供各页面与组件 \3c style lang="scss"> 使用
+   （自动注入所有 scss 样式块，无需手动 @import）
+   ══════════════════════════════════════════════════════════════════ */
+/* ── 墨与纸（主导色系）── */
+/* 羊皮纸（正文/标题暖色） */
+/* 克苏鲁绿（主题强调色） */
+/* 血（伤害/危险） */
+/* 理智（紫） */
+/* 仪式金（烛光/黄铜） */
+/* 魔力蓝（神秘） */
+/* ── 字体族 ── */
+/* ── 阴影 ── */
+.page-root[data-v-2c5296db] {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  width: 100%;
+}
+
+/* ── Hero ── */
+.hero[data-v-2c5296db] {
+  position: relative;
+  padding: 56px 24px 32px;
+  text-align: center;
+  overflow: hidden;
+}
+.hero-vignette[data-v-2c5296db] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at center top, color-mix(in srgb, var(--c-eld-800) 14%, transparent) 0%, transparent 62%);
+}
+.sigil[data-v-2c5296db] {
+  position: absolute;
+  left: 50%;
+  top: 24px;
+  width: 200px;
+  height: 200px;
+  margin-left: -100px;
+  opacity: 0.035;
+  color: var(--c-eld-500);
+}
+.ring[data-v-2c5296db] {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  border: 1px solid currentColor;
+  border-radius: 50%;
+}
+.r1[data-v-2c5296db] {
+  width: 188px;
+  height: 188px;
+}
+.r2[data-v-2c5296db] {
+  width: 146px;
+  height: 146px;
+}
+.r3[data-v-2c5296db] {
+  width: 104px;
+  height: 104px;
+  border-width: 0.5px;
+}
+.cross-h[data-v-2c5296db], .cross-v[data-v-2c5296db] {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  background: currentColor;
+}
+.cross-h[data-v-2c5296db] {
+  width: 188px;
+  height: 1px;
+  transform: translate(-50%, -50%);
+}
+.cross-v[data-v-2c5296db] {
+  height: 188px;
+  width: 1px;
+  transform: translate(-50%, -50%);
+}
+.cross-d1[data-v-2c5296db], .cross-d2[data-v-2c5296db] {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 264px;
+  height: 1px;
+  background: currentColor;
+  transform-origin: center;
+}
+.cross-d1[data-v-2c5296db] {
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+.cross-d2[data-v-2c5296db] {
+  transform: translate(-50%, -50%) rotate(-45deg);
+}
+.hero-kicker[data-v-2c5296db] {
+  position: relative;
+  z-index: 10;
+  display: block;
+  font-family: "Fira Code", Consolas, Monaco, "Andale Mono", "Ubuntu Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: var(--c-eld-600);
+  margin-bottom: 10px;
+}
+.hero-title[data-v-2c5296db] {
+  position: relative;
+  z-index: 10;
+  display: block;
+  font-family: "Cinzel Decorative", Georgia, "Noto Serif SC", "STZhongsong", "SimSun", serif;
+  font-size: 2rem;
+  font-weight: bold;
+  color: var(--c-paper-100);
+  text-shadow: 0 2px 14px color-mix(in srgb, var(--c-void) 90%, transparent);
+}
+.hero-sub[data-v-2c5296db] {
+  position: relative;
+  z-index: 10;
+  display: block;
+  margin-top: 10px;
+  font-size: 0.8125rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--c-slate-light);
+  font-family: "Fira Sans", "Noto Sans SC", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
+}
+.hero-divider[data-v-2c5296db] {
+  position: relative;
+  z-index: 10;
+  margin: 18px auto 0;
+  max-width: 200px;
+}
+
+/* ── 页面主体 ── */
+.page-body[data-v-2c5296db] {
+  flex: 1;
+  padding: 0 24px 48px;
+  max-width: 960px;
+  margin: 0 auto;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* ── 操作条：导入 + 多人 ── */
+.action-bar[data-v-2c5296db] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+.action-import[data-v-2c5296db],
+.action-rooms[data-v-2c5296db] {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.875rem;
+}
+.action-icon[data-v-2c5296db] {
+  color: inherit;
+}
+
+/* ── 未登录引导 ── */
+.login-hint[data-v-2c5296db] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 20px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--c-ritual-900) 35%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--c-ritual-400) 35%, transparent);
+  cursor: pointer;
+}
+.login-hint-icon[data-v-2c5296db] {
+  color: var(--c-ritual-300);
+  flex-shrink: 0;
+}
+.login-hint-text[data-v-2c5296db] {
+  font-size: 12.5px;
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  color: var(--c-ritual-200);
+}
+
+/* ── 新调查板块 ── */
+.stories-head[data-v-2c5296db] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.stories-icon[data-v-2c5296db] {
+  color: var(--c-eld-400);
+}
+.stories-title[data-v-2c5296db] {
+  font-family: "Cinzel Decorative", Georgia, "Noto Serif SC", "STZhongsong", "SimSun", serif;
+  font-size: 1.125rem;
+  font-weight: bold;
+  color: var(--c-paper-100);
+  letter-spacing: 0.06em;
+}
+.loading-card[data-v-2c5296db] {
+  padding: 32px;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.4);
+}
+.loading-text[data-v-2c5296db] {
+  display: block;
+  margin-top: 16px;
+  font-size: 0.875rem;
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  font-style: italic;
+  color: var(--c-ash);
+}
+.story-grid[data-v-2c5296db] {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+@media (min-width: 640px) {
+.story-grid[data-v-2c5296db] {
+    grid-template-columns: repeat(2, 1fr);
+}
+}
+.story-card[data-v-2c5296db] {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 16px;
+  background: rgba(0, 0, 0, 0.6);
+  border-left: 3px solid color-mix(in srgb, var(--c-eld-500) 40%, transparent);
+  border-color: color-mix(in srgb, var(--c-obsidian-light) 80%, transparent);
+  position: relative;
+  overflow: hidden;
+  transition: all 0.2s;
+  text-align: left;
+}
+.story-card-hover[data-v-2c5296db] {
+  background: rgba(0, 0, 0, 0.75);
+  transform: translateY(-1px);
+  box-shadow: 0 0 18px color-mix(in srgb, var(--c-eld-500) 14%, transparent), inset 0 0 30px color-mix(in srgb, var(--c-eld-500) 3%, transparent);
+}
+.story-badge[data-v-2c5296db] {
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  border-radius: 0.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "Cinzel Decorative", Georgia, "Noto Serif SC", "STZhongsong", "SimSun", serif;
+  font-size: 1.125rem;
+  border: 1px solid color-mix(in srgb, var(--c-eld-700) 60%, transparent);
+  background: color-mix(in srgb, var(--c-eld-900) 70%, transparent);
+  color: var(--c-eld-100);
+}
+.story-info[data-v-2c5296db] {
+  min-width: 0;
+  flex: 1;
+}
+.story-name[data-v-2c5296db] {
+  display: block;
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  font-weight: 600;
+  font-size: 1rem;
+  word-break: break-all;
+  color: var(--c-paper-50);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+.story-meta[data-v-2c5296db] {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  font-family: "Fira Code", Consolas, Monaco, "Andale Mono", "Ubuntu Mono", monospace;
+  color: var(--c-fog);
+}
+.story-cta[data-v-2c5296db] {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 12px;
+  border-radius: 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--c-eld-700) 50%, transparent);
+  background: color-mix(in srgb, var(--c-eld-900) 60%, transparent);
+  color: var(--c-eld-100);
+  opacity: 0.75;
+}
+.empty-card[data-v-2c5296db] {
+  padding: 48px;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.45);
+}
+.empty-divider[data-v-2c5296db] {
+  margin: 0 auto 16px;
+  width: 64px;
+}
+.empty-quote[data-v-2c5296db] {
+  display: block;
+  font-size: 1.25rem;
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  font-style: italic;
+  margin-bottom: 12px;
+  color: var(--c-ash);
+}
+.empty-hint[data-v-2c5296db] {
+  display: block;
+  font-size: 0.875rem;
+  margin-bottom: 24px;
+  color: var(--c-fog);
+}
+.empty-btn[data-v-2c5296db] {
+  background: rgba(0, 0, 0, 0.6);
+}
+.arrow[data-v-2c5296db] {
+  margin-left: 4px;
+}</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-h5/style/picker.css">uni-picker {
+  position: relative;
+  display: block;
+  cursor: pointer;
+}
+
+uni-picker[hidden] {
+  display: none;
+}
+
+uni-picker[disabled] {
+  cursor: not-allowed;
+}
+
+.uni-picker-container {
+  display: none;
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  z-index: 999;
+  font-size: 16px;
+}
+
+.uni-picker-container .uni-picker-custom * {
+  box-sizing: border-box;
+}
+
+.uni-picker-container .uni-picker-custom {
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  transform: translate(0, 100%);
+  backface-visibility: hidden;
+  z-index: 999;
+  width: 100%;
+  background-color: #fff;
+  visibility: hidden;
+  transition: transform 0.3s, visibility 0.3s;
+}
+
+.uni-picker-container .uni-picker-custom.uni-picker-toggle {
+  visibility: visible;
+  transform: translate(0, 0);
+}
+
+.uni-picker-container .uni-picker-content {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 238px;
+  background-color: white;
+}
+
+.uni-picker-container .uni-picker-item {
+  padding: 0;
+  height: 34px;
+  line-height: 34px;
+  text-align: center;
+  color: #000;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.uni-picker-container .uni-picker-header {
+  display: block;
+  position: relative;
+  text-align: center;
+  width: 100%;
+  height: 45px;
+}
+
+.uni-picker-container .uni-picker-header:after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  right: 0;
+  height: 1px;
+  clear: both;
+  border-bottom: 1px solid #e5e5e5;
+  color: #e5e5e5;
+  transform-origin: 0 100%;
+  transform: scaleY(0.5);
+}
+
+.uni-picker-container .uni-picker-action {
+  display: block;
+  max-width: 50%;
+  top: 0;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 0 14px;
+  font-size: 17px;
+  line-height: 45px;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.uni-picker-container .uni-picker-action.uni-picker-action-cancel {
+  float: left;
+  color: #888;
+}
+
+.uni-picker-container .uni-picker-action.uni-picker-action-confirm {
+  float: right;
+  color: #007aff;
+}
+
+.uni-picker-container .uni-picker-select {
+  display: none;
+}
+
+.uni-picker-system {
+  position: absolute;
+  display: none;
+  display: block;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.uni-picker-system > .uni-picker-system_input {
+  position: absolute;
+  border: none;
+  height: 100%;
+  opacity: 0;
+  /* Chrome 无效 */
+  cursor: pointer;
+}
+
+.uni-picker-system > .uni-picker-system_input.firefox {
+  top: 0;
+  left: 0;
+  width: 100%;
+}
+
+.uni-picker-system > .uni-picker-system_input.chrome {
+  /* 日历空白位置宽度 32px */
+  top: 0;
+  left: 0;
+  width: 2em;
+  font-size: 32px;
+  height: 32px;
+}
+
+@media screen and (min-width: 500px) and (min-height: 500px) {
+  .uni-mask.uni-picker-mask {
+    background: none;
+  }
+  .uni-picker-container .uni-picker-custom {
+    width: 300px !important;
+    left: 50%;
+    right: auto;
+    top: 50%;
+    bottom: auto;
+    transform: translate(-50%, -50%);
+    opacity: 0;
+    border-radius: 5px;
+    transition: opacity 0.3s, visibility 0.3s;
+    box-shadow: 0px 0 20px 5px rgba(0, 0, 0, 0.3);
+  }
+  .uni-picker-container .uni-picker-header {
+    border-radius: 5px 5px 0 0;
+  }
+  .uni-picker-container .uni-picker-content {
+    /* transform 用于解决 Safari overflow 失效的问题 */
+    transform: translate(0 0);
+    overflow: hidden;
+    border-radius: 0 0 5px 5px;
+  }
+  .uni-picker-container .uni-picker-custom.uni-picker-toggle {
+    opacity: 1;
+    transform: translate(-50%, -50%);
+  }
+  .uni-selector-select .uni-picker-header,
+  .uni-selector-select .uni-picker-content {
+    display: none;
+  }
+  .uni-selector-select .uni-picker-select {
+    display: block;
+    max-height: 300px;
+    overflow: auto;
+    background-color: white;
+    border-radius: 5px;
+    padding: 6px 0;
+  }
+  .uni-selector-select .uni-picker-item {
+    padding: 0 10px;
+    color: #555555;
+  }
+  .uni-selector-select .uni-picker-item:hover {
+    background-color: #f6f6f6;
+  }
+  .uni-selector-select .uni-picker-item.selected {
+    color: #007aff;
+  }
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/picker-view.css">uni-picker-view {
+  display: block;
+}
+
+.uni-picker-view-wrapper {
+  display: flex;
+  position: relative;
+  overflow: hidden;
+  height: 100%;
+}
+
+uni-picker-view[hidden] {
+  display: none;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/node_modules/@dcloudio/uni-components/style/picker-view-column.css">uni-picker-view-column {
+  flex: 1;
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+}
+
+uni-picker-view-column[hidden] {
+  display: none;
+}
+
+.uni-picker-view-group {
+  height: 100%;
+  overflow: hidden;
+}
+
+.uni-picker-view-mask {
+  transform: translateZ(0);
+}
+
+.uni-picker-view-indicator,
+.uni-picker-view-mask {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.uni-picker-view-mask {
+  top: 0;
+  height: 100%;
+  margin: 0 auto;
+  background-image: linear-gradient(
+      180deg,
+      hsla(0, 0%, 100%, 0.95),
+      hsla(0, 0%, 100%, 0.6)
+    ),
+    linear-gradient(0deg, hsla(0, 0%, 100%, 0.95), hsla(0, 0%, 100%, 0.6));
+  background-position: top, bottom;
+  background-size: 100% 102px;
+  background-repeat: no-repeat;
+  transform: translateZ(0);
+}
+
+.uni-picker-view-indicator {
+  height: 34px;
+  /* top: 102px; */
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.uni-picker-view-content {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  will-change: transform;
+  padding: 102px 0;
+  cursor: pointer;
+}
+
+.uni-picker-view-content > * {
+  height: var(--picker-view-column-indicator-height);
+  overflow: hidden;
+}
+
+.uni-picker-view-indicator:after,
+.uni-picker-view-indicator:before {
+  content: ' ';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  color: #e5e5e5;
+}
+
+.uni-picker-view-indicator:before {
+  top: 0;
+  border-top: 1px solid #e5e5e5;
+  transform-origin: 0 0;
+  transform: scaleY(0.5);
+}
+
+.uni-picker-view-indicator:after {
+  bottom: 0;
+  border-bottom: 1px solid #e5e5e5;
+  transform-origin: 0 100%;
+  transform: scaleY(0.5);
+}
+
+.uni-picker-view-indicator:after,
+.uni-picker-view-indicator:before {
+  content: ' ';
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1px;
+  color: #e5e5e5;
+}
+</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/client/src/components/ui/ConfirmModal.vue?vue&amp;type=style&amp;index=0&amp;scoped=0deeb8a5&amp;lang.scss">/**
+ * 这里是uni-app内置的常用样式变量
+ *
+ * uni-app 官方扩展插件及插件市场（https://ext.dcloud.net.cn）上很多三方插件均使用了这些样式变量
+ * 如果你是插件开发者，建议你使用scss预处理，并在插件代码中直接使用这些变量（无需 import 这个文件），方便用户通过搭积木的方式开发整体风格一致的App
+ *
+ */
+/**
+ * 如果你是App开发者（插件使用者），你可以通过修改这些变量来定制自己的插件主题，实现自定义主题功能
+ *
+ * 如果你的项目同样使用了scss预处理，你也可以直接在你的 scss 代码中使用如下变量，同时无需 import 这个文件
+ */
+/* 颜色变量 */
+/* 行为相关颜色 */
+/* 文字基本颜色 */
+/* 背景颜色 */
+/* 边框颜色 */
+/* 尺寸变量 */
+/* 文字尺寸 */
+/* 图片尺寸 */
+/* Border Radius */
+/* 水平间距 */
+/* 垂直间距 */
+/* 透明度 */
+/* 文章场景相关 */
+/* ══════════════════════════════════════════════════════════════════
+   AI COC Keeper 设计令牌（Task 8，提取自 original/tailwind.config.js）
+   颜色 / 字体 / 阴影 —— 供各页面与组件 \3c style lang="scss"> 使用
+   （自动注入所有 scss 样式块，无需手动 @import）
+   ══════════════════════════════════════════════════════════════════ */
+/* ── 墨与纸（主导色系）── */
+/* 羊皮纸（正文/标题暖色） */
+/* 克苏鲁绿（主题强调色） */
+/* 血（伤害/危险） */
+/* 理智（紫） */
+/* 仪式金（烛光/黄铜） */
+/* 魔力蓝（神秘） */
+/* ── 字体族 ── */
+/* ── 阴影 ── */
+.cm-mask[data-v-0deeb8a5] {
+  position: fixed;
+  inset: 0;
+  z-index: 9000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 10, 12, 0.72);
+  backdrop-filter: blur(2px);
+  padding: 24px;
+  box-sizing: border-box;
+}
+.cm-panel[data-v-0deeb8a5] {
+  width: 360px;
+  max-width: 100%;
+  box-sizing: border-box;
+  background: var(--c-card);
+  border: 1px solid var(--c-outline);
+  border-radius: 6px;
+  box-shadow: 0 16px 40px rgba(8, 10, 12, 0.6);
+  overflow: hidden;
+}
+.cm-head[data-v-0deeb8a5] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 16px;
+}
+.cm-title[data-v-0deeb8a5] {
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--c-text-primary);
+}
+.cm-close[data-v-0deeb8a5] {
+  color: var(--c-text-secondary);
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+}
+.cm-msg[data-v-0deeb8a5] {
+  display: block;
+  padding: 0 16px;
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+  color: var(--c-text-secondary);
+  box-sizing: border-box;
+}
+.cm-foot[data-v-0deeb8a5] {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 16px;
+}
+.cm-btn[data-v-0deeb8a5] {
+  height: 36px;
+  padding: 0 0.875rem;
+  font-size: 12px;
+  min-width: 72px;
+}</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/client/src/pages/settings/index.vue?vue&amp;type=style&amp;index=0&amp;scoped=b4180827&amp;lang.scss">/**
+ * 这里是uni-app内置的常用样式变量
+ *
+ * uni-app 官方扩展插件及插件市场（https://ext.dcloud.net.cn）上很多三方插件均使用了这些样式变量
+ * 如果你是插件开发者，建议你使用scss预处理，并在插件代码中直接使用这些变量（无需 import 这个文件），方便用户通过搭积木的方式开发整体风格一致的App
+ *
+ */
+/**
+ * 如果你是App开发者（插件使用者），你可以通过修改这些变量来定制自己的插件主题，实现自定义主题功能
+ *
+ * 如果你的项目同样使用了scss预处理，你也可以直接在你的 scss 代码中使用如下变量，同时无需 import 这个文件
+ */
+/* 颜色变量 */
+/* 行为相关颜色 */
+/* 文字基本颜色 */
+/* 背景颜色 */
+/* 边框颜色 */
+/* 尺寸变量 */
+/* 文字尺寸 */
+/* 图片尺寸 */
+/* Border Radius */
+/* 水平间距 */
+/* 垂直间距 */
+/* 透明度 */
+/* 文章场景相关 */
+/* ══════════════════════════════════════════════════════════════════
+   AI COC Keeper 设计令牌（Task 8，提取自 original/tailwind.config.js）
+   颜色 / 字体 / 阴影 —— 供各页面与组件 \3c style lang="scss"> 使用
+   （自动注入所有 scss 样式块，无需手动 @import）
+   ══════════════════════════════════════════════════════════════════ */
+/* ── 墨与纸（主导色系）── */
+/* 羊皮纸（正文/标题暖色） */
+/* 克苏鲁绿（主题强调色） */
+/* 血（伤害/危险） */
+/* 理智（紫） */
+/* 仪式金（烛光/黄铜） */
+/* 魔力蓝（神秘） */
+/* ── 字体族 ── */
+/* ── 阴影 ── */
+.page-root[data-v-b4180827] {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  width: 100%;
+}
+.page-head[data-v-b4180827] {
+  padding: 32px 24px 16px;
+  max-width: 768px;
+  margin: 0 auto;
+  width: 100%;
+  box-sizing: border-box;
+}
+.page-title[data-v-b4180827] {
+  display: block;
+  font-family: "Cinzel Decorative", Georgia, "Noto Serif SC", "STZhongsong", "SimSun", serif;
+  font-size: 1.5rem;
+  font-weight: bold;
+  color: var(--c-paper-50);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+}
+.page-desc[data-v-b4180827] {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.875rem;
+  color: var(--c-fog);
+}
+.head-divider[data-v-b4180827] {
+  margin-top: 12px;
+  max-width: 80px;
+}
+.page-body[data-v-b4180827] {
+  flex: 1;
+  padding: 0 24px 48px;
+  max-width: 768px;
+  margin: 0 auto;
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* ── 档案卡登录（T8） ── */
+.auth-wrap[data-v-b4180827] {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 24px;
+}
+.auth-card[data-v-b4180827] {
+  width: 100%;
+  max-width: 420px;
+  padding: 28px 32px 24px;
+  background: var(--c-card);
+  border: 1px solid var(--c-outline);
+  border-radius: 14px;
+  border-top: 3px solid var(--c-eld-500);
+  box-shadow: 0 10px 34px var(--shadow-ink), inset 0 0 60px rgba(0, 0, 0, 0.25);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  box-sizing: border-box;
+}
+.auth-seal[data-v-b4180827] {
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  border: 1px solid var(--c-eld-700);
+  background: radial-gradient(circle, var(--c-eld-900), transparent 70%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 18px var(--c-eld-900);
+  margin-bottom: 12px;
+}
+.auth-seal-icon[data-v-b4180827] {
+  color: var(--c-eld-300);
+}
+.auth-card-title[data-v-b4180827] {
+  font-family: "Cinzel Decorative", Georgia, "Noto Serif SC", "STZhongsong", "SimSun", serif;
+  font-size: 1.1rem;
+  font-weight: bold;
+  letter-spacing: 0.12em;
+  color: var(--c-paper-100);
+  text-shadow: 0 0 12px rgba(0, 0, 0, 0.6);
+}
+.auth-card-sub[data-v-b4180827] {
+  margin-top: 4px;
+  margin-bottom: 20px;
+  font-size: 12px;
+  color: var(--c-text-secondary);
+}
+.auth-tabs[data-v-b4180827] {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 16px;
+  width: 100%;
+  justify-content: center;
+}
+.auth-tab[data-v-b4180827] {
+  padding: 6px 20px;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.auth-tab-on[data-v-b4180827] {
+  background: var(--c-primary-bg);
+  border: 1px solid var(--c-primary-deep);
+  color: var(--c-eld-200);
+}
+.auth-tab-off[data-v-b4180827] {
+  background: var(--c-slate);
+  border: 1px solid var(--c-outline);
+  color: var(--c-text-disabled);
+}
+.auth-fields[data-v-b4180827] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+.auth-field[data-v-b4180827] {
+  position: relative;
+  width: 100%;
+}
+.auth-field-icon[data-v-b4180827] {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--c-text-disabled);
+  pointer-events: none;
+}
+.auth-input[data-v-b4180827] {
+  max-width: 100%;
+  padding-left: 36px;
+  box-sizing: border-box;
+  width: 100%;
+}
+.auth-submit[data-v-b4180827] {
+  align-self: center;
+  min-width: 180px;
+  margin-top: 6px;
+}
+.auth-note[data-v-b4180827] {
+  font-size: 12px;
+  color: var(--c-text-secondary);
+  line-height: 1.6;
+  text-align: center;
+}
+
+/* ── 分区卡片 ── */
+.section-card[data-v-b4180827] {
+  background: rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+.section-toggle[data-v-b4180827] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 20px;
+  transition: background 0.2s;
+}
+.section-toggle[data-v-b4180827]:active {
+  background: var(--c-hover);
+}
+.section-title-row[data-v-b4180827] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.section-title-icon[data-v-b4180827] {
+  color: var(--c-eld-400);
+}
+.static-toggle[data-v-b4180827] {
+  cursor: default;
+}
+.section-title[data-v-b4180827] {
+  font-family: "Cinzel Decorative", Georgia, "Noto Serif SC", "STZhongsong", "SimSun", serif;
+  font-size: 0.875rem;
+  font-weight: bold;
+  color: var(--c-paper-100);
+  letter-spacing: 0.05em;
+}
+.section-arrow[data-v-b4180827] {
+  font-size: 12px;
+  color: var(--c-fog);
+}
+.section-content[data-v-b4180827] {
+  padding: 16px 20px 20px;
+  border-top: 1px solid color-mix(in srgb, var(--c-slate) 50%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.field-label[data-v-b4180827] {
+  display: block;
+  font-size: 12px;
+  font-weight: 500;
+  margin-bottom: 6px;
+  color: var(--c-ash);
+}
+.field-note[data-v-b4180827] {
+  display: block;
+  font-size: 11px;
+  margin-top: 4px;
+  color: var(--c-slate-light);
+  line-height: 1.6;
+}
+.field-warn[data-v-b4180827] {
+  display: block;
+  font-size: 11px;
+  margin-top: 4px;
+  color: var(--c-ritual-300);
+}
+.provider-grid[data-v-b4180827] {
+  display: grid;
+  gap: 8px;
+}
+.provider-grid.two[data-v-b4180827] {
+  grid-template-columns: repeat(2, 1fr);
+}
+.provider-card[data-v-b4180827] {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  transition: all 0.2s;
+}
+.provider-active[data-v-b4180827] {
+  background: color-mix(in srgb, var(--c-eld-700) 20%, transparent);
+  border-color: color-mix(in srgb, var(--c-eld-600) 50%, transparent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--c-eld-500) 10%, transparent);
+}
+.provider-dim[data-v-b4180827] {
+  background: color-mix(in srgb, var(--c-obsidian) 40%, transparent);
+  border-color: color-mix(in srgb, var(--c-slate) 40%, transparent);
+}
+.provider-dim[data-v-b4180827]:active {
+  border-color: color-mix(in srgb, var(--c-slate-light) 60%, transparent);
+  background: color-mix(in srgb, var(--c-obsidian-light) 50%, transparent);
+}
+.provider-name[data-v-b4180827] {
+  display: block;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.provider-name-on[data-v-b4180827] {
+  color: var(--c-eld-200);
+}
+.provider-name-off[data-v-b4180827] {
+  color: var(--c-paper-400);
+}
+.provider-desc[data-v-b4180827] {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  line-height: 1.4;
+}
+.provider-desc-on[data-v-b4180827] {
+  color: var(--c-eld-400);
+}
+.provider-desc-off[data-v-b4180827] {
+  color: var(--c-text-disabled);
+}
+.model-head[data-v-b4180827] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+.link-btn[data-v-b4180827] {
+  font-size: 10px;
+  color: var(--c-eld-300);
+  padding: 2px 4px;
+}
+.link-btn[data-v-b4180827]:active {
+  opacity: 0.6;
+}
+.picker-value[data-v-b4180827] {
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  background: color-mix(in srgb, var(--c-abyss) 85%, transparent);
+  color: var(--c-paper-300);
+  border: 1px solid var(--c-slate);
+}
+.custom-row[data-v-b4180827] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.custom-input[data-v-b4180827] {
+  flex: 1;
+}
+.apply-btn[data-v-b4180827] {
+  font-size: 12px;
+  padding: 6px 12px;
+}
+.current-model[data-v-b4180827] {
+  display: block;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--c-paper-600);
+}
+.param-grid[data-v-b4180827] {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.actions-row[data-v-b4180827] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-top: 8px;
+}
+
+/* 保存主 CTA 按压态（Task 9 / Task 8 Minor ③：MP 端 :active 不生效 → hover-class） */
+.gothic-btn-press[data-v-b4180827] {
+  background: color-mix(in srgb, var(--c-eld-600) 85%, transparent);
+  border-color: var(--c-eld-500);
+}
+.ok-text[data-v-b4180827] {
+  font-size: 12px;
+  color: var(--c-eld-200);
+}
+.err-text[data-v-b4180827] {
+  font-size: 12px;
+  color: var(--c-blood-200);
+}
+
+/* ── RAG ── */
+.rag-notice[data-v-b4180827] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--c-eld-900) 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-eld-700) 20%, transparent);
+}
+.rag-notice-icon[data-v-b4180827] {
+  font-size: 12px;
+  color: var(--c-eld-300);
+}
+.rag-notice-text[data-v-b4180827] {
+  font-size: 12px;
+  color: var(--c-eld-200);
+}
+.rag-options[data-v-b4180827] {
+  border-left: 2px solid color-mix(in srgb, var(--c-slate) 50%, transparent);
+  padding-left: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.radio-row[data-v-b4180827] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.radio[data-v-b4180827] {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid var(--c-slate);
+  background: var(--c-obsidian);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.radio-on[data-v-b4180827] {
+  border-color: var(--c-eld-500);
+}
+.radio-dot[data-v-b4180827] {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c-eld-500);
+}
+.radio-label[data-v-b4180827] {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--c-ash);
+}
+.embed-test-btn[data-v-b4180827] {
+  font-size: 12px;
+}
+.space-y[data-v-b4180827] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ── 调试开关 ── */
+.toggle-row[data-v-b4180827] {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.checkbox[data-v-b4180827] {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1px solid var(--c-slate);
+  background: var(--c-obsidian);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+.checkbox-on[data-v-b4180827] {
+  border-color: var(--c-ritual-300);
+}
+.check-mark[data-v-b4180827] {
+  font-size: 10px;
+  color: var(--c-ritual-300);
+}
+.toggle-label[data-v-b4180827] {
+  display: block;
+  font-size: 0.875rem;
+  color: var(--c-paper-400);
+}
+.dev-badge[data-v-b4180827] {
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--c-ritual-800) 40%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-ritual-500) 30%, transparent);
+  color: var(--c-ritual-300);
+}
+.kbd-hint[data-v-b4180827] {
+  font-size: 12px;
+  color: var(--c-ash);
+}
+.logout-row[data-v-b4180827] {
+  display: flex;
+  justify-content: center;
+  padding: 8px 0 16px;
+}
+.logout-btn[data-v-b4180827] {
+  font-size: 0.875rem;
+  padding: 10px 28px;
+}</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/client/src/components/ui/EmptyState.vue?vue&amp;type=style&amp;index=0&amp;scoped=16189e08&amp;lang.scss">/**
+ * 这里是uni-app内置的常用样式变量
+ *
+ * uni-app 官方扩展插件及插件市场（https://ext.dcloud.net.cn）上很多三方插件均使用了这些样式变量
+ * 如果你是插件开发者，建议你使用scss预处理，并在插件代码中直接使用这些变量（无需 import 这个文件），方便用户通过搭积木的方式开发整体风格一致的App
+ *
+ */
+/**
+ * 如果你是App开发者（插件使用者），你可以通过修改这些变量来定制自己的插件主题，实现自定义主题功能
+ *
+ * 如果你的项目同样使用了scss预处理，你也可以直接在你的 scss 代码中使用如下变量，同时无需 import 这个文件
+ */
+/* 颜色变量 */
+/* 行为相关颜色 */
+/* 文字基本颜色 */
+/* 背景颜色 */
+/* 边框颜色 */
+/* 尺寸变量 */
+/* 文字尺寸 */
+/* 图片尺寸 */
+/* Border Radius */
+/* 水平间距 */
+/* 垂直间距 */
+/* 透明度 */
+/* 文章场景相关 */
+/* ══════════════════════════════════════════════════════════════════
+   AI COC Keeper 设计令牌（Task 8，提取自 original/tailwind.config.js）
+   颜色 / 字体 / 阴影 —— 供各页面与组件 \3c style lang="scss"> 使用
+   （自动注入所有 scss 样式块，无需手动 @import）
+   ══════════════════════════════════════════════════════════════════ */
+/* ── 墨与纸（主导色系）── */
+/* 羊皮纸（正文/标题暖色） */
+/* 克苏鲁绿（主题强调色） */
+/* 血（伤害/危险） */
+/* 理智（紫） */
+/* 仪式金（烛光/黄铜） */
+/* 魔力蓝（神秘） */
+/* ── 字体族 ── */
+/* ── 阴影 ── */
+.es[data-v-16189e08] {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 24px;
+  text-align: center;
+  box-sizing: border-box;
+}
+.es-icon-wrap[data-v-16189e08] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  background: rgba(51, 204, 166, 0.08);
+  border: 1px solid rgba(51, 204, 166, 0.2);
+  margin-bottom: 12px;
+}
+.es-icon[data-v-16189e08] {
+  color: var(--c-eld-300);
+}
+.es-title[data-v-16189e08] {
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--c-text-primary);
+}
+.es-desc[data-v-16189e08] {
+  display: block;
+  margin-top: 6px;
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--c-text-secondary);
+}
+.es-action[data-v-16189e08] {
+  margin-top: 16px;
+}</style><style type="text/css" data-vite-dev-id="/mnt/f/zcode-harness/AI-COC-KP/client/src/pages/scripts/index.vue?vue&amp;type=style&amp;index=0&amp;scoped=b564415a&amp;lang.scss">/**
+ * 这里是uni-app内置的常用样式变量
+ *
+ * uni-app 官方扩展插件及插件市场（https://ext.dcloud.net.cn）上很多三方插件均使用了这些样式变量
+ * 如果你是插件开发者，建议你使用scss预处理，并在插件代码中直接使用这些变量（无需 import 这个文件），方便用户通过搭积木的方式开发整体风格一致的App
+ *
+ */
+/**
+ * 如果你是App开发者（插件使用者），你可以通过修改这些变量来定制自己的插件主题，实现自定义主题功能
+ *
+ * 如果你的项目同样使用了scss预处理，你也可以直接在你的 scss 代码中使用如下变量，同时无需 import 这个文件
+ */
+/* 颜色变量 */
+/* 行为相关颜色 */
+/* 文字基本颜色 */
+/* 背景颜色 */
+/* 边框颜色 */
+/* 尺寸变量 */
+/* 文字尺寸 */
+/* 图片尺寸 */
+/* Border Radius */
+/* 水平间距 */
+/* 垂直间距 */
+/* 透明度 */
+/* 文章场景相关 */
+/* ══════════════════════════════════════════════════════════════════
+   AI COC Keeper 设计令牌（Task 8，提取自 original/tailwind.config.js）
+   颜色 / 字体 / 阴影 —— 供各页面与组件 \3c style lang="scss"> 使用
+   （自动注入所有 scss 样式块，无需手动 @import）
+   ══════════════════════════════════════════════════════════════════ */
+/* ── 墨与纸（主导色系）── */
+/* 羊皮纸（正文/标题暖色） */
+/* 克苏鲁绿（主题强调色） */
+/* 血（伤害/危险） */
+/* 理智（紫） */
+/* 仪式金（烛光/黄铜） */
+/* 魔力蓝（神秘） */
+/* ── 字体族 ── */
+/* ── 阴影 ── */
+.page-root[data-v-b564415a] {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+  width: 100%;
+}
+.page-head[data-v-b564415a] {
+  padding: 32px 24px 16px;
+  max-width: 896px;
+  margin: 0 auto;
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.head-left[data-v-b564415a] {
+  min-width: 0;
+}
+.page-title[data-v-b564415a] {
+  display: block;
+  font-family: "Cinzel Decorative", Georgia, "Noto Serif SC", "STZhongsong", "SimSun", serif;
+  font-size: 1.5rem;
+  font-weight: bold;
+  color: var(--c-paper-50);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.8);
+}
+.page-desc[data-v-b564415a] {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.875rem;
+  color: var(--c-fog);
+}
+.import-btn[data-v-b564415a] {
+  background: rgba(0, 0, 0, 0.6);
+}
+.head-divider[data-v-b564415a] {
+  max-width: 80px;
+  margin-top: 12px;
+  flex-basis: 100%;
+}
+.page-body[data-v-b564415a] {
+  flex: 1;
+  padding: 0 24px 48px;
+  max-width: 896px;
+  margin: 0 auto;
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.section-head[data-v-b564415a] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.section-title-row[data-v-b564415a] {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.section-title-icon[data-v-b564415a] {
+  color: var(--c-eld-300);
+}
+.section-title[data-v-b564415a] {
+  font-family: "Cinzel Decorative", Georgia, "Noto Serif SC", "STZhongsong", "SimSun", serif;
+  font-size: 0.875rem;
+  font-weight: bold;
+  color: var(--c-paper-100);
+  letter-spacing: 0.05em;
+}
+.section-actions[data-v-b564415a] {
+  display: flex;
+  gap: 12px;
+}
+.link-btn[data-v-b564415a] {
+  font-size: 11px;
+  color: var(--c-eld-300);
+  padding: 2px 4px;
+}
+.link-btn[data-v-b564415a]:active {
+  opacity: 0.6;
+}
+.loading-card[data-v-b564415a] {
+  padding: 32px;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.4);
+}
+.loading-text[data-v-b564415a] {
+  display: block;
+  margin-top: 12px;
+  font-size: 0.875rem;
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  font-style: italic;
+  color: var(--c-fog);
+}
+.file-list[data-v-b564415a] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.file-card[data-v-b564415a],
+.indexed-card[data-v-b564415a] {
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.5);
+}
+.file-card-hover[data-v-b564415a] {
+  background: rgba(0, 0, 0, 0.6);
+}
+.file-card[data-v-b564415a] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.file-inner[data-v-b564415a] {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+.file-badge[data-v-b564415a] {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  border-radius: 0.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "Cinzel Decorative", Georgia, "Noto Serif SC", "STZhongsong", "SimSun", serif;
+  font-size: 0.875rem;
+  background: color-mix(in srgb, var(--c-paper-900) 40%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-paper-800) 30%, transparent);
+  color: var(--c-paper-400);
+}
+.idx-badge[data-v-b564415a] {
+  background: color-mix(in srgb, var(--c-eld-900) 50%, transparent);
+  border-color: color-mix(in srgb, var(--c-eld-700) 40%, transparent);
+  color: var(--c-eld-100);
+}
+.file-info[data-v-b564415a] {
+  min-width: 0;
+}
+.file-name[data-v-b564415a] {
+  display: block;
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  font-weight: 600;
+  font-size: 0.875rem;
+  word-break: break-all;
+  color: var(--c-paper-100);
+}
+.file-status[data-v-b564415a] {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+}
+.file-meta[data-v-b564415a] {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  color: var(--c-ash);
+}
+.ml-8[data-v-b564415a] {
+  margin-left: 8px;
+}
+.file-actions[data-v-b564415a] {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.mini-btn[data-v-b564415a] {
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  box-sizing: border-box;
+}
+.index-btn[data-v-b564415a] {
+  background: color-mix(in srgb, var(--c-eld-900) 50%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-eld-700) 30%, transparent);
+  color: var(--c-eld-100);
+}
+.delete-btn[data-v-b564415a] {
+  background: color-mix(in srgb, var(--c-blood-800) 30%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-blood-700) 30%, transparent);
+  color: var(--c-blood-200);
+}
+.dossier-error[data-v-b564415a] {
+  color: var(--c-blood-200);
+}
+.dossier-warning[data-v-b564415a] {
+  color: var(--c-eld-200);
+}
+.task-progress[data-v-b564415a] {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+}
+.batch-progress[data-v-b564415a] {
+  padding: 12px 14px;
+  background: rgba(0, 0, 0, 0.45);
+}
+.inline-progress[data-v-b564415a] {
+  min-width: 150px;
+}
+.progress-meta[data-v-b564415a] {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+  color: var(--c-fog);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.progress-meta uni-text[data-v-b564415a]:first-child {
+  min-width: 0;
+  flex: 1;
+}
+.progress-meta uni-text[data-v-b564415a]:last-child {
+  flex-shrink: 0;
+  color: var(--c-eld-200);
+}
+.progress-track[data-v-b564415a] {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+}
+.progress-fill[data-v-b564415a] {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--c-eld-700), var(--c-eld-300));
+  transition: width 0.25s ease;
+}
+.dossier-list-error[data-v-b564415a] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.5);
+}
+.empty-card[data-v-b564415a] {
+  padding: 32px;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.4);
+}
+.empty-quote[data-v-b564415a] {
+  display: block;
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  font-style: italic;
+  font-size: 1.125rem;
+  margin-bottom: 8px;
+  color: var(--c-ash);
+}
+.empty-hint[data-v-b564415a] {
+  display: block;
+  font-size: 0.875rem;
+  color: var(--c-fog);
+}
+.indexed-head[data-v-b564415a] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.no-indexed[data-v-b564415a] {
+  font-size: 0.875rem;
+  padding: 16px 0;
+  text-align: center;
+  font-style: italic;
+  font-family: "Crimson Text", Georgia, "Noto Serif SC", "Songti SC", "SimSun", "华文宋体", serif;
+  color: var(--c-ash);
+}</style></head>
+  <body data-v-b564415a="">
+    <div id="app" data-v-app=""><uni-app class=""><uni-page data-page="pages/scripts/index" type=""><uni-page-head uni-page-head-type="default"><div class="uni-page-head" style="background-color: rgb(8, 10, 12); color: rgb(255, 255, 255);"><div class="uni-page-head-hd"><div class="uni-page-head-btn"><svg width="26" height="26" viewBox="0 0 32 32"><path d="M21.781 7.844l-9.063 8.594 9.063 8.594q0.25 0.25 0.25 0.609t-0.25 0.578q-0.25 0.25-0.578 0.25t-0.578-0.25l-9.625-9.125q-0.156-0.125-0.203-0.297t-0.047-0.359q0-0.156 0.047-0.328t0.203-0.297l9.625-9.125q0.25-0.25 0.578-0.25t0.578 0.25q0.25 0.219 0.25 0.578t-0.25 0.578z" fill="#ffffff"></path></svg></div></div><div class="uni-page-head-bd"><div class="uni-page-head__title" style="font-size: 16px; opacity: 1;">故事管理</div></div><div class="uni-page-head-ft"></div></div><div class="uni-placeholder"></div></uni-page-head><!----><uni-page-wrapper><uni-page-body data-v-b564415a=""><uni-view data-v-43f34b0e="" data-v-b564415a="" class="app-layout"><uni-view data-v-43f34b0e="" class="bg-layer"><uni-image data-v-43f34b0e="" class="bg-img"><div style="background-image: url(&quot;/static/bg/bg_archives.webp&quot;); background-position: center center; background-size: cover;"></div><span></span><img src="/static/bg/bg_archives.webp" draggable="false"></uni-image><uni-view data-v-43f34b0e="" class="bg-overlay" style="background-color: rgba(0, 0, 0, 0.7);"></uni-view></uni-view><uni-view data-v-43f34b0e="" class="sidebar"><uni-view data-v-43f34b0e="" class="sidebar-logo"><uni-view data-v-43f34b0e="" class="corner tl"></uni-view><uni-view data-v-43f34b0e="" class="corner tr"></uni-view><uni-view data-v-43f34b0e="" class="corner bl"></uni-view><uni-view data-v-43f34b0e="" class="corner br"></uni-view><uni-text data-v-43f34b0e="" class="logo-title animate-flicker"><span>AI COC Keeper</span></uni-text><uni-text data-v-43f34b0e="" class="logo-sub"><span>Call of Cthulhu</span></uni-text><uni-view data-v-43f34b0e="" class="mt-2 ink-divider"></uni-view></uni-view><uni-view data-v-43f34b0e="" class="sidebar-nav"><uni-view data-v-43f34b0e="" class="nav-item nav-item-dim"><!--v-if--><svg data-v-ce4e3e23="" data-v-43f34b0e="" class="nav-icon app-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path data-v-ce4e3e23="" d="M3 10.5 12 3l9 7.5"></path><path data-v-ce4e3e23="" d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"></path></svg><uni-text data-v-43f34b0e="" class="nav-label"><span>首页</span></uni-text></uni-view><uni-view data-v-43f34b0e="" class="nav-item nav-item-active"><uni-view data-v-43f34b0e="" class="nav-active-bar"></uni-view><svg data-v-ce4e3e23="" data-v-43f34b0e="" class="nav-icon app-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path data-v-ce4e3e23="" d="M12 6.5C10 4.5 7 4 3 4.5V19c4-.5 7 0 9 2 2-2 5-2.5 9-2V4.5c-4-.5-7 0-9 2"></path><path data-v-ce4e3e23="" d="M12 6.5V21"></path></svg><uni-text data-v-43f34b0e="" class="nav-label"><span>故事</span></uni-text></uni-view><uni-view data-v-43f34b0e="" class="nav-item nav-item-dim"><!--v-if--><svg data-v-ce4e3e23="" data-v-43f34b0e="" class="nav-icon app-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path data-v-ce4e3e23="" d="M14.5 4.5 19.5 9.5 21 3 14.5 4.5Z"></path><path data-v-ce4e3e23="" d="m14.5 4.5-4 4M19.5 9.5l-4.2 4.2M21 3l-5.5 1.5"></path><path data-v-ce4e3e23="" d="m10.5 8.5-6.5 6.5L2 22l7-2 6.5-6.5"></path></svg><uni-text data-v-43f34b0e="" class="nav-label"><span>游戏</span></uni-text></uni-view><uni-view data-v-43f34b0e="" class="nav-item nav-item-dim"><!--v-if--><svg data-v-ce4e3e23="" data-v-43f34b0e="" class="nav-icon app-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle data-v-ce4e3e23="" cx="12" cy="12" r="3.2" fill="none" stroke="currentColor"></circle><path data-v-ce4e3e23="" d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"></path></svg><uni-text data-v-43f34b0e="" class="nav-label"><span>设置</span></uni-text></uni-view></uni-view><uni-view data-v-43f34b0e="" class="sidebar-footer"><uni-text data-v-43f34b0e="" class="footer-quote"><span>Ph'nglui mglw'nafh Cthulhu R'lyeh wgah'nagl fhtagn</span></uni-text><uni-view data-v-43f34b0e="" class="footer-line"></uni-view></uni-view></uni-view><uni-view data-v-43f34b0e="" class="content"><uni-view data-v-b564415a="" class="page-root"><uni-view data-v-b564415a="" class="page-head"><uni-view data-v-b564415a="" class="head-left"><uni-text data-v-b564415a="" class="page-title"><span>故事管理</span></uni-text><uni-text data-v-b564415a="" class="page-desc"><span>导入并索引故事；单人开局前还需生成守秘人档案</span></uni-text></uni-view><uni-view data-v-b564415a="" class="head-actions"><uni-button data-v-b564415a="" id="" class="gothic-btn import-btn">导入故事</uni-button></uni-view><uni-view data-v-b564415a="" class="head-divider ink-divider"></uni-view></uni-view><uni-view data-v-b564415a="" class="page-body"><uni-view data-v-b564415a="" class="section"><uni-view data-v-b564415a="" class="section-head"><uni-view data-v-b564415a="" class="section-title-row"><svg data-v-ce4e3e23="" data-v-b564415a="" class="section-title-icon app-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path data-v-ce4e3e23="" d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v13.5H6.5A1.5 1.5 0 0 1 5 15V4.5Z"></path><path data-v-ce4e3e23="" d="M5 15a1.5 1.5 0 0 0 0 3h12.5v1.5A1.5 1.5 0 0 1 16 21H6.5a2.5 2.5 0 0 1 0-5Z"></path><path data-v-ce4e3e23="" d="M8.5 7h7M8.5 10h5"></path></svg><uni-text data-v-b564415a="" class="section-title"><span>故事文件</span></uni-text></uni-view><uni-view data-v-b564415a="" class="section-actions"><uni-text data-v-b564415a="" class="link-btn"><span>刷新</span></uni-text><uni-text data-v-b564415a="" class="link-btn"><span>索引全部</span></uni-text></uni-view></uni-view><uni-view data-v-b564415a="" class="file-list"><!--v-if--><uni-view data-v-b564415a="" class="gothic-card file-card"><uni-view data-v-b564415a="" class="file-inner"><uni-view data-v-b564415a="" class="file-badge"><uni-text data-v-b564415a=""><span>d</span></uni-text></uni-view><uni-view data-v-b564415a="" class="file-info"><uni-text data-v-b564415a="" class="file-name"><span>demo-story.txt</span></uni-text><uni-text data-v-b564415a="" class="file-status" style="color: var(--c-eld-300);"><span>已索引</span></uni-text><!--v-if--></uni-view></uni-view><uni-view data-v-b564415a="" class="file-actions"><uni-button data-v-b564415a="" id="" class="mini-btn index-btn">重新索引</uni-button><uni-button data-v-b564415a="" id="" class="mini-btn delete-btn">删除</uni-button></uni-view></uni-view></uni-view></uni-view><uni-view data-v-b564415a="" class="section"><uni-view data-v-b564415a="" class="section-head"><uni-view data-v-b564415a="" class="section-title-row"><svg data-v-ce4e3e23="" data-v-b564415a="" class="section-title-icon app-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path data-v-ce4e3e23="" d="M12 6.5C10 4.5 7 4 3 4.5V19c4-.5 7 0 9 2 2-2 5-2.5 9-2V4.5c-4-.5-7 0-9 2"></path><path data-v-ce4e3e23="" d="M12 6.5V21"></path></svg><uni-text data-v-b564415a="" class="section-title"><span>已索引故事</span></uni-text></uni-view><uni-text data-v-b564415a="" class="link-btn"><span>刷新</span></uni-text></uni-view><uni-view data-v-b564415a="" class="file-list"><uni-view data-v-b564415a="" class="gothic-card indexed-card"><uni-view data-v-b564415a="" class="indexed-head"><uni-view data-v-b564415a="" class="file-inner"><uni-view data-v-b564415a="" class="file-badge idx-badge"><uni-text data-v-b564415a=""><span>d</span></uni-text></uni-view><uni-view data-v-b564415a="" class="file-info"><uni-text data-v-b564415a="" class="file-name"><span>demo-story</span></uni-text><uni-text data-v-b564415a="" class="file-meta"><span>1 个信息块 <uni-text data-v-b564415a="" class="ml-8"><span>9-28 14:55</span></uni-text></span></uni-text><uni-text data-v-b564415a="" class="file-meta"><span>单人开局需要守秘人档案；已生成的档案在下方单独管理</span></uni-text><!--v-if--></uni-view></uni-view><uni-view data-v-b564415a="" class="file-actions"><uni-button data-v-b564415a="" id="" class="mini-btn index-btn">生成守秘人档案</uni-button><uni-button data-v-b564415a="" id="" class="mini-btn delete-btn">删除索引</uni-button></uni-view></uni-view></uni-view></uni-view></uni-view><uni-view data-v-b564415a="" class="section"><uni-view data-v-b564415a="" class="section-head"><uni-view data-v-b564415a="" class="section-title-row"><svg data-v-ce4e3e23="" data-v-b564415a="" class="section-title-icon app-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path data-v-ce4e3e23="" d="M12 6.5C10 4.5 7 4 3 4.5V19c4-.5 7 0 9 2 2-2 5-2.5 9-2V4.5c-4-.5-7 0-9 2"></path><path data-v-ce4e3e23="" d="M12 6.5V21"></path></svg><uni-text data-v-b564415a="" class="section-title"><span>已生成守秘人档案</span></uni-text></uni-view><uni-text data-v-b564415a="" class="link-btn"><span>刷新</span></uni-text></uni-view><uni-view data-v-b564415a="" class="no-indexed">暂无已生成的守秘人档案</uni-view></uni-view></uni-view></uni-view><!--v-if--></uni-view><uni-view data-v-43f34b0e="" class="bottom-nav"><uni-view data-v-43f34b0e="" class="bottom-nav-item bottom-nav-dim"><!--v-if--><svg data-v-ce4e3e23="" data-v-43f34b0e="" class="bottom-icon app-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path data-v-ce4e3e23="" d="M3 10.5 12 3l9 7.5"></path><path data-v-ce4e3e23="" d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"></path></svg><uni-text data-v-43f34b0e="" class="bottom-label"><span>首页</span></uni-text></uni-view><uni-view data-v-43f34b0e="" class="bottom-nav-item bottom-nav-active"><uni-view data-v-43f34b0e="" class="bottom-active-dot"></uni-view><svg data-v-ce4e3e23="" data-v-43f34b0e="" class="bottom-icon app-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path data-v-ce4e3e23="" d="M12 6.5C10 4.5 7 4 3 4.5V19c4-.5 7 0 9 2 2-2 5-2.5 9-2V4.5c-4-.5-7 0-9 2"></path><path data-v-ce4e3e23="" d="M12 6.5V21"></path></svg><uni-text data-v-43f34b0e="" class="bottom-label"><span>故事</span></uni-text></uni-view><uni-view data-v-43f34b0e="" class="bottom-nav-item bottom-nav-dim"><!--v-if--><svg data-v-ce4e3e23="" data-v-43f34b0e="" class="bottom-icon app-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path data-v-ce4e3e23="" d="M14.5 4.5 19.5 9.5 21 3 14.5 4.5Z"></path><path data-v-ce4e3e23="" d="m14.5 4.5-4 4M19.5 9.5l-4.2 4.2M21 3l-5.5 1.5"></path><path data-v-ce4e3e23="" d="m10.5 8.5-6.5 6.5L2 22l7-2 6.5-6.5"></path></svg><uni-text data-v-43f34b0e="" class="bottom-label"><span>游戏</span></uni-text></uni-view><uni-view data-v-43f34b0e="" class="bottom-nav-item bottom-nav-dim"><!--v-if--><svg data-v-ce4e3e23="" data-v-43f34b0e="" class="bottom-icon app-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle data-v-ce4e3e23="" cx="12" cy="12" r="3.2" fill="none" stroke="currentColor"></circle><path data-v-ce4e3e23="" d="M12 2.8v2.4M12 18.8v2.4M2.8 12h2.4M18.8 12h2.4M5.5 5.5l1.7 1.7M16.8 16.8l1.7 1.7M18.5 5.5l-1.7 1.7M7.2 16.8l-1.7 1.7"></path></svg><uni-text data-v-43f34b0e="" class="bottom-label"><span>设置</span></uni-text></uni-view></uni-view><uni-view data-v-bd492da3="" data-v-43f34b0e="" class="toast-stack"></uni-view></uni-view></uni-page-body><!----></uni-page-wrapper><!----></uni-page><!----></uni-app></div>
+    <script type="module" src="/src/main.js"></script>
+  
+
+<div style="position: absolute; left: 0px; top: 0px; width: 0px; height: 0px; z-index: -1; overflow: hidden; visibility: hidden;"><div style="position: absolute; width: 100px; height: 200px; box-sizing: border-box; overflow: hidden; padding-bottom: env(safe-area-inset-top);"><div style="transition: all; animation: auto ease 0s 1 normal none running none; width: 400px; height: 400px;"></div></div><div style="position: absolute; width: 100px; height: 200px; box-sizing: border-box; overflow: hidden; padding-bottom: env(safe-area-inset-top);"><div style="transition: all; animation: auto ease 0s 1 normal none running none; width: 250%; height: 250%;"></div></div><div style="position: absolute; width: 100px; height: 200px; box-sizing: border-box; overflow: hidden; padding-bottom: env(safe-area-inset-left);"><div style="transition: all; animation: auto ease 0s 1 normal none running none; width: 400px; height: 400px;"></div></div><div style="position: absolute; width: 100px; height: 200px; box-sizing: border-box; overflow: hidden; padding-bottom: env(safe-area-inset-left);"><div style="transition: all; animation: auto ease 0s 1 normal none running none; width: 250%; height: 250%;"></div></div><div style="position: absolute; width: 100px; height: 200px; box-sizing: border-box; overflow: hidden; padding-bottom: env(safe-area-inset-right);"><div style="transition: all; animation: auto ease 0s 1 normal none running none; width: 400px; height: 400px;"></div></div><div style="position: absolute; width: 100px; height: 200px; box-sizing: border-box; overflow: hidden; padding-bottom: env(safe-area-inset-right);"><div style="transition: all; animation: auto ease 0s 1 normal none running none; width: 250%; height: 250%;"></div></div><div style="position: absolute; width: 100px; height: 200px; box-sizing: border-box; overflow: hidden; padding-bottom: env(safe-area-inset-bottom);"><div style="transition: all; animation: auto ease 0s 1 normal none running none; width: 400px; height: 400px;"></div></div><div style="position: absolute; width: 100px; height: 200px; box-sizing: border-box; overflow: hidden; padding-bottom: env(safe-area-inset-bottom);"><div style="transition: all; animation: auto ease 0s 1 normal none running none; width: 250%; height: 250%;"></div></div></div><input type="file" accept=".pdf,.txt,.md,.markdown,.docx,.epub" style="position: absolute; visibility: hidden; z-index: -999; width: 0px; height: 0px; top: 0px; left: 0px;"></body></html>

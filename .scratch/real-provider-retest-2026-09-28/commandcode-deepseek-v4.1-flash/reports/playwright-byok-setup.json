@@ -1,0 +1,10 @@
+{
+  "createdAt": "2026-09-28T08:23:56.172Z",
+  "providerHost": "api.commandcode.ai",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "registerStatus": 200,
+  "saveStatus": 200,
+  "readbackStatus": 200,
+  "apiKeyReturnedByReadback": false,
+  "username": "[TEMP_TEST_USER]"
+}

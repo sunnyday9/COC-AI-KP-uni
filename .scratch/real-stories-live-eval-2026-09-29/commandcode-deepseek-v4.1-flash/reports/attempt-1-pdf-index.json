@@ -1,0 +1,8 @@
+{
+  "status": "blocked-before-live-evaluation",
+  "reason": "Original PDF uploads succeeded but RAG indexing returned DOMMatrix is not defined; dossier generation then returned story not found. No model completion or conversation occurred.",
+  "stories": [
+    "重返黑色校园.pdf",
+    "无知的幸福_20231101.pdf"
+  ]
+}

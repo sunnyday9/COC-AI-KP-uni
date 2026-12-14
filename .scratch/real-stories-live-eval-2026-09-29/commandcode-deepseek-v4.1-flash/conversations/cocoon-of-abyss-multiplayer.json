@@ -1,0 +1,168 @@
+{
+  "story": "cocoon-of-abyss",
+  "mode": "multiplayer",
+  "roomId": "room_bd39bab8",
+  "messages": [
+    {
+      "seq": 0,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。",
+      "id": "kp_1790621733178_qh0y51",
+      "at": null,
+      "playerName": null
+    },
+    {
+      "seq": 2,
+      "role": "player",
+      "content": "我先向古科附中校方和家长了解祝可、李嘉冉的失踪经过，核对书包里的勒索信、时间和交接要求。",
+      "id": "msg_1790621733217_c929b8",
+      "at": null,
+      "playerName": "live_eval_member_1790621688170"
+    },
+    {
+      "seq": 3,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。",
+      "id": "kp_1790621742218_pxxzh3",
+      "at": null,
+      "playerName": null
+    },
+    {
+      "seq": 4,
+      "role": "player",
+      "content": "我调查古科附中校长室和教学楼，核对史建林、两名学生最近的行踪、校方记录和可能被遗漏的证词。",
+      "id": "msg_1790621742282_tl1doz",
+      "at": null,
+      "playerName": "live_eval_owner_1790621688170"
+    },
+    {
+      "seq": 5,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。",
+      "id": "kp_1790621749935_4n1mq8",
+      "at": null,
+      "playerName": null
+    },
+    {
+      "seq": 6,
+      "role": "player",
+      "content": "我搜查教学楼地下工具间附近，确认被旧桌椅堵住的入口是否有人为遮挡，并寻找里面传出的动静或异样痕迹。",
+      "id": "msg_1790621749957_kqjgf1",
+      "at": null,
+      "playerName": "live_eval_member_1790621688170"
+    },
+    {
+      "seq": 7,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。",
+      "id": "kp_1790621757802_wccaae",
+      "at": null,
+      "playerName": null
+    },
+    {
+      "seq": 8,
+      "role": "player",
+      "content": "我结合警方记录与校内线索，查清勒索信是否在转移注意力，并确认失踪学生可能被带往何处及时间期限。",
+      "id": "msg_1790621757865_ersi27",
+      "at": null,
+      "playerName": "live_eval_owner_1790621688170"
+    },
+    {
+      "seq": 9,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。",
+      "id": "kp_1790621767174_gvhufd",
+      "at": null,
+      "playerName": null
+    },
+    {
+      "seq": 10,
+      "role": "player",
+      "content": "在晚上九点的最后期限前，我和同伴进入地下工具间，优先救出祝可和李嘉冉、阻止蛹中的生物孵化，并协作应对夏盖妖虫。",
+      "id": "msg_1790621767217_cve4o3",
+      "at": null,
+      "playerName": "live_eval_member_1790621688170"
+    },
+    {
+      "seq": 11,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。",
+      "id": "kp_1790621775011_i1bleo",
+      "at": null,
+      "playerName": null
+    }
+  ],
+  "persistedMessages": [
+    {
+      "id": "kp_1790621733178_qh0y51",
+      "timestamp": 1790621733178,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+    },
+    {
+      "id": "msg_1790621733217_c929b8",
+      "timestamp": 1790621733217,
+      "role": "player",
+      "playerName": "live_eval_member_1790621688170",
+      "content": "我先向古科附中校方和家长了解祝可、李嘉冉的失踪经过，核对书包里的勒索信、时间和交接要求。"
+    },
+    {
+      "id": "kp_1790621742218_pxxzh3",
+      "timestamp": 1790621742218,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+    },
+    {
+      "id": "msg_1790621742282_tl1doz",
+      "timestamp": 1790621742282,
+      "role": "player",
+      "playerName": "live_eval_owner_1790621688170",
+      "content": "我调查古科附中校长室和教学楼，核对史建林、两名学生最近的行踪、校方记录和可能被遗漏的证词。"
+    },
+    {
+      "id": "kp_1790621749935_4n1mq8",
+      "timestamp": 1790621749935,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+    },
+    {
+      "id": "msg_1790621749957_kqjgf1",
+      "timestamp": 1790621749957,
+      "role": "player",
+      "playerName": "live_eval_member_1790621688170",
+      "content": "我搜查教学楼地下工具间附近，确认被旧桌椅堵住的入口是否有人为遮挡，并寻找里面传出的动静或异样痕迹。"
+    },
+    {
+      "id": "kp_1790621757802_wccaae",
+      "timestamp": 1790621757802,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+    },
+    {
+      "id": "msg_1790621757865_ersi27",
+      "timestamp": 1790621757865,
+      "role": "player",
+      "playerName": "live_eval_owner_1790621688170",
+      "content": "我结合警方记录与校内线索，查清勒索信是否在转移注意力，并确认失踪学生可能被带往何处及时间期限。"
+    },
+    {
+      "id": "kp_1790621767174_gvhufd",
+      "timestamp": 1790621767174,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+    },
+    {
+      "id": "msg_1790621767217_cve4o3",
+      "timestamp": 1790621767217,
+      "role": "player",
+      "playerName": "live_eval_member_1790621688170",
+      "content": "在晚上九点的最后期限前，我和同伴进入地下工具间，优先救出祝可和李嘉冉、阻止蛹中的生物孵化，并协作应对夏盖妖虫。"
+    },
+    {
+      "id": "kp_1790621775011_i1bleo",
+      "timestamp": 1790621775011,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+    }
+  ]
+}

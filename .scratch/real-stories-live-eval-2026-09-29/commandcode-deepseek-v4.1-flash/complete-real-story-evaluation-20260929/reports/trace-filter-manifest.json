@@ -1,0 +1,117 @@
+{
+    "runs":  [
+                 {
+                     "run":  "initial",
+                     "startedAt":  "2026-09-28T20:51:20.603Z",
+                     "completedAt":  "2026-09-28T20:58:19.985Z",
+                     "roomIds":  [
+                                     "room_54a7a835",
+                                     "room_a23e3e8c",
+                                     "room_83c2b3af",
+                                     "room_392a617f"
+                                 ],
+                     "streams":  [
+                                     {
+                                         "file":  "initial-provider-http-run-window.jsonl",
+                                         "inputRows":  117,
+                                         "matchedRows":  148,
+                                         "excludedRows":  30,
+                                         "parseableToolCalls":  9,
+                                         "streamPreviewRows":  60,
+                                         "errorRows":  1,
+                                         "lengthFinishRows":  69,
+                                         "bytes":  4536129
+                                     },
+                                     {
+                                         "file":  "initial-server-websocket-matched-rooms.jsonl",
+                                         "inputRows":  157,
+                                         "matchedRows":  134,
+                                         "excludedRows":  157,
+                                         "parseableToolCalls":  0,
+                                         "streamPreviewRows":  0,
+                                         "errorRows":  0,
+                                         "lengthFinishRows":  0,
+                                         "bytes":  148505
+                                     },
+                                     {
+                                         "file":  "initial-agent-http-run-window.jsonl",
+                                         "inputRows":  21,
+                                         "matchedRows":  64,
+                                         "excludedRows":  18,
+                                         "parseableToolCalls":  0,
+                                         "streamPreviewRows":  0,
+                                         "errorRows":  0,
+                                         "lengthFinishRows":  0,
+                                         "bytes":  584964
+                                     },
+                                     {
+                                         "file":  "initial-agent-websocket-matched-rooms.jsonl",
+                                         "inputRows":  157,
+                                         "matchedRows":  134,
+                                         "excludedRows":  157,
+                                         "parseableToolCalls":  0,
+                                         "streamPreviewRows":  0,
+                                         "errorRows":  0,
+                                         "lengthFinishRows":  0,
+                                         "bytes":  148159
+                                     }
+                                 ]
+                 },
+                 {
+                     "run":  "second-story-retry",
+                     "startedAt":  "2026-09-28T21:06:10.810Z",
+                     "completedAt":  "2026-09-28T21:12:15.741Z",
+                     "roomIds":  [
+                                     "room_31af79a9",
+                                     "room_931645b5"
+                                 ],
+                     "streams":  [
+                                     {
+                                         "file":  "second-story-retry-provider-http-run-window.jsonl",
+                                         "inputRows":  36,
+                                         "matchedRows":  63,
+                                         "excludedRows":  1,
+                                         "parseableToolCalls":  0,
+                                         "streamPreviewRows":  25,
+                                         "errorRows":  3,
+                                         "lengthFinishRows":  25,
+                                         "bytes":  1782792
+                                     },
+                                     {
+                                         "file":  "second-story-retry-server-websocket-matched-rooms.jsonl",
+                                         "inputRows":  0,
+                                         "matchedRows":  97,
+                                         "excludedRows":  0,
+                                         "parseableToolCalls":  0,
+                                         "streamPreviewRows":  0,
+                                         "errorRows":  0,
+                                         "lengthFinishRows":  0,
+                                         "bytes":  99858
+                                     },
+                                     {
+                                         "file":  "second-story-retry-agent-http-run-window.jsonl",
+                                         "inputRows":  1,
+                                         "matchedRows":  27,
+                                         "excludedRows":  0,
+                                         "parseableToolCalls":  0,
+                                         "streamPreviewRows":  0,
+                                         "errorRows":  0,
+                                         "lengthFinishRows":  0,
+                                         "bytes":  228885
+                                     },
+                                     {
+                                         "file":  "second-story-retry-agent-websocket-matched-rooms.jsonl",
+                                         "inputRows":  0,
+                                         "matchedRows":  97,
+                                         "excludedRows":  0,
+                                         "parseableToolCalls":  0,
+                                         "streamPreviewRows":  0,
+                                         "errorRows":  0,
+                                         "lengthFinishRows":  0,
+                                         "bytes":  99619
+                                     }
+                                 ]
+                 }
+             ],
+    "note":  "Raw snapshots are preserved alongside these report-window and report-room filtered JSONL files. Initial raw provider trace included pre-window and unlinked activity; it is excluded from matched-room evaluation."
+}

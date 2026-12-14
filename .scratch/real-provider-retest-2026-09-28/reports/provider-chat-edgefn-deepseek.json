@@ -1,0 +1,15 @@
+{
+  "host": "api.edgefn.net",
+  "model": "DeepSeek-V4-Flash-0731",
+  "status": 200,
+  "returnedText": true,
+  "finishReason": "stop",
+  "messageFields": [
+    "role",
+    "content",
+    "reasoning_content"
+  ],
+  "messagePreview": "OK",
+  "completionTokens": 22,
+  "error": null
+}

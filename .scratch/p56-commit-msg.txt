@@ -1,0 +1,29 @@
+fix(dossier): 场景名反向包含——唯一短名命中才算（#56）
+
+#53 修「匹配不上不顶别的场景」时留下的已知缺口：房间/查询给的场景名比档案
+场景名**短**（是档案名的子串，如房间「图书馆」⊂ 档案「市立图书馆旧馆」）时
+findScene 不命中，错走「档案未覆盖」回落让 KP 去纠正明明覆盖了的场景。
+
+findScene（单源 rag/dossier/sceneLookup.ts，四个下游零改动受益）匹配优先级：
+
+1. 精确（id/name，大小写不敏感）——现状不动，先短路：精确命中不受反向歧义牵连；
+2. 正向包含（query ⊇ 场景名，最长场景名赢）——现状不动；
+3. 反向包含（新增）：场景名 ⊇ query，且 (a) query 归一化后 ≥2 字符（单字 CJK
+   噪声防护）、(b) 候选场景恰好 1 个（歧义即不认——短名指向多个场景时不是好
+   指称，宁可 miss 让上层走 renderSceneUncovered/renderSceneNotFound 纠正）；
+   反向只对 name 做，不碰 id（id 是不透明标识）；
+4. 都不中 → null：回落语义零变化（#53「不顶别的场景」原样）。
+
+测试（TDD，先红后绿）：
+- dossierSceneMismatch.spec：新增 #56 反向用例组（唯一反向命中=正常注入 /
+  歧义反向→未覆盖回落 / 单字 query→null / 正向优先于反向 / 精确优先于一切）；
+  「别墅→贾司的别墅」既有用例原钉 miss 现状，按新规则改为钉唯一反向命中
+  （原断言注释即预告本票落地时同步口径）；
+- storyDossierService.spec：findScene 门面路径补反向用例（含反向不碰 id）。
+
+渲染/回落文案与 renderSceneUncovered/renderSceneNotFound 逻辑零改动；
+agent/scriptContext.ts 的同色 findScene（ScriptContext 域）不在本票范围。
+
+验收：server vitest 796 passed + 1 skipped（77 文件，基线 791+1skip + 新用例）；
+server/client tsc --noEmit 净（training 的 tsc 报错为基线既有，与本票无关）；
+client 112 / training 48 全绿；e2e dossier.journey 7/7（E2E_PORT=3472）。

@@ -1,0 +1,13 @@
+{
+    "capturedAt":  "2026-09-28T21:06:09.7435511Z",
+    "files":  [
+                  {
+                      "path":  "F:\\zcode-harness\\AI-COC-KP\\.scratch\\real-stories-live-eval-2026-09-29\\commandcode-deepseek-v4.1-flash\\traces\\restarted-indexed-server-20260929-http.jsonl",
+                      "bytesBefore":  5252139
+                  },
+                  {
+                      "path":  "F:\\zcode-harness\\AI-COC-KP\\.scratch\\real-stories-live-eval-2026-09-29\\commandcode-deepseek-v4.1-flash\\traces\\restarted-indexed-server-20260929-ws-frames.jsonl",
+                      "bytesBefore":  317243
+                  }
+              ]
+}

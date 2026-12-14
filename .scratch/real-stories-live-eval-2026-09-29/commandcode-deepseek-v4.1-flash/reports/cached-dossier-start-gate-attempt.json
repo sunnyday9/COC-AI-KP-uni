@@ -1,0 +1,78 @@
+{
+  "startedAt": "2026-09-28T18:31:12.945Z",
+  "provider": "Command Code",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "endpointHost": "api.commandcode.ai",
+  "mockAi": false,
+  "scope": "Two original PDF stories; five live KP actions in solo and alternating two-player rooms, using existing source-derived dossiers after this model failed fresh extraction.",
+  "journeys": {},
+  "storySources": [
+    {
+      "key": "camping-horror",
+      "title": "露营一日的恐惧",
+      "originalPdf": "AI-COC-KP Story Document\\stories\\-营一日的恐怖_20231103.pdf",
+      "sourceFactFile": "scripts\\eval\\ab-facts\\-营一日的恐怖_20231103.json",
+      "cachedDossier": "training\\eval\\dossier-cache\\1\\-营一日的恐怖_20231103_pdf.json",
+      "cachedGaps": "training\\eval\\dossier-cache\\1\\-营一日的恐怖_20231103_pdf.gaps.json",
+      "bytes": 1601920,
+      "storyId": "-营一日的恐怖_20231103.pdf",
+      "ragIndex": {
+        "ok": true,
+        "indexed": 20,
+        "warning": "rerank model prefetch failed: Could not load the \"sharp\" module using the win32-x64 runtime\nPossible solutions:\n- Ensure optional dependencies can be installed:\n    npm install --include=optional sharp\n- Ensure your package manager supports multi-platform installation:\n    See https://sharp.pixelplumbing.com/install#cross-platform\n- Add platform-specific dependencies:\n    npm install --os=win32 --cpu=x64 sharp\n- Consult the installation documentation:\n    See https://sharp.pixelplumbing.com/install"
+      },
+      "dossier": {
+        "provenance": "pre-existing source-derived cache, seeded into isolated test server",
+        "freshGenerationThisRun": false,
+        "cachedGeneratedAt": 1788977569016,
+        "sceneCount": 6,
+        "clueCount": 18,
+        "truthCount": 0,
+        "coveragePct": null,
+        "degraded": false
+      }
+    },
+    {
+      "key": "ignorance-happiness",
+      "title": "无知的幸福",
+      "originalPdf": "AI-COC-KP Story Document\\stories\\无知的幸福_20231101.pdf",
+      "sourceFactFile": "scripts\\eval\\ab-facts\\无知的幸福_20231101.json",
+      "cachedDossier": "training\\eval\\dossier-cache\\1\\无知的幸福_20231101_pdf.json",
+      "cachedGaps": "training\\eval\\dossier-cache\\1\\无知的幸福_20231101_pdf.gaps.json",
+      "bytes": 3045131,
+      "storyId": "无知的幸福_20231101.pdf",
+      "ragIndex": {
+        "ok": true,
+        "indexed": 64,
+        "warning": "rerank model prefetch failed: Could not load the \"sharp\" module using the win32-x64 runtime\nPossible solutions:\n- Ensure optional dependencies can be installed:\n    npm install --include=optional sharp\n- Ensure your package manager supports multi-platform installation:\n    See https://sharp.pixelplumbing.com/install#cross-platform\n- Add platform-specific dependencies:\n    npm install --os=win32 --cpu=x64 sharp\n- Consult the installation documentation:\n    See https://sharp.pixelplumbing.com/install"
+      },
+      "dossier": {
+        "provenance": "pre-existing source-derived cache, seeded into isolated test server",
+        "freshGenerationThisRun": false,
+        "cachedGeneratedAt": 1788957374000,
+        "sceneCount": 20,
+        "clueCount": 62,
+        "truthCount": 3,
+        "coveragePct": null,
+        "degraded": false
+      }
+    }
+  ],
+  "realProvider": true,
+  "users": {
+    "owner": "live_eval_owner_1790620275113",
+    "member": "live_eval_member_1790620275113"
+  },
+  "status": "partial",
+  "storyErrors": [
+    {
+      "story": "camping-horror",
+      "message": "Solo room start failed: HTTP 409 {\"error\":\"该剧本缺少可用的剧透保护锚点，请先重新生成档案后再开局\"}"
+    },
+    {
+      "story": "ignorance-happiness",
+      "message": "Solo room start failed: HTTP 409 {\"error\":\"该剧本缺少可用的剧透保护锚点，请先重新生成档案后再开局\"}"
+    }
+  ],
+  "completedAt": "2026-09-28T18:31:52.455Z"
+}

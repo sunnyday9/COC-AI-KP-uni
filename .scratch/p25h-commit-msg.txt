@@ -1,0 +1,8 @@
+docs(eval): P25 报告并入火焰篇复测数据（第三次房间跑，含注入量实测修复后口径）
+
+- 复测（ab-runtime-p25c.json）：dossier TTFT p50 17.8s / 整回合 p50 50.2s（rag 72.0s）；
+  注入量修复后实测 dossier 538 tok/回合（近似口径）vs rag 7.5k；verify_original 0 次调用。
+- 汇总口径更新：三次房间跑 60 游玩回合零失败；verify_original 合计 1 次 / 查档案工具 20 次；
+  对局内事实问 pooled rag 2.40 vs dossier 1.40（火焰复测 rag 2.0 / dossier 1.2）。
+- 「房内命中率未采到」的如实记录补齐三次原因（捕获代码未就位 / 机器休眠中断 / 零调用）。
+(experiment: dossier-workflow P25h)

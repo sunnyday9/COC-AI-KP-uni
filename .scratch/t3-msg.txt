@@ -1,0 +1,25 @@
+feat(rag): M1-T3 索引编排与 API 断代——只报 scriptId，服务端自读自切自嵌
+
+spec #44 决策 4 / ADR-0007 决策 4。索引从"客户端切好块上传"改为"服务端自读自切"。
+
+- 新增 `server/src/services/indexOrchestration.ts`：读原文（readStoryForRag）→
+  递归切块（M1-T1 chunker，块带字符偏移）→ 逐块嵌入 → 落盘；索引期**预取重排模型**
+  （M1-T2 loadRerankModel），失败只记 warning、索引仍成功。永不抛出。
+- `POST /api/rag/index` 契约收敛为 `{scriptId, storyMeta?}`；响应 `{ok, indexed, error?, warning?}`
+  （indexed = 服务端切块数）。带 chunks 的旧调用被**明确拒绝**（error 说明切块已搬服务端），
+  不做静默降级；缺 scriptId / 故事不可读 / 原文为空 → 明确错误。
+- 断代清理：删除客户端三个切块器（`client/src/services/storyService.ts` 整文件：
+  textToChunks/markdownToChunks/markdownStructuredChunks/fileToChunks/cleanPdfText）；
+  客户端 `indexStory`/`indexStoryForRag` 改为只发 scriptId；`shared/types/bridge.ts`
+  的 RAGIndexParams 去掉 chunks 字段。
+- 调用方同步：e2e 三个 journey（dossier/multiroom/rooms）与 A/B harness（ab-compare）
+  改为只报 scriptId（并删掉 harness 里的 makeChunks）。
+
+**排查记录**：索引链最初写成 `ragService` 的静态导入，把 storyService/vectorStore/
+chunker/reranker 拖进 roomService 的模块图 → 冷启动 +1.1s，撞上 roomTurnContext 的
+`vi.waitFor` 1s 默认超时（1 例失败）。改为索引时动态导入：耗时回到 477ms，8/8 绿。
+
+测试：新增索引编排 6 例（自读自切/偏移落盘/预取失败不致命/缺参失败/空原文/无嵌入兜底）；
+rag 路由测试重写为新契约（含旧 chunks 被拒 + 偏移存在断言）。
+server 614 绿 + client 113 绿、tsc（server+client）净。
+(experiment: dossier-workflow M1-T3)

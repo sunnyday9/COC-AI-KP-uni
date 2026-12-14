@@ -1,0 +1,30 @@
+{
+  "endpointHost": "api.commandcode.ai",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "results": [
+    {
+      "attempt": 1,
+      "status": 200,
+      "contentChars": 0,
+      "error": null
+    },
+    {
+      "attempt": 2,
+      "status": 200,
+      "contentChars": 20,
+      "error": null
+    },
+    {
+      "attempt": 3,
+      "status": 200,
+      "contentChars": 19,
+      "error": null
+    },
+    {
+      "attempt": 4,
+      "status": 200,
+      "contentChars": 0,
+      "error": null
+    }
+  ]
+}

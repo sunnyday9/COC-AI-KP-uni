@@ -1,0 +1,18 @@
+{
+  "startedAt": "2026-09-28T16:37:53.494Z",
+  "provider": "Command Code",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "realStory": "test-agent/fixtures/black-campus.txt",
+  "mockAi": false,
+  "journeys": {},
+  "providerHost": "api.commandcode.ai",
+  "realProvider": true,
+  "storyId": "black-campus.txt",
+  "storyBytes": 6081,
+  "status": "failed",
+  "error": {
+    "name": "Error",
+    "message": "dossier generation failed (200): {\"ok\":false,\"error\":\"batch 1/1: Connection error.\"}"
+  },
+  "completedAt": "2026-09-28T16:38:26.819Z"
+}

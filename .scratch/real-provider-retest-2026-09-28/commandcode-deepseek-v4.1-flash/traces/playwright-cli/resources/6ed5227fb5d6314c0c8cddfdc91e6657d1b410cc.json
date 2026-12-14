@@ -1,0 +1,7 @@
+{
+  "token": "[REDACTED_JWT]",
+  "user": {
+    "id": 1068114,
+    "username": "[TEMP_TEST_USER]"
+  }
+}

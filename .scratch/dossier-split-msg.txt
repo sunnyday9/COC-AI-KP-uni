@@ -1,0 +1,28 @@
+refactor(dossier): 查询核/生成器按重量拆两条 seam——轻消费方不再背 jsdom/pdf-lib 链
+
+storyDossierService（600 行）把「轻查询核」与「重生成器」焊在一个模块，7 处轻
+消费方被迫动态 import 躲重依赖链（sceneLookup/modelGuard 碎片即为此崩出的
++1.1s 冷启动代价）。按依赖重量拆分：
+
+- dossierCore.ts（新）：轻查询核——persist/load/peek/delete/listDossiers（含 #55
+  质量视图 + estimateLegacyCoverage）、dossierGateNotice + 降质文案、内存缓存、
+  buildSceneBlock/coverageHintLine/VERIFY_ORIGINAL_HINT、render* 三文案、
+  findScene（保留对 sceneLookup 的 re-export 形态）、lexicalSearch/tokenize/
+  scoreText、dossierFile/userDir/ensureDir/CACHE_TTL_MS。静态依赖白名单只有
+  fs/path/config/pathSafety/schema/coverageGaps/sceneLookup；deleteDossier 对
+  deleteAnnex 改冷路径动态导入（annex 是重模块，轻核静态图不带它）。
+- dossierGenerate.ts（新）：重生成器——generateDossier/splitStorySections/
+  stripCodeFence/DOSSIER_GEN_* 常量/GenerateResult，静态背 storyService/
+  aiService/annex/prompts 链；生成逻辑一行未改，只搬家。
+- storyDossierService.ts 降为纯 re-export 门面（dossier.routes.ts 的静态门面
+  import 与既有消费方零破坏）。
+- 动态 import 目标迁到轻核：roomService×5、supplementService、scriptContext、
+  originalLookup（静态改 dossierCore）；动态 import 风格保持不变（Mimosa 门禁
+  安全边界）。
+- 同步 4 个 spec 的 vi.mock 目标到 dossierCore（dossierStartGate importOriginal
+  spread、dossierRoom/dossierSceneMismatch/kpWireSampleRoom 全量工厂）——mock
+  路径与代码实际 import 的模块重新对齐，避免 mock 失效假绿。
+- CONTEXT.md「档案（dossier）」词条补模块布局一句。
+
+行为零变化：wire/响应/落盘格式逐字节不变。验证：server vitest 765 passed +
+1 skipped、server/client tsc 净、e2e dossier.journey 7/7。

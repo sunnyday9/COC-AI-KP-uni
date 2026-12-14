@@ -1,0 +1,15 @@
+{
+  "host": "api.commandcode.ai",
+  "model": "gpt-6-sol",
+  "status": 403,
+  "returnedText": false,
+  "finishReason": null,
+  "messageFields": [],
+  "messagePreview": "",
+  "completionTokens": null,
+  "error": {
+    "code": "FORBIDDEN",
+    "type": "permission_error",
+    "message": "MODEL_NOT_IN_PLAN: GPT-6 Sol available in Pro and above plans or extra on demand usage"
+  }
+}

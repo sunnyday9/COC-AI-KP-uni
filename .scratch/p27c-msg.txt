@@ -1,0 +1,5 @@
+chore(eval): P27c ab-compare 捕获预取查证块（rec.prefetched）
+
+wire 采样里 system 消息的「## 原文查证（服务端已自动检索」小节逐回合抠出，
+报告 JSON 可直接统计预取触发率与内容（此前只能靠临时库手动查，且库随 harness 清理）。
+(experiment: dossier-workflow P27c)

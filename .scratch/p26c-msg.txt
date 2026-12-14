@@ -1,0 +1,23 @@
+refactor(dossier): P26c code-review 修复——常量单源/命名对齐/版本戳/死分支/断言加强
+
+Standards + Spec 双轴审查发现的有效项（其余为判断题，已逐条判断）：
+
+Standards：
+- 场景区域常量三处重复（coverageGaps / originalLookup / ab-fallback）→
+  originalLookup 的 ANCHOR_LEAD/ANCHOR_SPAN 改为复用 coverageGaps 的
+  SCENE_REGION_LEAD/SPAN（两处算的是同一个"场景原文区域"，各写一份会静默漂移）。
+- 死分支：closeGap(open ? open.end : b.end) 的 b.end 不可达（closeGap 首行即
+  if (!open) return）→ 改为 if (open) closeGap(open.end)。
+- 死防御：roomService 两处 loadGaps(...).catch(() => null)（loadGaps 内部已吞错）→ 去掉。
+- 命名：SceneCoverage.pct/gapSpans 与 schema.coveragePct/既有 gapCount 方向相反、
+  名称易混 → 改名 coveragePct（与 schema 同向）与 gapCount。
+- 文案单源：三个渲染函数共用引导句提为 VERIFY_ORIGINAL_HINT；用其断言而非字面量。
+
+Spec：
+- gaps.json 缺算法版本标识 → 新增 GAPS_VERSION（1=P22 初版，2=P26a）+
+  persistGaps 自动打戳 + isCurrentGapsVersion（缺字段按 v1）；10 篇缓存档案已重算并打戳。
+- 断言加强：rag「逐字节不变」改为真正的逐字节比对（含占位符往返 + 两分支仅差知识源行）；
+  dossier 规则断言由析取正则改为逐项（人名/地点/时间/数字/必须先调用/禁止凭印象）。
+
+server 全量 561 绿、tsc 净。
+(experiment: dossier-workflow P26c)

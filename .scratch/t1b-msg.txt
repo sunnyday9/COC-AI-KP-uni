@@ -1,0 +1,16 @@
+fix(rag): M1-T1 code-review 修复——过短片段合并按原文区间取（此前丢字符）
+
+审查抓到真 bug（10 秒可复现）：`dropTinySpans` 把过短尾块**拼接**进前一块的 content，
+长度不再与原文对齐 → 末尾兜底按合并后长度重 slice 时把短内容截掉。
+反例：`'甲'×799 + "\n\n短"` → 输出不含"短"。
+
+修：改名 `mergeTinySpans(text, spans, opts)`，合并一律**按原文区间重取**
+（`text.slice(prev.start, s.start + s.content.length)`），首块偏短同理并入后块区间。
+不丢字符、偏移天然可还原。
+
+新增回归 4 例：末块过短不丢内容（3 个反例）/ 首块过短并入后块 /
+全文往返（顺序覆盖原文全部非空白字符）/ 重叠语义钉住（相邻块交叠 0 < x ≤ overlap）。
+
+真实语料验证：档案 scenes 拼接 33k 字符 → 52 块，偏移违规 0，块长 189–898（均值 730）。
+server 596 绿、tsc 净（含 18 例 chunker 测试）。
+(experiment: dossier-workflow M1-T1)

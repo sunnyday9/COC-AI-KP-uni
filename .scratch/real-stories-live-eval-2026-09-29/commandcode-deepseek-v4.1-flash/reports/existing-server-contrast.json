@@ -1,0 +1,19 @@
+{
+  "startedAt": "2026-09-28T20:08:58.840Z",
+  "endpointHost": "api.commandcode.ai",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "results": [
+    {
+      "label": "short-chat",
+      "status": 502,
+      "contentChars": null,
+      "error": "Connection error."
+    },
+    {
+      "label": "exact-query",
+      "status": 502,
+      "contentChars": null,
+      "error": "Connection error."
+    }
+  ]
+}

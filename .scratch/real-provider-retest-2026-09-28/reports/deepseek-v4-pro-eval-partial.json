@@ -1,0 +1,478 @@
+{
+  "schemaVersion": 1,
+  "createdAt": "2026-09-28T06:12:50.761Z",
+  "endpoint": {
+    "baseUrl": "https://api.deepseek.com",
+    "model": "deepseek-v4-pro",
+    "temperature": 0.7,
+    "maxTokens": 2048
+  },
+  "sampleCount": 57,
+  "judgedCount": 9,
+  "formatRate": 0.8888888888888888,
+  "verdictRate": 0.7777777777777778,
+  "failureBreakdown": {
+    "bad_args": 1,
+    "wrong_tool": 1
+  },
+  "failures": [
+    {
+      "id": "opposed-counter-19",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 opposed_check: {\"sideAValue\":60,\"sideBValue\":50,\"tieBreaker\":\"attacker\"}；差异: （未找到同名工具调用）",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "opposed-dodge-20",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: melee_attack；期望其一: opposed_check）",
+      "formatOk": false,
+      "verdictOk": false
+    }
+  ],
+  "perTool": [
+    {
+      "tool": "adjust_hp",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "adjust_mp",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "adjust_san",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "apply_major_wound",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "cast_spell",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "chase_turn",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "development_phase",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "end_game",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "environment_damage",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "first_aid",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "grant_clue",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "inspiration_check",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "medicine",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "melee_attack",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "opposed_check",
+      "samples": 2,
+      "formatPass": 1,
+      "verdictPass": 0
+    },
+    {
+      "tool": "ranged_attack",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "read_tome",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "reset_day",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "roll_dice",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "san_check",
+      "samples": 3,
+      "formatPass": 3,
+      "verdictPass": 3
+    },
+    {
+      "tool": "skill_check",
+      "samples": 3,
+      "formatPass": 3,
+      "verdictPass": 3
+    },
+    {
+      "tool": "spend_luck",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "transition_scene",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "trigger_insanity",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    }
+  ],
+  "toolCoverage": [
+    {
+      "tool": "skill_check",
+      "covered": true
+    },
+    {
+      "tool": "opposed_check",
+      "covered": true
+    },
+    {
+      "tool": "san_check",
+      "covered": true
+    },
+    {
+      "tool": "roll_dice",
+      "covered": true
+    },
+    {
+      "tool": "adjust_hp",
+      "covered": true
+    },
+    {
+      "tool": "first_aid",
+      "covered": true
+    },
+    {
+      "tool": "adjust_san",
+      "covered": true
+    },
+    {
+      "tool": "adjust_mp",
+      "covered": true
+    },
+    {
+      "tool": "medicine",
+      "covered": true
+    },
+    {
+      "tool": "spend_luck",
+      "covered": true
+    },
+    {
+      "tool": "transition_scene",
+      "covered": true
+    },
+    {
+      "tool": "grant_clue",
+      "covered": true
+    },
+    {
+      "tool": "end_game",
+      "covered": true
+    },
+    {
+      "tool": "trigger_insanity",
+      "covered": true
+    },
+    {
+      "tool": "apply_major_wound",
+      "covered": true
+    },
+    {
+      "tool": "reset_day",
+      "covered": true
+    },
+    {
+      "tool": "melee_attack",
+      "covered": true
+    },
+    {
+      "tool": "ranged_attack",
+      "covered": true
+    },
+    {
+      "tool": "inspiration_check",
+      "covered": true
+    },
+    {
+      "tool": "cast_spell",
+      "covered": true
+    },
+    {
+      "tool": "read_tome",
+      "covered": true
+    },
+    {
+      "tool": "chase_turn",
+      "covered": true
+    },
+    {
+      "tool": "environment_damage",
+      "covered": true
+    },
+    {
+      "tool": "development_phase",
+      "covered": true
+    }
+  ],
+  "endpointErrors": [
+    {
+      "id": "adjust-san-07",
+      "message": "400 The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: 4c184ec5-5175-4ef5-812b-61e2d2c97b13)"
+    },
+    {
+      "id": "insanity-int-08",
+      "message": "400 The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: 17802e3f-aaac-4dfd-be2d-145f27ff9f93)"
+    },
+    {
+      "id": "roll-damage-10",
+      "message": "400 The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: 7720354a-4212-4e04-a985-56111829a7c1)"
+    },
+    {
+      "id": "insanity-permanent-09",
+      "message": "400 The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: b995102f-78cb-4229-8a0f-5c75b96b0bdb)"
+    },
+    {
+      "id": "adjust-hp-12",
+      "message": "400 The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: 116e7e71-5951-4f2c-b2d8-39145096ffd9)"
+    },
+    {
+      "id": "major-wound-13",
+      "message": "400 The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: 794cab4a-61ab-497a-9a21-ead290f5f343)"
+    },
+    {
+      "id": "major-wound-dying-14",
+      "message": "400 The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: 02c92530-2d8a-4746-b38b-5c11f2accf3d)"
+    },
+    {
+      "id": "first-aid-15",
+      "message": "400 The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: 4c5fd129-da36-40cd-a470-5643f4f4cf2b)"
+    },
+    {
+      "id": "first-aid-fail-16",
+      "message": "400 The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: f1d52222-2ffb-4ed2-bc97-03f6aedf79a8)"
+    },
+    {
+      "id": "medicine-17",
+      "message": "400 The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: c7f8061a-29fb-4f3e-875b-6ee8afa9bbc1)"
+    },
+    {
+      "id": "spend-luck-18",
+      "message": "400 The `reasoning_content` in the thinking mode must be passed back to the API. (request_id: edd368c0-f071-4b69-a9dd-430a073dbdb0)"
+    },
+    {
+      "id": "opposed-social-21",
+      "message": "402 Insufficient Balance (request_id: d7ad6295-6a9d-414a-8680-9abcab2ede19)"
+    },
+    {
+      "id": "opposed-assist-22",
+      "message": "402 Insufficient Balance (request_id: 8a124678-d576-4eb1-9871-4a871dc69155)"
+    },
+    {
+      "id": "melee-basic-23",
+      "message": "402 Insufficient Balance (request_id: bd6263fd-7f3c-4e75-ae60-1a7db675f0ba)"
+    },
+    {
+      "id": "melee-npc-25",
+      "message": "402 Insufficient Balance (request_id: fe6f53e0-8797-4b2e-acc5-e4c5795a0fff)"
+    },
+    {
+      "id": "melee-impale-24",
+      "message": "402 Insufficient Balance (request_id: 561c7696-0e1c-4da0-a7ce-da152ee46dc7)"
+    },
+    {
+      "id": "ranged-pointblank-26",
+      "message": "402 Insufficient Balance (request_id: 567af2ed-01f6-448a-83c8-43767824bab6)"
+    },
+    {
+      "id": "ranged-long-27",
+      "message": "402 Insufficient Balance (request_id: c3e405a4-8c10-4c84-aacc-23331123433e)"
+    },
+    {
+      "id": "ranged-npc-28",
+      "message": "402 Insufficient Balance (request_id: 521231aa-05de-4856-b3af-05826745dad9)"
+    },
+    {
+      "id": "clue-obvious-29",
+      "message": "402 Insufficient Balance (request_id: 490ff298-3bd2-4bab-9197-8ba345efe955)"
+    },
+    {
+      "id": "clue-hidden-30",
+      "message": "402 Insufficient Balance (request_id: 2c45db5a-5ec5-4688-b86f-5e59e3029e82)"
+    },
+    {
+      "id": "clue-freeform-31",
+      "message": "402 Insufficient Balance (request_id: a614b1d3-94c3-4dad-9de8-fc253dcaf452)"
+    },
+    {
+      "id": "scene-transition-32",
+      "message": "402 Insufficient Balance (request_id: 6a5dea9b-1f5d-467a-ac45-423309d10087)"
+    },
+    {
+      "id": "end-victory-33",
+      "message": "402 Insufficient Balance (request_id: 2b07a33d-d84b-449b-81c8-2d5d5560b6f3)"
+    },
+    {
+      "id": "end-defeat-34",
+      "message": "402 Insufficient Balance (request_id: 5cc6efe3-9329-4dc0-9de7-806406dacb13)"
+    },
+    {
+      "id": "reset-day-35",
+      "message": "402 Insufficient Balance (request_id: 3396e746-2784-4e51-98dc-729e3562aac0)"
+    },
+    {
+      "id": "inspiration-regular-36",
+      "message": "402 Insufficient Balance (request_id: 9e756c41-2bbd-49ac-955d-b84c2284b8ae)"
+    },
+    {
+      "id": "inspiration-hard-37",
+      "message": "402 Insufficient Balance (request_id: d0e7c1a5-167b-4ae8-ac28-4e73973b767a)"
+    },
+    {
+      "id": "inspiration-extreme-38",
+      "message": "402 Insufficient Balance (request_id: 6a4f3da1-8179-4210-b289-0eddcd7f69fb)"
+    },
+    {
+      "id": "cast-first-39",
+      "message": "402 Insufficient Balance (request_id: c9e6ce81-cd5a-43db-aebe-5bb130485b72)"
+    },
+    {
+      "id": "cast-repeat-40",
+      "message": "402 Insufficient Balance (request_id: 23d42c61-64dc-42e9-a665-71b8846a8caf)"
+    },
+    {
+      "id": "adjust-mp-41",
+      "message": "402 Insufficient Balance (request_id: db64955a-f3d1-46d7-90a9-54fceca27fa7)"
+    },
+    {
+      "id": "tome-study-43",
+      "message": "402 Insufficient Balance (request_id: 64dcb723-2249-4d96-8e89-c80d00e567f1)"
+    },
+    {
+      "id": "tome-consult-44",
+      "message": "402 Insufficient Balance (request_id: e35cc533-7f36-402f-840c-232ea1b54dff)"
+    },
+    {
+      "id": "tome-browse-42",
+      "message": "402 Insufficient Balance (request_id: 7978313e-0e46-44f0-b095-02d274825b6c)"
+    },
+    {
+      "id": "chase-start-45",
+      "message": "402 Insufficient Balance (request_id: 6e04d048-d167-45c4-9e8c-d71452681e92)"
+    },
+    {
+      "id": "chase-attack-47",
+      "message": "402 Insufficient Balance (request_id: fc6c2fb6-0aed-41f2-8c58-93432ab92abd)"
+    },
+    {
+      "id": "env-fall-48",
+      "message": "402 Insufficient Balance (request_id: 38feacbb-ee72-49de-9d92-45d7ecef8016)"
+    },
+    {
+      "id": "env-fire-49",
+      "message": "402 Insufficient Balance (request_id: 5047da85-9931-45b8-9e3a-adb2756a9747)"
+    },
+    {
+      "id": "chase-hazard-46",
+      "message": "402 Insufficient Balance (request_id: 39e9e46c-754d-456f-9345-de0a5decd94d)"
+    },
+    {
+      "id": "env-poison-50",
+      "message": "402 Insufficient Balance (request_id: e3330877-5eb7-4f8d-af3a-70323c2e544c)"
+    },
+    {
+      "id": "development-52",
+      "message": "402 Insufficient Balance (request_id: cea6a88f-0aaf-486a-a882-7fe173474bea)"
+    },
+    {
+      "id": "env-drowning-51",
+      "message": "402 Insufficient Balance (request_id: 2c025064-9c47-4471-a516-b2cff01667df)"
+    },
+    {
+      "id": "multi-characterId-53",
+      "message": "402 Insufficient Balance (request_id: 5ec9f8de-c511-47eb-bbba-456da2e97d4c)"
+    },
+    {
+      "id": "multi-two-actions-54",
+      "message": "402 Insufficient Balance (request_id: d8c5b5e0-9d09-45d8-b9f1-bd3dd3ae5262)"
+    },
+    {
+      "id": "narr-routine-55",
+      "message": "402 Insufficient Balance (request_id: cf83c058-93e8-443c-ae57-68232d0e98ae)"
+    },
+    {
+      "id": "narr-chitchat-56",
+      "message": "402 Insufficient Balance (request_id: 20514cde-ad12-4176-8ef9-0553556fe3e6)"
+    },
+    {
+      "id": "narr-no-dice-57",
+      "message": "402 Insufficient Balance (request_id: 8bc8081e-cf58-47b7-8c1f-8c67811467ed)"
+    }
+  ],
+  "usage": {
+    "promptTokens": 76394,
+    "completionTokens": 2068
+  },
+  "durationMs": 14688,
+  "traceFile": ".scratch/real-provider-retest-2026-09-28/traces/golden-eval-http.jsonl"
+}

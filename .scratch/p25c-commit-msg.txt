@@ -1,0 +1,6 @@
+refactor(dossier): P25 查证模型守卫接线（deps.model + -pro 拒绝降级）
+
+assertNonProModel 原为未接线的导出（死代码）。改为 VerifyOriginalDeps.model 可选覆盖
+（透传 chatForRag），入口即守卫：-pro 变体直接降级「未取得」且不发起 LLM 调用——
+铁律 1（任何 model 参数拒绝 -pro）在运行时代码内可执行、可测。新增单测 1 例（26 绿）。
+(experiment: dossier-workflow P25c)

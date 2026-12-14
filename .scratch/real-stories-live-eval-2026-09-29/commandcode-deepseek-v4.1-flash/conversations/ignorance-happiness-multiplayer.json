@@ -1,0 +1,168 @@
+{
+  "story": "ignorance-happiness",
+  "mode": "multiplayer",
+  "roomId": "room_92e3bd7c",
+  "messages": [
+    {
+      "seq": 0,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。",
+      "id": "kp_1790621829688_eilz2l",
+      "at": null,
+      "playerName": null
+    },
+    {
+      "seq": 2,
+      "role": "player",
+      "content": "我先查看二千年桥附近新发现骸骨的河堤、修缮痕迹和流浪汉棚屋，寻找与受害者或记者有关的线索。",
+      "id": "msg_1790621829714_nl48lc",
+      "at": null,
+      "playerName": "live_eval_member_1790621688170"
+    },
+    {
+      "seq": 3,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。",
+      "id": "kp_1790621837539_4ti5pw",
+      "at": null,
+      "playerName": null
+    },
+    {
+      "seq": 4,
+      "role": "player",
+      "content": "我去久留米警察署找时村警部，询问新明纱叶案的旧调查、记者西莲寺敬文失踪案，以及市长一家遇害案之间有没有关联。",
+      "id": "msg_1790621837585_utsexk",
+      "at": null,
+      "playerName": "live_eval_owner_1790621688170"
+    },
+    {
+      "seq": 5,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。",
+      "id": "kp_1790621845406_5so5xl",
+      "at": null,
+      "playerName": null
+    },
+    {
+      "seq": 6,
+      "role": "player",
+      "content": "我调查西莲寺敬文的公寓和新闻社工位，查看他失踪前留下的调查记录、录音和跟踪对象。",
+      "id": "msg_1790621845451_unmj5a",
+      "at": null,
+      "playerName": "live_eval_member_1790621688170"
+    },
+    {
+      "seq": 7,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。",
+      "id": "kp_1790621853402_vkoqtj",
+      "at": null,
+      "playerName": null
+    },
+    {
+      "seq": 8,
+      "role": "player",
+      "content": "我沿着记者留下的线索调查天诚生物研究中心，核实“幸福计划”的真实用途和大楼不对外公开的地下结构。",
+      "id": "msg_1790621853439_wlqy6i",
+      "at": null,
+      "playerName": "live_eval_owner_1790621688170"
+    },
+    {
+      "seq": 9,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。",
+      "id": "kp_1790621861411_glvlt5",
+      "at": null,
+      "playerName": null
+    },
+    {
+      "seq": 10,
+      "role": "player",
+      "content": "如果已经找到进入实验区的线索，我继续前往地下研究室寻找西莲寺和市长一家的证据，并优先保护幸存者、应对异常生物。",
+      "id": "msg_1790621861500_dbx5d0",
+      "at": null,
+      "playerName": "live_eval_member_1790621688170"
+    },
+    {
+      "seq": 11,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。",
+      "id": "kp_1790621869372_b5o7pb",
+      "at": null,
+      "playerName": null
+    }
+  ],
+  "persistedMessages": [
+    {
+      "id": "kp_1790621829688_eilz2l",
+      "timestamp": 1790621829688,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+    },
+    {
+      "id": "msg_1790621829714_nl48lc",
+      "timestamp": 1790621829714,
+      "role": "player",
+      "playerName": "live_eval_member_1790621688170",
+      "content": "我先查看二千年桥附近新发现骸骨的河堤、修缮痕迹和流浪汉棚屋，寻找与受害者或记者有关的线索。"
+    },
+    {
+      "id": "kp_1790621837539_4ti5pw",
+      "timestamp": 1790621837539,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+    },
+    {
+      "id": "msg_1790621837585_utsexk",
+      "timestamp": 1790621837585,
+      "role": "player",
+      "playerName": "live_eval_owner_1790621688170",
+      "content": "我去久留米警察署找时村警部，询问新明纱叶案的旧调查、记者西莲寺敬文失踪案，以及市长一家遇害案之间有没有关联。"
+    },
+    {
+      "id": "kp_1790621845406_5so5xl",
+      "timestamp": 1790621845406,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+    },
+    {
+      "id": "msg_1790621845451_unmj5a",
+      "timestamp": 1790621845451,
+      "role": "player",
+      "playerName": "live_eval_member_1790621688170",
+      "content": "我调查西莲寺敬文的公寓和新闻社工位，查看他失踪前留下的调查记录、录音和跟踪对象。"
+    },
+    {
+      "id": "kp_1790621853402_vkoqtj",
+      "timestamp": 1790621853402,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+    },
+    {
+      "id": "msg_1790621853439_wlqy6i",
+      "timestamp": 1790621853439,
+      "role": "player",
+      "playerName": "live_eval_owner_1790621688170",
+      "content": "我沿着记者留下的线索调查天诚生物研究中心，核实“幸福计划”的真实用途和大楼不对外公开的地下结构。"
+    },
+    {
+      "id": "kp_1790621861411_glvlt5",
+      "timestamp": 1790621861411,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+    },
+    {
+      "id": "msg_1790621861500_dbx5d0",
+      "timestamp": 1790621861500,
+      "role": "player",
+      "playerName": "live_eval_member_1790621688170",
+      "content": "如果已经找到进入实验区的线索，我继续前往地下研究室寻找西莲寺和市长一家的证据，并优先保护幸存者、应对异常生物。"
+    },
+    {
+      "id": "kp_1790621869372_b5o7pb",
+      "timestamp": 1790621869372,
+      "role": "kp",
+      "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+fix(dossier): P25 查证子调用 max_tokens 1200→4000 + 截断 JSON 字段抠取
+
+首轮离线实测暴露：推理模型（mimo-v2.5）reasoning 吃光 1200 output budget →
+2/5 空响应、1/5 JSON 截断（截断 JSON 被当整段结论回填 KP）。修：
+- ASK_MAX_TOKENS=4000（与环境情报一致：LLM 调用 max_tokens 必须充足）
+- parseAnswer 增加字段抠取（正则取 answer/quote，含转义还原）；
+  只剩 JSON 骨架 → 视为未作答走降级而非回填 JSON；长散文前缀兜底保留
+
+单测 24 绿（新增截断 JSON / JSON 骨架两例）。
+(experiment: dossier-workflow P25a)

@@ -1,0 +1,22 @@
+docs(adr): ADR-0007 知识供给双轨——档案为权威框架，标准 RAG 只作纹理补充
+
+两轮 grilling（Q1–Q17 全收敛）的决策落档：
+
+- 双轨分工：档案 = 权威框架（场景/线索/NPC/真相），事实以档案/查证为准；
+  RAG = 纹理补充（描写/措辞/数字），不担事实权威。
+- 标准管线：递归语义分块（标题→段落→句末，~800 字符/重叠 100，服务端执行）
+  → 本地嵌入 → top10 → 本地 cross-encoder rerank → top3 注入（独立小节 ≤1.6k 字符）。
+- 放弃 GraphRAG 并删干净（索引期建图 + 查询期无上限扩展均无消费方）；
+  rag workflow 保留但改用标准 RAG 作对照。
+- 场景归属在查询期用 coverageGaps 锚点现算（块只存字符偏移）——索引与档案生成解耦。
+- 剧透：跨场景块 ≤1 条带标注；与 truths[].revealScene 锚点相交的块直接丢弃。
+- rerank 选型 onnx-community/bge-reranker-base-ONNX（q8，279MB）+ 必须 sigmoid 取 logit
+  （pipeline text-classification 单 logit softmax 恒为 1.0 的静默失效坑）；索引时预取模型，
+  缺失降级纯余弦 top3。
+- query = 场景名 + 玩家合并发言（规则清洗）；仅检索最高分低于阈值时做一次 LLM 改写重检。
+- P27 预取（verify_original）保留为事实层深挖，M1 后按数据复议。
+- 验收：事实问答 5 问 judge（保连续性）+ 新增纹理 rubric + 延迟不得超过 rag 房。
+
+CONTEXT.md 补 4 词条（档案 / 原文查证 / 检索补充层 / 场景归属）+ 不重议决策；
+grilling 状态档（.scratch/rag-simplification-grill-state.md）同步两轮问答与侦查事实。
+(experiment: dossier-workflow P28-grill)

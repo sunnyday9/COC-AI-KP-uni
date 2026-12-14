@@ -1,0 +1,8 @@
+{
+  "endpoint": "https://api.commandcode.ai/provider/v1/chat/completions",
+  "status": 200,
+  "model": "deepseek/deepseek-v4.1-flash",
+  "contentChars": 0,
+  "output": "",
+  "error": null
+}

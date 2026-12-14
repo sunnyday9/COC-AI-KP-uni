@@ -1,0 +1,2 @@
+docs(dossier): P25 deps.budget 注释改正（定位预算，非读取开关）
+(experiment: dossier-workflow P25f)

@@ -1,0 +1,273 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>架构走查 · 第 3 轮（deepening 复扫 · 收敛验证）— AI-COC-KP @ 6e86b36</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<script>mermaid.initialize({ startOnLoad: true, theme: 'dark', themeVariables: { fontFamily: 'ui-sans-serif, system-ui' } });</script>
+<style>
+  body { background:#0b0e14; color:#d7dde8; font-family: ui-sans-serif, system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; }
+  .card { background:#12161f; border:1px solid #232a38; border-radius:14px; }
+  .mono { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; }
+  .badge { display:inline-block; padding:2px 10px; border-radius:9999px; font-size:12px; font-weight:700; letter-spacing:.5px; }
+  .strong { background:#1d4ed8; color:#fff; }
+  .worth  { background:#92400e; color:#fde68a; }
+  .notw   { background:#374151; color:#9ca3af; }
+  .diag { background:#0d1017; border:1px dashed #2c3446; border-radius:10px; padding:12px; font-family: ui-monospace, Consolas, monospace; font-size:12px; line-height:1.5; white-space:pre; overflow-x:auto; color:#a8b3c7; }
+  .hl { color:#7dd3fc; } .dead { color:#f87171; } .live { color:#4ade80; } .dim { color:#64748b; }
+  h2 { letter-spacing:.5px; }
+</style>
+</head>
+<body class="max-w-5xl mx-auto px-6 py-10">
+
+<header class="mb-10">
+  <p class="text-sm text-slate-500 mono">improve-codebase-architecture · round 3 · HEAD 6e86b36 · main</p>
+  <h1 class="text-3xl font-bold mt-1 text-slate-100">架构走查 · 第 3 轮 — deepening 复扫与收敛验证</h1>
+  <p class="mt-3 text-slate-400 text-sm leading-relaxed">
+    范围：server/ client/ training/ shared/ e2e/ scripts/（忽略 .scratch、node_modules、dist、original/）。
+    本轮方法：五条上票留档线索逐条证伪 + 全仓 fresh grep 死代码（导入图脚本）+ 重复模式探针 + 近 60 commit 热点加权。
+    背景：R1/R2 共 17 刀（#57–#73 全关，CI 绿）。基线实测：server <span class="mono">798 passed + 1 skipped</span>（本轮实跑确认）/ client 107 / training 50。
+  </p>
+  <p class="mt-2 text-slate-500 text-sm">结论速览：<span class="badge strong">Strong ×1</span> <span class="badge worth">Worth exploring ×4</span> <span class="badge notw">不值得 ×7（列明排除理由）</span> — 较 R1/R2 票数与体量显著下降，趋势收敛但未归零。</p>
+</header>
+
+<!-- ═══════════════ S1 ═══════════════ -->
+<section class="card p-6 mb-8">
+  <div class="flex items-center gap-3 mb-4">
+    <span class="badge strong">Strong</span>
+    <h2 class="text-xl font-bold text-slate-100">S1 · 死类型链清除：3 个孤儿类型 + client/src/types 门面层（5 文件）+ 死查证工厂</h2>
+  </div>
+
+  <p class="text-sm text-slate-400 mb-3"><b class="text-slate-300">Files：</b>
+    <span class="mono text-xs">shared/types/storyContext.ts</span>（34 行）·
+    <span class="mono text-xs">shared/types/ending.ts</span>（30 行）·
+    <span class="mono text-xs">shared/types/script.ts</span>（12 行）·
+    <span class="mono text-xs">client/src/types/{storyContext,ending,script}.ts</span>（死门面）·
+    <span class="mono text-xs">client/src/types/{character,game}.ts</span>（半活门面）·
+    <span class="mono text-xs">server/src/rag/dossier/dossierLookupTools.ts:43</span>
+  </p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-3"><b>Problem（证据）：</b>#73 留档线索证实并升级。
+    <span class="mono text-xs">shared/types/storyContext.ts</span> 文件头自述「sent to the KP LangGraph <b>(Electron)</b>」——全仓唯一引用者是同样零消费者的 re-export 门面；
+    <span class="mono text-xs">EndingState/GameOutcome</span> 除本体与死门面外<b>全仓零引用</b>（game-end 页面的结局形态另有实现）；
+    <span class="mono text-xs">script.ts</span> 12 行同样只剩死门面。
+    更深一层：client/src/types 门面层呈<b>双轨分裂</b>——同一类型 <span class="mono text-xs">Message</span> 在 roomStore 直连 <span class="mono text-xs">shared/types/game</span>，而 6 个 game 组件走门面 <span class="mono text-xs">../types/game</span>；<span class="mono text-xs">COCCharacterSheet</span> 同理（3 直连 vs 1 门面）。另发现 dossierLookupTools 的 <span class="mono text-xs">buildStoryLookup</span> 静态工厂零消费者（测试只测 turnKnowledge 的动态 import 版），其「workflow 门」判定与 turnKnowledge.ts:341 逐字重复。
+  </p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-3"><b>Solution：</b>纯删除 3 个孤儿类型 + 3 个死门面 + 死工厂导出（约 8 文件 ≈130 行）；2 个半活门面的 7 处 import 改直连 <span class="mono text-xs">shared/types/*</span> 后删除整个 client/src/types/ 目录——「shared/types 直连」成为唯一导入风格。与 ONBOARDING-GUIDE:145 的 types 清单同步（见 W4）。</p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-4"><b>Benefits：</b>deletion test 直接通过——删掉后复杂度<b>消失而非转移</b>（纯 pass-through 门面）。类型面的 seam 归一后，「一个类型一条 import 路径」恢复不变式；AI 导航不再被假门面误导。延续 #71（孤儿模块四件套）同一性质的收尾，无运行时行为变化。</p>
+
+  <div class="grid md:grid-cols-2 gap-4">
+    <div>
+      <p class="text-xs text-slate-500 mb-1 font-bold">BEFORE — 双轨死链</p>
+      <div class="diag"><span class="dead">shared/types/storyContext.ts  (孤儿)</span>
+<span class="dead">        ↑ 唯一引用</span>
+<span class="dead">client/src/types/storyContext.ts  (零消费者)</span>
+
+<span class="live">roomStore.ts ──→ shared/types/game</span>   <span class="dim">(直连)</span>
+<span class="live">6 个 game 组件 ──→ client/src/types/game</span> <span class="dim">(门面)</span>
+<span class="dim">        └──→ shared/types/game  (同一类型两条路)</span>
+
+<span class="dead">dossierLookupTools.buildStoryLookup  (零消费)</span>
+<span class="dim">turnKnowledge.buildStoryLookup  (活·门判定逐字重复)</span></div>
+    </div>
+    <div>
+      <p class="text-xs text-slate-500 mb-1 font-bold">AFTER — 单一 import seam</p>
+      <div class="diag"><span class="live">client 组件/stores ──→ shared/types/*  (唯一路径)</span>
+
+<span class="dim">client/src/types/  → 已删除 (5 文件)</span>
+<span class="dim">storyContext/ending/script → 已删除 (3 文件)</span>
+
+<span class="live">turnKnowledge.buildStoryLookup  (门判定单源)</span>
+<span class="dim">dossierLookupTools: 只导出 runStoryLookup 执行器</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════ W1 ═══════════════ -->
+<section class="card p-6 mb-8">
+  <div class="flex items-center gap-3 mb-4">
+    <span class="badge worth">Worth exploring</span>
+    <h2 class="text-xl font-bold text-slate-100">W1 · 「wire 回填形态」双实现：kpTurnService 私有格式化 vs distill replay 逐字副本</h2>
+  </div>
+
+  <p class="text-sm text-slate-400 mb-3"><b class="text-slate-300">Files：</b>
+    <span class="mono text-xs">server/src/services/kpTurnService.ts:30-63</span>（私有 MAX_TOOL_ITERATIONS=8 / MAX_TOOL_RESULT_CHARS=600 / MAX_TOOL_RESULT_SUMMARY_CHARS=120 + truncate/summarize）·
+    <span class="mono text-xs">training/src/distill/replay.ts:38+</span>（逐字副本）·
+    <span class="mono text-xs">training/src/distill/filter.ts:19</span>（TOOL_LOOP_MAX=8 第二份）
+  </p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-3"><b>Problem：</b>蒸馏管线的核心契约是「线上同形态回填」（CONTEXT.md：教师重放按线上形态）。当前该形态由<b>两份人肉锚定</b>的实现维持：replay.ts 头注释自述「这两个函数在 kpTurnService 内私有且其模块拖 agent/db 运行时栈不可离线 import，按 request.ts『最小复制 + 来源锚定』先例逐字复制」。但这个阻塞理由已经失效——<b>replay.ts 本身已经直接 import</b> <span class="mono text-xs">kpPromptService / orchestrator / toolContextFactory / characterMutators</span> 四个 server 产品模块（corpus.ts 同样 import chunker / supplementAssembly / promptMarkers）。kpTurnService 改截断阈值或循环上限时，distill 副本<b>静默漂移</b>，SFT 语料与线上 wire 形态脱钩且无任何告警。</p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-3"><b>Solution：</b>把 truncateToolResult / summarizeToolResult + 三个常量抽为零依赖叶子模块（如 <span class="mono text-xs">server/src/services/toolResultFormat.ts</span>；不给 shared——DEVELOPMENT-LOG:289 已裁决这些是 server implementation 细节）。kpTurnService 与 distill replay 均改为 import，两份副本删除。循环上限（8）是否随迁单独评审。</p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-4"><b>Benefits：</b>「线上同形态」从注释承诺变成 import 保证——<b>locality</b>：改一处即两处生效；<b>leverage</b>：格式化逻辑一份实现同时服务产品回合管线与 SFT 数据管线。测试上，叶子模块可直测，distill 现测可继续过 interface 验证。</p>
+
+  <div class="grid md:grid-cols-2 gap-4">
+    <div>
+      <p class="text-xs text-slate-500 mb-1 font-bold">BEFORE — 人肉锚定的镜像</p>
+      <div class="diag"><span class="live">kpTurnService.ts</span>  <span class="dim">(私有)</span>
+  <span class="hl">MAX_TOOL_RESULT_CHARS = 600</span>
+  <span class="hl">truncate/summarize …</span>
+       <span class="dim">│ 不可 import（拖运行时栈）</span>
+       <span class="dim">▼  逐字复制 + 注释锚定</span>
+<span class="dead">distill/replay.ts  副本(600/120)  ← 漂移即静默</span>
+<span class="dead">distill/types.ts   TOOL_LOOP_MAX=8 第二份</span></div>
+    </div>
+    <div>
+      <p class="text-xs text-slate-500 mb-1 font-bold">AFTER — 叶子模块单源</p>
+      <div class="diag"><span class="hl">toolResultFormat.ts  (零依赖叶子)</span>
+   <span class="dim">▲            ▲</span>
+<span class="live">kpTurnService</span>  <span class="live">distill/replay</span>
+   <span class="dim">import = 形态契约自动同源</span>
+<span class="dim">副本删除，改值即编译期传播</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════ W2 ═══════════════ -->
+<section class="card p-6 mb-8">
+  <div class="flex items-center gap-3 mb-4">
+    <span class="badge worth">Worth exploring</span>
+    <h2 class="text-xl font-bold text-slate-100">W2 · scriptService / storyService 孪生文件基座：路径安全 + 存量导入骨架 ×2</h2>
+  </div>
+
+  <p class="text-sm text-slate-400 mb-3"><b class="text-slate-300">Files：</b>
+    <span class="mono text-xs">server/src/services/scriptService.ts</span>（202 行）·
+    <span class="mono text-xs">server/src/services/storyService.ts</span>（280 行）·
+    收编落点 <span class="mono text-xs">server/src/utils/fileNames.ts</span>（已是文件名安全单源）
+  </p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-3"><b>Problem（证据）：</b>三个函数在两个 service 各有一份：<span class="mono text-xs">assertStoredFilePath</span>（同一条 <span class="mono">/^[a-zA-Z0-9-]+(\.[a-zA-Z0-9]+)?$/</span> 白名单正则，仅错误文案不同）、<span class="mono text-xs">generateFilePath</span>（仅默认扩展名 .json vs .txt 不同）、<span class="mono text-xs">importLegacyFile</span>（同骨架：legacy 文件名守卫 + uuid 文件名排除 + ensureDir + resolveFileInDir + 读文件 + DB 插入，仅表名/目录/类型谓词不同）。这仨共同维护的是 D-09 不变量（外部 id 只进 DB、fs 用 uuid 文件名）——安全关键判定目前靠<b>两份手抄保持同步</b>。</p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-3"><b>Solution：</b><span class="mono text-xs">generateFilePath / assertStoredFilePath</span> 收编进 <span class="mono text-xs">utils/fileNames.ts</span>（错误文案参数化）；<span class="mono text-xs">importLegacyFile</span> 骨架抽为参数化 helper（dir / 类型谓词 / 落表回调注入）。两个消费者 = two adapters，是真 seam 而非假想 seam。</p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-4"><b>Benefits：</b>D-09 安全红线的判定从两处收敛一处——路径穿越防御的正则改动未来只可能漏改一处而不是两处。两 service 仍是房间域之外的独立 module，interface 不变。</p>
+
+  <div class="grid md:grid-cols-2 gap-4">
+    <div>
+      <p class="text-xs text-slate-500 mb-1 font-bold">BEFORE — 安全判定两份手抄</p>
+      <div class="diag"><span class="live">scriptService</span>          <span class="live">storyService</span>
+ <span class="hl">assertStoredFilePath</span>     <span class="hl">assertStoredFilePath</span>  <span class="dim">(同正则)</span>
+ <span class="hl">generateFilePath</span>         <span class="hl">generateFilePath</span>      <span class="dim">(.json/.txt)</span>
+ <span class="hl">importLegacyFile</span>         <span class="hl">importLegacyFile</span>      <span class="dim">(同骨架)</span>
+ <span class="dim">D-09 不变量 ×2 份维护</span></div>
+    </div>
+    <div>
+      <p class="text-xs text-slate-500 mb-1 font-bold">AFTER — fileNames.ts 收编</p>
+      <div class="diag"><span class="hl">utils/fileNames.ts</span>
+  <span class="dim">+ generateFilePath</span>
+  <span class="dim">+ assertStoredFilePath</span>
+  <span class="dim">+ importLegacyFile 骨架</span>
+   <span class="dim">▲</span>
+<span class="live">scriptService</span>  <span class="live">storyService</span>
+ <span class="dim">仅保留各自 DB/目录差异</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════════ W3 ═══════════════ -->
+<section class="card p-6 mb-8">
+  <div class="flex items-center gap-3 mb-4">
+    <span class="badge worth">Worth exploring</span>
+    <h2 class="text-xl font-bold text-slate-100">W3 · roomService 两回合入口的微重复：RoomStoryContext 三键字面量 ×2 + kp_chunk lambda ×2</h2>
+  </div>
+
+  <p class="text-sm text-slate-400 mb-3"><b class="text-slate-300">Files：</b><span class="mono text-xs">server/src/services/roomService.ts:478 / :692</span>（flushTurn 与 runOpeningTurn）</p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-3"><b>Problem（证据）：</b>#73 留档线索证实。两个回合入口各自内联 <span class="mono">this.storyId ? { scriptId: this.storyId, sceneId: this.scene ?? undefined, workflow: this.workflow } : null</span>——RoomStoryContext（房间→KP 回合 seam 的具名形态）的构造逻辑两份；顺带 <span class="mono">(chunk) => { if (isKpChunkStreamEnabled() && chunk) this.emit({type:'kp_chunk',…}) }</span> 的 lambda 也逐字 ×2。RoomStoryContext 若加字段（如开启场景锚点透传），两处同步漏一处即开局与玩家回合行为分叉。</p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-3"><b>Solution：</b>私有 <span class="mono text-xs">roomStoryContext()</span> 与 <span class="mono text-xs">emitKpChunk(chunk)</span> 两个私有方法收编。上票（#73）明确把运行时改动划界外，本轮属可收编项；改动 ≤10 行、语义等价。</p>
+
+  <p class="text-sm text-slate-300 mb-4"><b>Benefits：</b>房间→KP 回合 seam 的构造点单源化；体量小，适合与任意一张运行时票搭车，不值得单开大票。</p>
+
+  <div class="grid md:grid-cols-2 gap-4">
+    <div class="diag"><span class="dim">flushTurn()</span>
+  <span class="dead">{ scriptId, sceneId, workflow } 字面量</span>
+  <span class="dead">(chunk) => kp_chunk emit</span>
+<span class="dim">runOpeningTurn()</span>
+  <span class="dead">{ scriptId, sceneId, workflow } 字面量</span>
+  <span class="dead">(chunk) => kp_chunk emit</span></div>
+    <div class="diag"><span class="hl">private roomStoryContext()</span>
+<span class="hl">private emitKpChunk(chunk)</span>
+  <span class="dim">▲           ▲</span>
+<span class="live">flushTurn   runOpeningTurn</span>
+ <span class="dim">加字段只改一处</span></div>
+  </div>
+</section>
+
+<!-- ═══════════════ W4 ═══════════════ -->
+<section class="card p-6 mb-8">
+  <div class="flex items-center gap-3 mb-4">
+    <span class="badge worth">Worth exploring</span>
+    <h2 class="text-xl font-bold text-slate-100">W4 · 文档对现实漂移三处（误导 onboarding / AI 导航）</h2>
+  </div>
+
+  <p class="text-sm text-slate-400 mb-3"><b class="text-slate-300">Files：</b><span class="mono text-xs">README.md:112 / :60-70</span> · <span class="mono text-xs">docs/ONBOARDING-GUIDE.md:130 / :142 / :145</span></p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-3"><b>Problem（逐条实测）：</b>
+    ① README:112 写「server <b>804</b>+1skip」——本轮实跑 vitest 权威结果 <b>798 passed + 1 skipped</b>；git 取证显示该数字是 #68（4bb3eb0）写入时即错（其后 server spec 零增删）。
+    ② README 目录结构树<b>缺 training/ 行</b>（测试段落却写 training 50），e2e 行只列 3 个 journey、漏 dossier（实有 4 个，CI 4 项）。
+    ③ ONBOARDING-GUIDE:142 目录树仍列 <span class="mono text-xs">healingRules</span>——#71 已删该文件，<span class="mono text-xs">shared/coc/</span> 实际只剩 5 文件；:145 的 shared/types 清单含 3 个本轮证实孤儿（S1 落地后需同步）；:130 服务清单把 kpAgentService 与生产服务并列而未标注「零生产调用方、test harness」定调（#72 头注释与 DEVELOPMENT-LOG:344 均已明确）。
+  </p>
+
+  <p class="text-sm text-slate-300 leading-relaxed mb-4"><b>Solution：</b>一张小文档票：修 README 计数与两棵目录树；ONBOARDING 树删 healingRules、types 清单随 S1 同步、kpAgentService 加 harness 标注。README:「eval/ 游离 tsconfig」声明经核实已被 #68 清掉，无需再修。</p>
+
+  <div class="diag">README:112   <span class="dead">server 804+1skip</span>      → <span class="live">server 798+1skip (实测)</span>
+README 目录树 <span class="dead">缺 training/ · e2e 缺 dossier</span> → <span class="live">补齐两行</span>
+ONBOARDING:142 <span class="dead">healingRules（文件已不存在）</span> → <span class="live">删该词</span>
+ONBOARDING:130 <span class="dead">kpAgentService 与生产服务并列</span> → <span class="live">标注 test harness 定调</span></div>
+</section>
+
+<!-- ═══════════════ 不值得 ═══════════════ -->
+<section class="card p-6 mb-8">
+  <div class="flex items-center gap-3 mb-4">
+    <span class="badge notw">Not worth it</span>
+    <h2 class="text-xl font-bold text-slate-100">核查过但不立项（防未来复扫回锅）</h2>
+  </div>
+  <ul class="text-sm text-slate-400 space-y-2 leading-relaxed">
+    <li>· <span class="mono text-xs">isForceToolCall ×2</span>（kpAgentService + mockAi，两个 test-harness 文件间的小助手）——都在 harness 角落，收编无 locality 收益。</li>
+    <li>· <span class="mono text-xs">isRecord / ensureDir / cacheKey</span> 同名小助手散布——3 行级 helper，收编只增接面。</li>
+    <li>· <span class="mono text-xs">findScene ×2 域</span>（agent/scriptContext vs 档案域 sceneLookup）——同名不同义：数据形态（ScriptContext scenes vs StoryDossier scenes）与匹配语义（无「最长场景名赢」反歧义）均不同，dossier 域内部已单源（dossierCore 委托 sceneLookup）。非漂移。</li>
+    <li>· <span class="mono text-xs">TOOL_NAMES</span> 每 handler 自有一份——handler 拥有自己的工具名单是好的 locality，不该上收。</li>
+    <li>· promptMarkers 标记常量——#63 修的「显式接口」完好：ab-compare.mjs 经 Node type stripping 直接 import <span class="mono text-xs">promptMarkers.ts</span>，无硬编码绕过。</li>
+    <li>· client 协议常量——<span class="mono text-xs">services/ai/types.ts</span> 是对 shared/constants/providers.ts 的正经 re-export 门面（有消费面、有契约注释），非死面非重复。</li>
+    <li>· solo / multi 双游戏页（game/index.vue 751 行 vs rooms/room.vue 1074 行）——零共享顶层函数，深度逻辑已收 roomStore（RoomClient 视图模型），页面层差异是产品形态差异而非 shallow 重复。</li>
+  </ul>
+</section>
+
+<!-- ═══════════════ 线索裁决 ═══════════════ -->
+<section class="card p-6 mb-8">
+  <h2 class="text-xl font-bold text-slate-100 mb-4">上票留档线索裁决（5/5 有结论）</h2>
+  <div class="overflow-x-auto">
+  <table class="w-full text-sm text-slate-300">
+    <thead><tr class="text-left text-slate-500 border-b border-slate-700"><th class="py-2 pr-4">线索</th><th class="py-2 pr-4">裁决</th><th class="py-2">去向</th></tr></thead>
+    <tbody class="align-top">
+      <tr class="border-b border-slate-800"><td class="py-2 pr-4">① shared/types/storyContext 孤儿类型</td><td class="py-2 pr-4"><b class="text-emerald-400">证实并升级</b>：不止一个——ending/script 同为孤儿；client/src/types 5 门面 3 死 2 半活双轨</td><td class="py-2">S1（Strong）</td></tr>
+      <tr class="border-b border-slate-800"><td class="py-2 pr-4">② ONBOARDING-GUIDE:142 healingRules</td><td class="py-2 pr-4"><b class="text-emerald-400">证实</b>：文件不存在（#71 已删），:145 还列着孤儿 types</td><td class="py-2">W4</td></tr>
+      <tr class="border-b border-slate-800"><td class="py-2 pr-4">③ README 计数 21vs23 / eval tsconfig 声明</td><td class="py-2 pr-4"><b class="text-amber-400">部分证实</b>：eval 声明已被 #68 清掉；计数问题仍在但换了形态——#68 写入的 804 实测为 798+1skip（写入时即错）</td><td class="py-2">W4</td></tr>
+      <tr class="border-b border-slate-800"><td class="py-2 pr-4">④ roomService 三键字面量 ×2</td><td class="py-2 pr-4"><b class="text-emerald-400">证实</b>：478/692 逐字重复，另带 kp_chunk lambda ×2</td><td class="py-2">W3</td></tr>
+      <tr><td class="py-2 pr-4">⑤ kpAgentService harness 定调 vs DEVELOPMENT-LOG</td><td class="py-2 pr-4"><b class="text-sky-400">一致</b>：DEVELOPMENT-LOG:344 与 #72 头注释同口径（「零生产调用方，作 mockAi/messages spec 测试 harness」），无需动作</td><td class="py-2">不立项</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<!-- ═══════════════ Top recommendation ═══════════════ -->
+<section class="card p-6 mb-4 border-blue-900/60">
+  <h2 class="text-xl font-bold text-blue-300 mb-3">Top recommendation — S1</h2>
+  <p class="text-sm text-slate-300 leading-relaxed">
+    S1 是本轮唯一 Strong：全仓零引用已逐个 grep 证实、删除后复杂度消失（通过 deletion test）、与 #71 同性质同风险等级（纯类型/死导出，运行时零变更）、顺带消灭「同一类型两条 import 路」的 seam 分裂，并解锁 W4 的文档同步。
+    若只做一张票：S1（含 client/src/types 目录整体退役 + 7 处 import 改直连 + dossierLookupTools 死工厂删除），W4 的文档两行随之搭车。
+    W1 是下一优先：它把蒸馏管线最值钱的「线上同形态」契约从注释承诺变成 import 保证——但动 kpTurnService（热点文件，近 60 commit 改动 15 次），值得单独一张票谨慎做。
+  </p>
+  <p class="text-sm text-slate-500 mt-3">收敛判定：R3 候选 5 条（1 Strong + 4 WE）对比 R1/R2 的 17 刀，体量与风险全面收窄，残留均为小票或文档票——<b>趋势收敛、未归零</b>；预计再一轮（S1+W4+微票搭车）后可达「0 条」。</p>
+</section>
+
+<footer class="text-xs text-slate-600 pb-8 mono">AI-COC-KP · architecture review round 3 · generated 2026-09-13 · evidence: vitest 实跑 798+1skip / git log -L / 全仓 grep + 导入图脚本 .scratch/scan-orphans.cjs</footer>
+
+</body>
+</html>

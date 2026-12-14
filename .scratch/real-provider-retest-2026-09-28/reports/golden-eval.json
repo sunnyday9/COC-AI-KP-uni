@@ -1,0 +1,430 @@
+{
+  "schemaVersion": 1,
+  "createdAt": "2026-09-28T06:37:57.865Z",
+  "endpoint": {
+    "baseUrl": "https://api.edgefn.net/v1",
+    "model": "DeepSeek-V4-Flash-0731",
+    "temperature": 0.7,
+    "maxTokens": 2048
+  },
+  "sampleCount": 57,
+  "judgedCount": 57,
+  "formatRate": 0.7543859649122807,
+  "verdictRate": 0.6140350877192983,
+  "failureBreakdown": {
+    "bad_args": 8,
+    "wrong_tool": 7,
+    "no_tool_call": 5,
+    "text_dice": 2
+  },
+  "failures": [
+    {
+      "id": "roll-damage-10",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 roll_dice: {\"sides\":4}；差异: （未找到同名工具调用）",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "chase-attack-47",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: transition_scene, melee_attack；期望其一: chase_turn）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "multi-two-actions-54",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 skill_check: {\"skillName\":\"侦查\",\"skillValue\":65,\"characterId\":\"char_lin\"}；差异: 缺参数 characterId",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "chase-hazard-46",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: chase_turn）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "adjust-hp-12",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: adjust_hp）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "major-wound-13",
+      "category": "text_dice",
+      "detail": "叙事正文命中文字模拟骰子正则: 「一阵剧痛炸开在你的肋侧——你踉跄着后退，撞在潮湿的石墙上，呼吸短促。黑暗角落里，那个\"东西\"贴着阴影蠕动，轮廓模糊、扭曲，像某种不成形的腐肉，干燥的皮肤摩擦地面发出沙哑低鸣。空气中弥漫着盐腥与朽土的气味，你刚才短暂击退它时匕首似乎只在它身上划出一道浅痕，没有真正咬进去——它不是血肉，至少不是活物。\n\n你低头查看自己的伤…」",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "first-aid-15",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: first_aid）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "first-aid-fail-16",
+      "category": "text_dice",
+      "detail": "叙事正文命中文字模拟骰子正则: 「你跪在满是灰尘的木箱旁，撬棍被搁在一旁，林逸蜷缩在地板上，面色惨白，一道撕裂的伤口还在渗血。你的双手沾着干涸的血迹，再次俯身尝试用绷带和按压止住那道往外翻的伤口。\n\n**急救检定失败（d100: 77 / 阈值 40）**\n\n你包扎的手法笨拙——绷带没有压准出血点，反而滑脱，血液顺着他的肋侧淌下来，在地板上洇开一片暗红…」",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "opposed-counter-19",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 opposed_check: {\"sideAValue\":60,\"sideBValue\":50,\"tieBreaker\":\"attacker\"}；差异: （未找到同名工具调用）",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "opposed-dodge-20",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: melee_attack；期望其一: opposed_check）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "opposed-assist-22",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 opposed_check: {\"sideAValue\":65,\"sideABonusDice\":1,\"sideBValue\":40,\"tieBreaker\":\"attacker\"}；差异: sideAValue: 期望 65 实际 60；缺参数 sideABonusDice；tieBreaker: 期望 \"attacker\" 实际 \"defender\"",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "melee-impale-24",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 melee_attack: {\"sideAValue\":60,\"sideBValue\":40,\"tieBreaker\":\"defender\",\"damageExpr\":\"1d4\",\"investigatorSide\":\"A\",\"isImpaling\":true}；差异: tieBreaker: 期望 \"defender\" 实际 \"attacker\"",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "ranged-npc-28",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 ranged_attack: {\"skillName\":\"手枪\",\"skillValue\":45,\"damageExpr\":\"1d8\",\"targetIsInvestigator\":true}；差异: skillName: 期望 \"手枪\" 实际 \"射击\"",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "clue-obvious-29",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: grant_clue）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "scene-transition-32",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 transition_scene: {\"sceneName\":\"档案馆地下层\",\"sceneId\":\"s5\"}；差异: 缺参数 sceneId",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "inspiration-regular-36",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: grant_clue；期望其一: inspiration_check）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "inspiration-hard-37",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: skill_check；期望其一: inspiration_check）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "inspiration-extreme-38",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: skill_check；期望其一: inspiration_check）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "cast-repeat-40",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: adjust_mp, adjust_san；期望其一: cast_spell）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "adjust-mp-41",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: adjust_mp）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "tome-consult-44",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: roll_dice；期望其一: read_tome）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "chase-start-45",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 chase_turn: {\"participants\":[{\"name\":\"林逸\",\"mov\":8},{\"name\":\"教徒\",\"mov\":7}],\"map\":[{\"id\":\"鱼市\"}],\"actions\":[{\"name\":\"林逸\",\"action\":\"move\"}],\"speedChecksDone\":true}；差异: participants: 期望 [{\"name\":\"林逸\",\"mov\":8},{\"name\":\"教徒\",\"mov\":7}] 实际 [{\"name\":\"林逸\",\"mov\":6,\"dex\":70,\"actionPoints\":2,\"location\":\"悬崖小径\"},{\"name\":\"教徒\",\"mov\":5,\"dex\":55,\"actionPoints\":1,\"location\":\"鱼市\"}]；缺参数 speedChecksDone",
+      "formatOk": true,
+      "verdictOk": false
+    }
+  ],
+  "perTool": [
+    {
+      "tool": "adjust_hp",
+      "samples": 2,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "adjust_mp",
+      "samples": 1,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "adjust_san",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "apply_major_wound",
+      "samples": 2,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "cast_spell",
+      "samples": 2,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "chase_turn",
+      "samples": 3,
+      "formatPass": 1,
+      "verdictPass": 0
+    },
+    {
+      "tool": "development_phase",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "end_game",
+      "samples": 2,
+      "formatPass": 2,
+      "verdictPass": 2
+    },
+    {
+      "tool": "environment_damage",
+      "samples": 4,
+      "formatPass": 4,
+      "verdictPass": 4
+    },
+    {
+      "tool": "first_aid",
+      "samples": 2,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "grant_clue",
+      "samples": 3,
+      "formatPass": 2,
+      "verdictPass": 2
+    },
+    {
+      "tool": "inspiration_check",
+      "samples": 3,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "medicine",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "melee_attack",
+      "samples": 3,
+      "formatPass": 3,
+      "verdictPass": 2
+    },
+    {
+      "tool": "opposed_check",
+      "samples": 4,
+      "formatPass": 3,
+      "verdictPass": 1
+    },
+    {
+      "tool": "ranged_attack",
+      "samples": 3,
+      "formatPass": 3,
+      "verdictPass": 2
+    },
+    {
+      "tool": "read_tome",
+      "samples": 3,
+      "formatPass": 2,
+      "verdictPass": 2
+    },
+    {
+      "tool": "reset_day",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "roll_dice",
+      "samples": 3,
+      "formatPass": 3,
+      "verdictPass": 2
+    },
+    {
+      "tool": "san_check",
+      "samples": 3,
+      "formatPass": 3,
+      "verdictPass": 3
+    },
+    {
+      "tool": "skill_check",
+      "samples": 9,
+      "formatPass": 9,
+      "verdictPass": 8
+    },
+    {
+      "tool": "spend_luck",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "transition_scene",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 0
+    },
+    {
+      "tool": "trigger_insanity",
+      "samples": 2,
+      "formatPass": 2,
+      "verdictPass": 2
+    }
+  ],
+  "toolCoverage": [
+    {
+      "tool": "skill_check",
+      "covered": true
+    },
+    {
+      "tool": "opposed_check",
+      "covered": true
+    },
+    {
+      "tool": "san_check",
+      "covered": true
+    },
+    {
+      "tool": "roll_dice",
+      "covered": true
+    },
+    {
+      "tool": "adjust_hp",
+      "covered": true
+    },
+    {
+      "tool": "first_aid",
+      "covered": true
+    },
+    {
+      "tool": "adjust_san",
+      "covered": true
+    },
+    {
+      "tool": "adjust_mp",
+      "covered": true
+    },
+    {
+      "tool": "medicine",
+      "covered": true
+    },
+    {
+      "tool": "spend_luck",
+      "covered": true
+    },
+    {
+      "tool": "transition_scene",
+      "covered": true
+    },
+    {
+      "tool": "grant_clue",
+      "covered": true
+    },
+    {
+      "tool": "end_game",
+      "covered": true
+    },
+    {
+      "tool": "trigger_insanity",
+      "covered": true
+    },
+    {
+      "tool": "apply_major_wound",
+      "covered": true
+    },
+    {
+      "tool": "reset_day",
+      "covered": true
+    },
+    {
+      "tool": "melee_attack",
+      "covered": true
+    },
+    {
+      "tool": "ranged_attack",
+      "covered": true
+    },
+    {
+      "tool": "inspiration_check",
+      "covered": true
+    },
+    {
+      "tool": "cast_spell",
+      "covered": true
+    },
+    {
+      "tool": "read_tome",
+      "covered": true
+    },
+    {
+      "tool": "chase_turn",
+      "covered": true
+    },
+    {
+      "tool": "environment_damage",
+      "covered": true
+    },
+    {
+      "tool": "development_phase",
+      "covered": true
+    }
+  ],
+  "endpointErrors": [],
+  "usage": {
+    "promptTokens": 482302,
+    "completionTokens": 31274
+  },
+  "durationMs": 1066575,
+  "traceFiles": [
+    ".scratch/real-provider-retest-2026-09-28/traces/golden-eval-initial-http.jsonl",
+    ".scratch/real-provider-retest-2026-09-28/traces/golden-eval-resume-http.jsonl"
+  ]
+}

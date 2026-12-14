@@ -1,0 +1,15 @@
+{
+  "host": "api.deepseek.com",
+  "model": "deepseek-v4-pro",
+  "status": 200,
+  "returnedText": true,
+  "finishReason": "stop",
+  "messageFields": [
+    "role",
+    "content",
+    "reasoning_content"
+  ],
+  "messagePreview": "OK",
+  "completionTokens": 30,
+  "error": null
+}

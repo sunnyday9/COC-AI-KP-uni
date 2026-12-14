@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>架构走查 · 第 6 轮（收敛判定轮）· AI-COC-KP</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
+  mermaid.initialize({ startOnLoad: true, theme: 'neutral', themeVariables: { fontSize: '13px' } });
+</script>
+<style>
+  .badge { @apply inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold; }
+  .flow { display:flex; align-items:center; gap:.5rem; flex-wrap:wrap; }
+  .node { border:1.5px solid #94a3b8; border-radius:.5rem; padding:.35rem .6rem; font-size:.72rem; background:#fff; }
+  .node-dead { border-style:dashed; border-color:#ef4444; color:#b91c1c; background:#fef2f2; text-decoration:line-through; }
+  .node-ok { border-color:#16a34a; background:#f0fdf4; }
+  .arrow { color:#64748b; font-size:.9rem; }
+</style>
+</head>
+<body class="bg-slate-100 text-slate-800">
+<div class="max-w-5xl mx-auto px-6 py-10">
+
+  <header class="mb-10">
+    <p class="text-sm text-slate-500 tracking-wide">improve-codebase-architecture · 第 6 轮复扫 · HEAD 7f7811f · main（sunnyday9/COC-AI-KP-uni）</p>
+    <h1 class="text-3xl font-bold mt-1">架构走查：Deepening Opportunities <span class="text-slate-400 font-normal">— 收敛判定轮</span></h1>
+    <p class="mt-3 text-slate-600 leading-relaxed">
+      前 5 轮已修 30 票（#57–#86，全关，CI 绿）。本轮以挑刺力度复核三条留档线索 + 四刀（#79/#80/#85/#86）新接缝，
+      并做全库 fresh grep（孤儿导出 275 个原始信号逐一甄别、12 行窗口逐字副本 123 组、导入图、文档漂移）。
+      <strong class="text-slate-800">结论：无 Strong；4 条 Worth exploring，全部为残留死重级机械票。</strong>
+      候选量 9→5→5→3→5→4，体量收窄至 50 行以内/票——<strong>收敛在望，未归零</strong>。
+    </p>
+    <div class="mt-4 flex gap-2 text-xs">
+      <span class="badge bg-red-100 text-red-700">Strong × 0</span>
+      <span class="badge bg-amber-100 text-amber-700">Worth exploring × 4</span>
+      <span class="badge bg-slate-200 text-slate-600">线索③与四刀接缝：核实为健康</span>
+    </div>
+  </header>
+
+  <!-- ═══════════════ 候选 1 ═══════════════ -->
+  <section class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-8">
+    <div class="flex items-start justify-between gap-4">
+      <h2 class="text-xl font-bold">1. ab-verify-runtime 漏网逐字副本束 — #64/#82 单源政策的最后一个未接入者</h2>
+      <span class="badge bg-amber-100 text-amber-700 shrink-0">Worth exploring</span>
+    </div>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Files</h3>
+    <ul class="text-sm list-disc ml-5 space-y-0.5">
+      <li><code>scripts/eval/ab-verify-runtime.mjs</code>（P25 新建于 2026-09-10，晚于 #64 与 #82）</li>
+      <li><code>scripts/eval/lib/harness.mjs</code>（#64 单源）· <code>scripts/eval/ab-fallback.mjs</code>（#82 已收编）</li>
+    </ul>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Problem（逐条实测证据）</h3>
+    <div class="text-sm space-y-1.5 leading-relaxed">
+      <p><code>ab-verify-runtime.mjs</code> 是 scripts/eval 里<strong>唯一没有 import <code>lib/harness.mjs</code></strong> 的脚本（compare/reconstruct/fallback/dossier-metrics 四个都已接入）。它持有的逐字副本：</p>
+      <ul class="list-disc ml-5">
+        <li><code>parseJudgeJson</code>（:126-132）— 与 harness 单源<strong>逐字节相同</strong>，正是 #82 刚收编掉的那个函数（口径漂移 = 跨报告 judge 数字失真，#82 的动机原样适用于此副本）；</li>
+        <li><code>sleep</code>（:41）— 与 harness :30 逐字节相同（ab-fallback:42 也还有一份同款）；</li>
+        <li><code>loadFactsProbes</code>（:77-89）与 <code>pdfText</code>（:56-62）— 与 ab-fallback.mjs 对应函数<strong>仅差一行注释</strong>，代码体逐字节相同（已 diff 验证）；</li>
+        <li>judge 提示词长串（:137-146）— 与 ab-fallback:207-217 逐字节相同：两处 judge 口径一旦单侧改动即静默分叉。</li>
+      </ul>
+      <p>行为有差异的部分（callLLM 带 assertNonPro、withRetry throw vs 返回 error 对象）符合 #64 明文政策保留本地，不在收编范围。</p>
+    </div>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Solution</h3>
+    <p class="text-sm leading-relaxed">按 #82 同款动作：删本地 <code>parseJudgeJson</code>/<code>sleep</code>，改 import <code>./lib/harness.mjs</code>；<code>loadFactsProbes</code>/<code>pdfText</code> 若收编则进 harness（逐字节相同，符合政策），judge 提示词可收为 harness 常量或保留（二选一，票面拍板）。约 50 行净删。</p>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Benefits</h3>
+    <p class="text-sm leading-relaxed"><strong>Locality</strong>：judge 抠取口径改动从「改 2 处 + 记得第 3 处」变为改 1 处；<strong>leverage</strong>：#64/#82 建立的单源接口覆盖最后一个消费者，政策闭环。测试无变化（脚本无单测，机械等价替换）。</p>
+
+    <div class="mt-4 grid md:grid-cols-2 gap-4">
+      <div class="rounded-lg bg-slate-50 p-3">
+        <p class="text-xs font-semibold text-slate-500 mb-2">BEFORE — 三份 judge 口径</p>
+        <div class="flow">
+          <span class="node">lib/harness.mjs</span><span class="arrow">←import</span>
+          <span class="node">ab-compare</span>
+          <span class="node">ab-reconstruct</span>
+          <span class="node">ab-fallback</span>
+        </div>
+        <div class="flow mt-2">
+          <span class="node node-dead">ab-verify-runtime 本地 parseJudgeJson ×1</span>
+        </div>
+      </div>
+      <div class="rounded-lg bg-green-50 p-3">
+        <p class="text-xs font-semibold text-slate-500 mb-2">AFTER — 单源闭环</p>
+        <div class="flow">
+          <span class="node node-ok">lib/harness.mjs</span><span class="arrow">←import</span>
+          <span class="node">×5 个 eval 脚本</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════ 候选 2 ═══════════════ -->
+  <section class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-8">
+    <div class="flex items-start justify-between gap-4">
+      <h2 class="text-xl font-bold">2. 两个 eval 入口的文档化用法今天必挂 — loader 契约没钉在 seam 上</h2>
+      <span class="badge bg-amber-100 text-amber-700 shrink-0">Worth exploring</span>
+    </div>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Files</h3>
+    <ul class="text-sm list-disc ml-5 space-y-0.5">
+      <li><code>scripts/eval/ab-fallback.mjs:18</code>（usage 行）· <code>:26</code>（import coverageGaps.ts）</li>
+      <li><code>scripts/eval/ab-verify-runtime.mjs:18</code>（usage 行）· <code>:52-53</code>（动态 import originalLookup/storyDossierService.ts）</li>
+      <li><code>server/src/rag/dossier/coverageGaps.ts:24</code> 等 — server 源码图内的 <code>'../../config.js'</code> 系 NodeNext 风格 specifier</li>
+      <li>唯一记载真命令处：<code>docs/experiments/dossier-fallback-locator-p23-2026-09-09.md:55</code></li>
+    </ul>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Problem（实测崩溃）</h3>
+    <div class="text-sm space-y-1.5 leading-relaxed">
+      <p>两个脚本 docstring 写的用法是裸 <code>node scripts/eval/ab-fallback.mjs</code>。但「eval 直载运行时代码」这条刻意设计的 seam（<em>不复制原型逻辑</em>，P25 头注释原话）有隐含前置条件：server 源码图全是 <code>.js</code> 后缀 specifier（tsc/tsx/vitest 都会做 .js→.ts 映射），裸 Node 24 type-stripping 只按字面解析。实测（node v24.14.1）：</p>
+      <pre class="bg-slate-900 text-slate-100 text-xs rounded p-3 overflow-x-auto mt-1">node scripts/eval/ab-fallback.mjs
+  → ERR_MODULE_NOT_FOUND: …server\src\config.js（coverageGaps.ts:24 的 '../../config.js'）
+node scripts/eval/ab-verify-runtime.mjs
+  → ERR_MODULE_NOT_FOUND: …server\src\services\aiService.js（originalLookup.ts 图内更早一处）</pre>
+      <p><strong>两个入口的全部模式（fresh / replay / --locator=gaps|grid）今天都跑不起来</strong>；影响面比留档线索记的一处 <code>config.js</code> 更大——是整图凡 <code>.js</code> specifier 皆不可解析。9/09–9/10 的成功产出（ab-fallback-20260909.json 等）用的是 <code>node --import tsx</code>——该真命令只写在 docs/experiments 一篇报告里，不在 seam 本身（脚本 usage 行 / llm-env.sh）。生产路径不受影响（server 走 tsx dev / tsc build）。</p>
+    </div>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Solution</h3>
+    <p class="text-sm leading-relaxed">把 loader 契约钉回 seam：两个 docstring 的 usage 行改为 <code>node --import tsx scripts/eval/…</code>（与仓库既有先例一致——ab-reconstruct/ab-dossier-metrics 的 spawnServer 就是 <code>['--import','tsx',…]</code>，server devDependencies 有 tsx^4.19.2）；可选加一条入口守卫（检测 specifier 解析失败时给出可行动提示）。2 行级修复，与候选 1 同一对文件、可一次编辑同收。</p>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Benefits</h3>
+    <p class="text-sm leading-relaxed">「直载运行时代码」这条 seam 的接口重新变成诚实声明——接口即测试面：用法行写什么，跑起来就该是什么。后续任何脚本复用这条 seam 不再踩同一个坑。</p>
+
+    <div class="mt-4 grid md:grid-cols-2 gap-4">
+      <div class="rounded-lg bg-slate-50 p-3">
+        <p class="text-xs font-semibold text-slate-500 mb-2">BEFORE — 契约漂移</p>
+        <div class="flow">
+          <span class="node node-dead">docstring: node ab-fallback.mjs</span><span class="arrow">→</span>
+          <span class="node node-dead">裸 node：.js specifier ✗</span>
+        </div>
+        <div class="flow mt-2">
+          <span class="node">真命令藏在 docs/experiments</span>
+        </div>
+      </div>
+      <div class="rounded-lg bg-green-50 p-3">
+        <p class="text-xs font-semibold text-slate-500 mb-2">AFTER — 契约钉在 seam</p>
+        <div class="flow">
+          <span class="node node-ok">docstring: node --import tsx …</span><span class="arrow">→</span>
+          <span class="node node-ok">tsx 解析 .js→.ts ✓</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════ 候选 3 ═══════════════ -->
+  <section class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-8">
+    <div class="flex items-start justify-between gap-4">
+      <h2 class="text-xl font-bold">3. vectorStore.getChunksByIds — M1-T7 GraphRAG 断代漏网死面</h2>
+      <span class="badge bg-amber-100 text-amber-700 shrink-0">Worth exploring</span>
+    </div>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Files</h3>
+    <ul class="text-sm list-disc ml-5 space-y-0.5">
+      <li><code>server/src/rag/vectorStore.ts:479-500</code></li>
+    </ul>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Problem</h3>
+    <div class="text-sm space-y-1.5 leading-relaxed">
+      <p><code>getChunksByIds</code> 的 docstring 自述用途：<code>Get chunk content by ids (for graph expansion)</code>。它是 505f550（rag core 初版）为 GraphRAG 链建的；a3ad0ed（M1-T7）删除 GraphRAG 全链时 commit 自称「干净断代，无兼容层」，但这个函数留下了。全库 grep（server/client/training/shared/e2e，含测试）<strong>零调用方</strong>——不是「测试专用」也不是「路由活」，是纯死导出。删除测试：删掉不集中任何复杂度，只移除一个指向已死架构（GraphRAG）的误导性出口。</p>
+    </div>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Solution</h3>
+    <p class="text-sm leading-relaxed">整函数 + docstring 删除（约 22 行）。若担心 vectorStore 的导入面，无任何连带——它不依赖独有内部状态。</p>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Benefits</h3>
+    <p class="text-sm leading-relaxed">与 #82/#84 同级的死重收编：vectorStore 的接口面收窄到真实消费者，AI 导航时不再被「graph expansion」字样指向一条已被 ADR 断代的链。零测试改动。</p>
+
+    <div class="mt-4 grid md:grid-cols-2 gap-4">
+      <div class="rounded-lg bg-slate-50 p-3">
+        <p class="text-xs font-semibold text-slate-500 mb-2">BEFORE</p>
+        <div class="flow">
+          <span class="node">vectorStore.ts</span><span class="arrow">→</span>
+          <span class="node node-dead">getChunksByIds（for graph expansion ×已删）</span>
+        </div>
+      </div>
+      <div class="rounded-lg bg-green-50 p-3">
+        <p class="text-xs font-semibold text-slate-500 mb-2">AFTER</p>
+        <div class="flow">
+          <span class="node node-ok">vectorStore.ts — 接口面 = 现存消费者</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════ 候选 4 ═══════════════ -->
+  <section class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-8">
+    <div class="flex items-start justify-between gap-4">
+      <h2 class="text-xl font-bold">4. platform/index 的 initBridge + preconnect — 从未兑现的运行时承诺</h2>
+      <span class="badge bg-amber-100 text-amber-700 shrink-0">Worth exploring</span>
+    </div>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Files</h3>
+    <ul class="text-sm list-disc ml-5 space-y-0.5">
+      <li><code>client/src/platform/index.ts:19-27</code></li>
+      <li><code>client/src/main.js:12-13</code>（现实启动路径）· <code>client/src/stores/roomStore.ts:324</code>（现实 WS 策略）</li>
+    </ul>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Problem</h3>
+    <div class="text-sm space-y-1.5 leading-relaxed">
+      <p><code>initBridge({preconnect:true})</code> 承诺「有 token 时预热 WS 连接」，但全客户端<strong>零调用</strong>：main.js 启动直接 <code>getBridge()</code>，WS 实际按 on-demand 策略在 <code>roomStore.joinRoom → bridge.connectWs()</code> 时才连——这条现实策略恰恰是 <code>platform/ws.ts</code> 头注释明文记录的。也就是说 preconnect 是一个从未兑现、也没有像 diceGlow·outcome 那样被 spec 注明「预留」的隐式承诺：后来者读 platform 入口 docstring 会以为预热会发生。与 #85（客户端零调用死面收编）同类。</p>
+    </div>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Solution</h3>
+    <p class="text-sm leading-relaxed">删 <code>initBridge</code>（9 行），platform 入口只留 <code>getBridge()</code> 单源；若 preconnect 未来真要做，届时按真实接缝重新设计（那会是一个值得先 grilling 的候选）。或者反向：真把 main.js 启动改为 initBridge({preconnect:true})——二选一，拍板即可，但「保留一个没人调用的中间态」不是选项。</p>
+
+    <h3 class="font-semibold mt-4 mb-1 text-sm text-slate-500 uppercase tracking-wide">Benefits</h3>
+    <p class="text-sm leading-relaxed">platform 入口的接口面只剩真实行为；WS 连接时机的真源从三处（docstring 承诺 / ws.ts 注释 / roomStore 实现）收敛到一处（实现）。删除测试通过：删了无损失。</p>
+
+    <div class="mt-4 grid md:grid-cols-2 gap-4">
+      <div class="rounded-lg bg-slate-50 p-3">
+        <p class="text-xs font-semibold text-slate-500 mb-2">BEFORE — 三处 WS 时机表述</p>
+        <div class="flow">
+          <span class="node node-dead">initBridge preconnect（零调用）</span>
+          <span class="node">ws.ts 注释：on-demand</span>
+          <span class="node">roomStore：connectWs()</span>
+        </div>
+      </div>
+      <div class="rounded-lg bg-green-50 p-3">
+        <p class="text-xs font-semibold text-slate-500 mb-2">AFTER — 单源</p>
+        <div class="flow">
+          <span class="node node-ok">getBridge() 单例</span><span class="arrow">←</span>
+          <span class="node node-ok">roomStore joinRoom 时 connectWs()</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════════ 核实为健康的项 ═══════════════ -->
+  <section class="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-8">
+    <h2 class="text-xl font-bold mb-3">核实为健康 / 归已知债桶（不上报）</h2>
+    <ul class="text-sm list-disc ml-5 space-y-2 leading-relaxed">
+      <li><strong>线索③ #86 roomReaper 生产路径：健康。</strong>app.ts isMain 块（:74-92）只在真实进程入口装 startRoomReaper，createApp() 测试入口不背定时器（注释明示）；reapStaleRooms 的 persistSnapshot 链带 catch（:1226-1230）+ interval 回调整体 try/catch（:1239-1243）+ unref；roomReaper.spec.ts 直测四条行为。CONTEXT.md「TTL 回收」表述一致。</li>
+      <li><strong>#79 骰子 seam：无残留。</strong>diceGlow 读 result.outcome 是注释明示的「零影响预留」且有 spec（ChatMessage.spec.ts:42）；diceRoll 保留正则属 #79 票面明文约束（防回锅）。</li>
+      <li><strong>#80 后 shared/types/bridge.ts：8 个 wire 类型全部有活消费者</strong>（逐个 grep 验证，含 #84 re-export 的 IndexedStory）；PlatformBridge 退役 implements 后无孤儿 import。</li>
+      <li><strong>#85 后 ragService 剩余面：7 个导出全部有页面/ store 级调用方</strong>（indexStory→storyStore、queryChunks/getContext→SearchTester、getStoryIndex/checkRagHealth→rag-inspector、listIndexedStories→3 页、deleteStoryIndex→scripts 页）。</li>
+      <li><strong>#81 继位收编：接线完整。</strong>REST leave（roomService:1140）与 WS 断线（ws/rooms.ts:130 → handleOwnerWsDisconnect:1200）共用 transferToSuccessorOrDissolve 单源。</li>
+      <li><strong>e2e journey 间的 registerAndLogin/makeSheet/uploadStory 重复：#64 政策内保留。</strong>diff 验证为行为差异副本（ds_/mr_ 前缀、技能键清单不同）——符合 e2e/lib/harness.mjs「同名但行为差异的副本一律保留」的明文政策；verify-shots 重复属 N3 防回锅。e2e/lib 与 scripts/eval/lib 两个 harness 本身接线健康（4+4 个消费者）。</li>
+      <li><strong>孤儿导出整体面：N1 防回锅维持。</strong>275 个原始信号甄别后绝大多数为测试专用 export（_resetRerankModelForTests 类）、同文件内聚类型（RoomConnectionState 类）、跨 barrel 消费类型——与既往轮次判定一致，无新增集体信号。</li>
+      <li><strong>docs/api-contract.md:140 仍列 ragStoryOverview</strong>：/api/rag/story-overview REST 端点仍在（rag.routes.ts:76 有测试），该行归「REST 退役待拍板（#60/#85 同桶）+ api-contract 缺章节」已知债，不重复上报。</li>
+    </ul>
+  </section>
+
+  <!-- ═══════════════ Top recommendation ═══════════════ -->
+  <section class="bg-slate-900 text-slate-100 rounded-xl p-6">
+    <h2 class="text-xl font-bold mb-2">Top recommendation</h2>
+    <p class="text-sm leading-relaxed text-slate-300">
+      <strong class="text-white">候选 2（断边）优先，候选 1 同一次编辑捎带。</strong>
+      两者都在同一对文件（ab-fallback.mjs / ab-verify-runtime.mjs）：先改 usage 行为 <code>node --import tsx</code>（2 行，恢复两个入口的全部模式），
+      再顺手做候选 1 的副本收编（~50 行净删）。候选 3、4 各为一次独立小删除，任意顺序。
+    </p>
+    <p class="text-sm leading-relaxed text-slate-300 mt-3">
+      <strong class="text-white">收敛判定：接近收敛，未归零。</strong>
+      本轮 4 条全是残留死重级（2 行级 / 9 行 / 22 行 / 50 行），无一条涉及模块深度、接缝形状或领域结构——前五轮的结构性工作已把这类机会清空。
+      若本轮 4 票修完，第 7 轮的合理预期是 0–1 条，届时判 0 收官。
+    </p>
+    <div class="mt-4 grid grid-cols-2 md:grid-cols-6 gap-2 text-center text-xs">
+      <div class="bg-slate-800 rounded p-2">R1<br><span class="text-lg font-bold text-white">9</span></div>
+      <div class="bg-slate-800 rounded p-2">R2<br><span class="text-lg font-bold text-white">5</span></div>
+      <div class="bg-slate-800 rounded p-2">R3<br><span class="text-lg font-bold text-white">5</span></div>
+      <div class="bg-slate-800 rounded p-2">R4<br><span class="text-lg font-bold text-white">3</span></div>
+      <div class="bg-slate-800 rounded p-2">R5<br><span class="text-lg font-bold text-white">5</span></div>
+      <div class="bg-emerald-900 rounded p-2 ring-1 ring-emerald-500">R6<br><span class="text-lg font-bold text-white">4</span><br><span class="text-emerald-400">全残留级</span></div>
+    </div>
+  </section>
+
+  <footer class="text-center text-xs text-slate-400 mt-8">
+    生成于 2026-09-13 · 第 6 轮架构走查（收敛判定轮）· 方法论：improve-codebase-architecture SKILL.md · 扫描范围 server/ client/ training/ shared/ e2e/ scripts/（.scratch、node_modules、dist、original/ 除外）
+  </footer>
+</div>
+</body>
+</html>

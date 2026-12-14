@@ -1,0 +1,29 @@
+fix(dossier): P27b code-review 修复——问句误判收紧/重复 IO/死参数/rag 分支 gate
+
+两轴审查发现并修复：
+
+Spec 轴：
+- 问句识别假阳性（每个误判 = 一次 20–40s 真实调用）：FACT_QUESTION 的"吗/呢"
+  收紧为句读边界才算（"吗啡""呢绒"不再命中）；新增叙述框架排除——无问号时
+  "我看看里面有什么""我想知道发生过什么"判为行动叙述。新增 8 例断言。
+- 死参数：buildRoomOpeningMessages 的 verifyBlock 无调用方（开局不预取）——保留
+  参数但按 dossier gate（见下），避免未来误用。
+- 非 dossier 分支 gate：buildKnowledgeBlock 只对 dossier 拼查证小节（此前 rag
+  分支也可拼，线上永不可达 → 多余通路），测试改为断言"误传也不进 rag 提示词"。
+- 诊断一致性：预取失败路径不再静默（PREFETCH 事件走 KP_LLM_DEBUG 日志）。
+
+Standards 轴：
+- Duplicated Code：CJK 二元组口径（prefetch 与 originalLookup.questionScore 各写
+  一份）→ 提为 originalLookup.cjkBigrams 单源，prefetch 复用（P26 刚收敛过同类
+  漂移，本次不再复制）。
+- 重复 IO：maybePrefetchVerification 重算 loadGaps+computeSceneCoverage，
+  而同一回合 fetchDossierContext 已算过 → 覆盖度随 knowledge 一并回传（接口加
+  sceneName/coverage 字段），预取不再重复读盘。
+- 死防御：去掉外层 try/catch（runPrefetch 自身全捕获、loadGaps 内部已吞错）。
+- 命名：PRE_* 前缀（易读作 pre-）去掉；常量改语义名（FACT_QUESTION/OVERLAP_RATIO/
+  MIN_QUESTION_CHARS/COVERAGE_SUFFICIENT/PREFETCH_TIMEOUT_MS）。
+- 超时 90s → 60s（预取在 system 组装前内联等待，是回合首字延迟的最坏增量；
+  verify_original 实测中位 22–33s）。
+
+server 全量 577 绿、tsc 净。
+(experiment: dossier-workflow P27b)

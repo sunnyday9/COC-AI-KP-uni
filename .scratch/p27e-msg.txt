@@ -1,0 +1,8 @@
+chore(dossier): P27e 预取追踪（PREFETCH_TRACE JSONL）+ 内联超时可配（PREFETCH_INLINE_MS）
+
+- roomService 预取 onEvent 增加实验追踪：PREFETCH_TRACE=<path> 时逐行写 JSONL
+  （at/roomId/decision trigger/result ok,ms），默认关——报告统计触发率与内联命中率
+  不再依赖临时库（harness 结束即清理）。
+- INLINE_TIMEOUT_MS 支持 PREFETCH_INLINE_MS 覆盖（限 1s–60s，缺省 15s）：15s 是
+  "延迟安全"档，实验需测注入收益时可用 30s 档对照。
+(experiment: dossier-workflow P27e)

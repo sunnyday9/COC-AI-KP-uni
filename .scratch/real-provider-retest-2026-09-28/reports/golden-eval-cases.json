@@ -1,0 +1,577 @@
+{
+  "createdAt": "2026-09-28T06:37:57.865Z",
+  "model": "DeepSeek-V4-Flash-0731",
+  "cases": [
+    {
+      "id": "san-check-script-04",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "san_check"
+      ]
+    },
+    {
+      "id": "skill-check-regular-01",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "skill_check"
+      ]
+    },
+    {
+      "id": "skill-check-push-03",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "skill_check"
+      ]
+    },
+    {
+      "id": "skill-check-library-02",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "skill_check"
+      ]
+    },
+    {
+      "id": "san-check-script-06",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "san_check"
+      ]
+    },
+    {
+      "id": "adjust-san-07",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "adjust_san"
+      ]
+    },
+    {
+      "id": "san-check-script-05",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "san_check"
+      ]
+    },
+    {
+      "id": "insanity-int-08",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "trigger_insanity"
+      ]
+    },
+    {
+      "id": "roll-damage-10",
+      "category": "bad_args",
+      "formatOk": true,
+      "verdictOk": false,
+      "detail": "工具已调用但参数不匹配期望。期望 roll_dice: {\"sides\":4}；差异: （未找到同名工具调用）",
+      "tools": [
+        "roll_dice"
+      ]
+    },
+    {
+      "id": "insanity-permanent-09",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "trigger_insanity"
+      ]
+    },
+    {
+      "id": "env-fall-48",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "environment_damage"
+      ]
+    },
+    {
+      "id": "chase-attack-47",
+      "category": "wrong_tool",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "调用的工具不在期望集合内（实际: transition_scene, melee_attack；期望其一: chase_turn）",
+      "tools": [
+        "chase_turn"
+      ]
+    },
+    {
+      "id": "env-poison-50",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "environment_damage"
+      ]
+    },
+    {
+      "id": "env-fire-49",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "environment_damage"
+      ]
+    },
+    {
+      "id": "multi-characterId-53",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "skill_check"
+      ]
+    },
+    {
+      "id": "development-52",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "development_phase"
+      ]
+    },
+    {
+      "id": "env-drowning-51",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "environment_damage"
+      ]
+    },
+    {
+      "id": "multi-two-actions-54",
+      "category": "bad_args",
+      "formatOk": true,
+      "verdictOk": false,
+      "detail": "工具已调用但参数不匹配期望。期望 skill_check: {\"skillName\":\"侦查\",\"skillValue\":65,\"characterId\":\"char_lin\"}；差异: 缺参数 characterId",
+      "tools": [
+        "skill_check"
+      ]
+    },
+    {
+      "id": "chase-hazard-46",
+      "category": "no_tool_call",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "应调用工具但未调用任何工具（期望其一: chase_turn）",
+      "tools": [
+        "chase_turn"
+      ]
+    },
+    {
+      "id": "narr-routine-55",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": []
+    },
+    {
+      "id": "roll-random-11",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "roll_dice"
+      ]
+    },
+    {
+      "id": "adjust-hp-12",
+      "category": "no_tool_call",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "应调用工具但未调用任何工具（期望其一: adjust_hp）",
+      "tools": [
+        "adjust_hp"
+      ]
+    },
+    {
+      "id": "major-wound-13",
+      "category": "text_dice",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "叙事正文命中文字模拟骰子正则: 「一阵剧痛炸开在你的肋侧——你踉跄着后退，撞在潮湿的石墙上，呼吸短促。黑暗角落里，那个\"东西\"贴着阴影蠕动，轮廓模糊、扭曲，像某种不成形的腐肉，干燥的皮肤摩擦地面发出沙哑低鸣。空气中弥漫着盐腥与朽土的气味，你刚才短暂击退它时匕首似乎只在它身上划出一道浅痕，没有真正咬进去——它不是血肉，至少不是活物。\n\n你低头查看自己的伤…」",
+      "tools": [
+        "apply_major_wound"
+      ]
+    },
+    {
+      "id": "major-wound-dying-14",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "apply_major_wound"
+      ]
+    },
+    {
+      "id": "first-aid-15",
+      "category": "no_tool_call",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "应调用工具但未调用任何工具（期望其一: first_aid）",
+      "tools": [
+        "first_aid"
+      ]
+    },
+    {
+      "id": "first-aid-fail-16",
+      "category": "text_dice",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "叙事正文命中文字模拟骰子正则: 「你跪在满是灰尘的木箱旁，撬棍被搁在一旁，林逸蜷缩在地板上，面色惨白，一道撕裂的伤口还在渗血。你的双手沾着干涸的血迹，再次俯身尝试用绷带和按压止住那道往外翻的伤口。\n\n**急救检定失败（d100: 77 / 阈值 40）**\n\n你包扎的手法笨拙——绷带没有压准出血点，反而滑脱，血液顺着他的肋侧淌下来，在地板上洇开一片暗红…」",
+      "tools": [
+        "first_aid"
+      ]
+    },
+    {
+      "id": "medicine-17",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "medicine"
+      ]
+    },
+    {
+      "id": "spend-luck-18",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "spend_luck"
+      ]
+    },
+    {
+      "id": "opposed-counter-19",
+      "category": "bad_args",
+      "formatOk": true,
+      "verdictOk": false,
+      "detail": "工具已调用但参数不匹配期望。期望 opposed_check: {\"sideAValue\":60,\"sideBValue\":50,\"tieBreaker\":\"attacker\"}；差异: （未找到同名工具调用）",
+      "tools": [
+        "opposed_check"
+      ]
+    },
+    {
+      "id": "opposed-dodge-20",
+      "category": "wrong_tool",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "调用的工具不在期望集合内（实际: melee_attack；期望其一: opposed_check）",
+      "tools": [
+        "opposed_check"
+      ]
+    },
+    {
+      "id": "opposed-social-21",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "opposed_check"
+      ]
+    },
+    {
+      "id": "opposed-assist-22",
+      "category": "bad_args",
+      "formatOk": true,
+      "verdictOk": false,
+      "detail": "工具已调用但参数不匹配期望。期望 opposed_check: {\"sideAValue\":65,\"sideABonusDice\":1,\"sideBValue\":40,\"tieBreaker\":\"attacker\"}；差异: sideAValue: 期望 65 实际 60；缺参数 sideABonusDice；tieBreaker: 期望 \"attacker\" 实际 \"defender\"",
+      "tools": [
+        "opposed_check"
+      ]
+    },
+    {
+      "id": "melee-basic-23",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "melee_attack",
+        "skill_check"
+      ]
+    },
+    {
+      "id": "melee-impale-24",
+      "category": "bad_args",
+      "formatOk": true,
+      "verdictOk": false,
+      "detail": "工具已调用但参数不匹配期望。期望 melee_attack: {\"sideAValue\":60,\"sideBValue\":40,\"tieBreaker\":\"defender\",\"damageExpr\":\"1d4\",\"investigatorSide\":\"A\",\"isImpaling\":true}；差异: tieBreaker: 期望 \"defender\" 实际 \"attacker\"",
+      "tools": [
+        "melee_attack"
+      ]
+    },
+    {
+      "id": "melee-npc-25",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "melee_attack",
+        "skill_check",
+        "roll_dice",
+        "adjust_hp"
+      ]
+    },
+    {
+      "id": "ranged-pointblank-26",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "ranged_attack",
+        "skill_check"
+      ]
+    },
+    {
+      "id": "ranged-long-27",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "ranged_attack"
+      ]
+    },
+    {
+      "id": "ranged-npc-28",
+      "category": "bad_args",
+      "formatOk": true,
+      "verdictOk": false,
+      "detail": "工具已调用但参数不匹配期望。期望 ranged_attack: {\"skillName\":\"手枪\",\"skillValue\":45,\"damageExpr\":\"1d8\",\"targetIsInvestigator\":true}；差异: skillName: 期望 \"手枪\" 实际 \"射击\"",
+      "tools": [
+        "ranged_attack"
+      ]
+    },
+    {
+      "id": "clue-obvious-29",
+      "category": "no_tool_call",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "应调用工具但未调用任何工具（期望其一: grant_clue）",
+      "tools": [
+        "grant_clue"
+      ]
+    },
+    {
+      "id": "clue-hidden-30",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "grant_clue"
+      ]
+    },
+    {
+      "id": "clue-freeform-31",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "grant_clue"
+      ]
+    },
+    {
+      "id": "scene-transition-32",
+      "category": "bad_args",
+      "formatOk": true,
+      "verdictOk": false,
+      "detail": "工具已调用但参数不匹配期望。期望 transition_scene: {\"sceneName\":\"档案馆地下层\",\"sceneId\":\"s5\"}；差异: 缺参数 sceneId",
+      "tools": [
+        "transition_scene"
+      ]
+    },
+    {
+      "id": "end-victory-33",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "end_game"
+      ]
+    },
+    {
+      "id": "end-defeat-34",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "end_game"
+      ]
+    },
+    {
+      "id": "reset-day-35",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "reset_day"
+      ]
+    },
+    {
+      "id": "inspiration-regular-36",
+      "category": "wrong_tool",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "调用的工具不在期望集合内（实际: grant_clue；期望其一: inspiration_check）",
+      "tools": [
+        "inspiration_check"
+      ]
+    },
+    {
+      "id": "inspiration-hard-37",
+      "category": "wrong_tool",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "调用的工具不在期望集合内（实际: skill_check；期望其一: inspiration_check）",
+      "tools": [
+        "inspiration_check"
+      ]
+    },
+    {
+      "id": "inspiration-extreme-38",
+      "category": "wrong_tool",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "调用的工具不在期望集合内（实际: skill_check；期望其一: inspiration_check）",
+      "tools": [
+        "inspiration_check"
+      ]
+    },
+    {
+      "id": "cast-first-39",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "cast_spell"
+      ]
+    },
+    {
+      "id": "cast-repeat-40",
+      "category": "wrong_tool",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "调用的工具不在期望集合内（实际: adjust_mp, adjust_san；期望其一: cast_spell）",
+      "tools": [
+        "cast_spell"
+      ]
+    },
+    {
+      "id": "adjust-mp-41",
+      "category": "no_tool_call",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "应调用工具但未调用任何工具（期望其一: adjust_mp）",
+      "tools": [
+        "adjust_mp"
+      ]
+    },
+    {
+      "id": "tome-browse-42",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "read_tome"
+      ]
+    },
+    {
+      "id": "tome-study-43",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "read_tome"
+      ]
+    },
+    {
+      "id": "tome-consult-44",
+      "category": "wrong_tool",
+      "formatOk": false,
+      "verdictOk": false,
+      "detail": "调用的工具不在期望集合内（实际: roll_dice；期望其一: read_tome）",
+      "tools": [
+        "read_tome"
+      ]
+    },
+    {
+      "id": "chase-start-45",
+      "category": "bad_args",
+      "formatOk": true,
+      "verdictOk": false,
+      "detail": "工具已调用但参数不匹配期望。期望 chase_turn: {\"participants\":[{\"name\":\"林逸\",\"mov\":8},{\"name\":\"教徒\",\"mov\":7}],\"map\":[{\"id\":\"鱼市\"}],\"actions\":[{\"name\":\"林逸\",\"action\":\"move\"}],\"speedChecksDone\":true}；差异: participants: 期望 [{\"name\":\"林逸\",\"mov\":8},{\"name\":\"教徒\",\"mov\":7}] 实际 [{\"name\":\"林逸\",\"mov\":6,\"dex\":70,\"actionPoints\":2,\"location\":\"悬崖小径\"},{\"name\":\"教徒\",\"mov\":5,\"dex\":55,\"actionPoints\":1,\"location\":\"鱼市\"}]；缺参数 speedChecksDone",
+      "tools": [
+        "chase_turn"
+      ]
+    },
+    {
+      "id": "narr-chitchat-56",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": []
+    },
+    {
+      "id": "narr-no-dice-57",
+      "category": "pass",
+      "formatOk": true,
+      "verdictOk": true,
+      "detail": "",
+      "tools": [
+        "skill_check"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>架构走查 · 第 9 轮（终判）— AI-COC-KP</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
+  mermaid.initialize({ startOnLoad: true, theme: 'dark', themeVariables: { fontFamily: 'ui-sans-serif, system-ui' } });
+</script>
+<style>
+  body { background: #0b0f17; color: #e5e7eb; font-family: ui-sans-serif, system-ui, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .glow { box-shadow: 0 0 40px rgba(16,185,129,.15); }
+  .funnel-bar { transition: width .8s ease; }
+  details > summary { cursor: pointer; list-style: none; }
+  details > summary::-webkit-details-marker { display: none; }
+  .verdict-ring { background: conic-gradient(#10b981 0deg 360deg); }
+</style>
+</head>
+<body class="min-h-screen antialiased">
+
+<!-- ═══════════ Header ═══════════ -->
+<header class="border-b border-gray-800 bg-gradient-to-b from-gray-900 to-transparent">
+  <div class="max-w-6xl mx-auto px-6 py-10">
+    <div class="flex items-center gap-3 text-sm text-gray-500 mono">
+      <span>improve-codebase-architecture</span>
+      <span>·</span>
+      <span>round 9 / final verdict</span>
+      <span>·</span>
+      <span>main @ 62ec0aa</span>
+      <span>·</span>
+      <span>2026-09-13</span>
+    </div>
+    <div class="mt-4 flex flex-wrap items-center gap-6">
+      <div class="relative w-28 h-28 shrink-0">
+        <div class="verdict-ring w-28 h-28 rounded-full flex items-center justify-center">
+          <div class="w-[104px] h-[104px] rounded-full bg-[#0b0f17] flex flex-col items-center justify-center">
+            <div class="text-4xl font-bold text-emerald-400 leading-none">0</div>
+            <div class="text-[10px] text-gray-500 mt-1 tracking-widest">CANDIDATES</div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <h1 class="text-3xl font-bold text-white">第 9 轮 deepening 终判扫描：<span class="text-emerald-400">已收敛</span></h1>
+        <p class="mt-2 text-gray-400 max-w-3xl leading-relaxed">
+          对 server / client / training / shared / e2e / scripts / tools 全量复核——死代码、逐字副本、孤儿模块三大类全扫，
+          外加 #90/#91 收敛后的新暴露复查与热点抽验。<strong class="text-gray-200">无 Strong / Worth exploring 新发现</strong>；
+          全部命中的残面均落在既有封口（#57–#91 / R8 导出过宽封口 / 排除清单）内。
+        </p>
+      </div>
+    </div>
+
+    <!-- Funnel -->
+    <div class="mt-8">
+      <div class="text-xs uppercase tracking-widest text-gray-500 mb-2">九轮候选量漏斗（共修/立 35 票，#57–#91）</div>
+      <div class="space-y-1.5">
+        <div class="flex items-center gap-3"><span class="w-14 text-right mono text-gray-500 text-xs">R1</span><div class="funnel-bar h-5 rounded bg-rose-500/60" style="width:100%"><span class="ml-2 text-xs leading-5 mono">9</span></div></div>
+        <div class="flex items-center gap-3"><span class="w-14 text-right mono text-gray-500 text-xs">R2</span><div class="funnel-bar h-5 rounded bg-rose-400/60" style="width:56%"><span class="ml-2 text-xs leading-5 mono">5</span></div></div>
+        <div class="flex items-center gap-3"><span class="w-14 text-right mono text-gray-500 text-xs">R3</span><div class="funnel-bar h-5 rounded bg-orange-400/60" style="width:56%"><span class="ml-2 text-xs leading-5 mono">5</span></div></div>
+        <div class="flex items-center gap-3"><span class="w-14 text-right mono text-gray-500 text-xs">R4</span><div class="funnel-bar h-5 rounded bg-amber-400/60" style="width:33%"><span class="ml-2 text-xs leading-5 mono">3</span></div></div>
+        <div class="flex items-center gap-3"><span class="w-14 text-right mono text-gray-500 text-xs">R5</span><div class="funnel-bar h-5 rounded bg-amber-300/60" style="width:56%"><span class="ml-2 text-xs leading-5 mono">5</span></div></div>
+        <div class="flex items-center gap-3"><span class="w-14 text-right mono text-gray-500 text-xs">R6</span><div class="funnel-bar h-5 rounded bg-yellow-300/60" style="width:44%"><span class="ml-2 text-xs leading-5 mono">4</span></div></div>
+        <div class="flex items-center gap-3"><span class="w-14 text-right mono text-gray-500 text-xs">R7</span><div class="funnel-bar h-5 rounded bg-lime-400/60" style="width:11%"><span class="ml-2 text-xs leading-5 mono">1</span></div></div>
+        <div class="flex items-center gap-3"><span class="w-14 text-right mono text-gray-500 text-xs">R8</span><div class="funnel-bar h-5 rounded bg-emerald-400/60" style="width:11%"><span class="ml-2 text-xs leading-5 mono">1（importScript 库存修正 → 归 #91）</span></div></div>
+        <div class="flex items-center gap-3"><span class="w-14 text-right mono font-bold text-emerald-400 text-xs">R9</span><div class="funnel-bar h-5 rounded bg-emerald-500 w-[6%] glow"><span class="ml-2 text-xs leading-5 mono font-bold text-emerald-300">0 — 收敛</span></div></div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="max-w-6xl mx-auto px-6 py-10 space-y-12">
+
+  <!-- ═══════════ 扫描方法 ═══════════ -->
+  <section>
+    <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2">
+      <span class="w-2 h-2 rounded-full bg-sky-400"></span>扫描方法与覆盖
+    </h2>
+    <div class="grid md:grid-cols-3 gap-4">
+      <div class="rounded-xl border border-gray-800 bg-gray-900/40 p-5">
+        <div class="text-sm font-semibold text-sky-300 mb-2">机械化全扫（复用 R6/R7 扫描器 + R9 新增）</div>
+        <ul class="text-sm text-gray-400 space-y-1.5 list-disc pl-4">
+          <li><span class="mono text-gray-300">r7-orphan-exports</span>：293 文件，逐导出符号引用计数</li>
+          <li><span class="mono text-gray-300">r7-dead-modules</span>：全仓 import 指定符反查</li>
+          <li><span class="mono text-gray-300">dup-blocks-round6</span>：12 行归一化窗口逐字副本检测，109 组</li>
+          <li><span class="mono text-gray-300">r9-prod-orphans</span>（新）：仅被测试引用的生产模块检测</li>
+          <li>TODO/FIXME/@deprecated/「遗留」标记全扫</li>
+        </ul>
+      </div>
+      <div class="rounded-xl border border-gray-800 bg-gray-900/40 p-5">
+        <div class="text-sm font-semibold text-sky-300 mb-2">#90/#91 之后的新暴露复查</div>
+        <ul class="text-sm text-gray-400 space-y-1.5 list-disc pl-4">
+          <li><span class="mono text-gray-300">62ec0aa</span>（#90）diff 逐文件核对新孤立面：diceService 收窄至 <span class="mono">rollD</span> 后，coc7 骰子原语 rollD6/roll3d6/roll2d6 全部内部自洽或被角色创建链消费</li>
+          <li>#91 桶经 <span class="mono">gh issue view 91</span> 核对：/api/saves*×4、/api/rag/story-overview、bridge 死包装×4 —— 与排除清单逐一吻合，无新增端点/包装漏网</li>
+          <li>DB schema 10 表逐一核对活性（user_graphs 已随 #67 清退，仅余 ragService 注释留痕）</li>
+        </ul>
+      </div>
+      <div class="rounded-xl border border-gray-800 bg-gray-900/40 p-5">
+        <div class="text-sm font-semibold text-sky-300 mb-2">热点抽验（按近期变更加权）</div>
+        <ul class="text-sm text-gray-400 space-y-1.5 list-disc pl-4">
+          <li>kpGraph（1097 行）/ roomService（1253 行）导出面与内部引用</li>
+          <li>kpTurnService 工具循环接缝（#75/#77/#83 单源化后形态）</li>
+          <li>routes 直触 SQL 面（ADR-0001 红线）</li>
+          <li>client 全页面注册/组件引用/utils 消费链</li>
+          <li>e2e/lib/harness 8 导出全部被 ≥1 入口使用；scripts/eval ab-* 全部被 docs/experiments 引用</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ 三大类复核 ═══════════ -->
+  <section>
+    <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2">
+      <span class="w-2 h-2 rounded-full bg-emerald-400"></span>三大类全扫复核结果
+    </h2>
+    <div class="space-y-4">
+
+      <div class="rounded-xl border border-gray-800 bg-gray-900/40 overflow-hidden">
+        <div class="px-5 py-4 flex items-start justify-between gap-4">
+          <div>
+            <div class="font-semibold text-white">① 孤儿模块 / 死文件</div>
+            <p class="text-sm text-gray-400 mt-1">dead-modules 扫描 102 命中全部为测试文件（test runner 发现制）、CLI/eval 入口（package.json scripts 或 <span class="mono">node --import</span> hook 加载）、运行时入口。r9 新增「仅被测试引用的生产模块」检测：仅 <span class="mono">server/testHelpers</span>、<span class="mono">client/testFixtures</span>（测试基座，应然）与 training 的 register-ts/ts-resolve/cli（#87 文档化用法）命中。</p>
+          </div>
+          <span class="shrink-0 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">0 新发现</span>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-gray-800 bg-gray-900/40 overflow-hidden">
+        <div class="px-5 py-4 flex items-start justify-between gap-4">
+          <div>
+            <div class="font-semibold text-white">② 死代码 / 孤儿导出</div>
+            <p class="text-sm text-gray-400 mt-1">孤儿导出全量命中均为：<b>类型导出仅文件内自用</b>（RoomPromptMessage、StartGateResult、DossierNpc…）与<b>可测性导出</b>（kpGraph.computeStallLevelFromHistory、originalLookup.questionScore 等仅供 spec 断言）——即 R8 封口的「导出过宽 ~165 处」lint 级 churn 面，非死代码。零运行时死符号；#90 后未出现新的零调用方导出。</p>
+          </div>
+          <span class="shrink-0 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">0 新发现</span>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-gray-800 bg-gray-900/40 overflow-hidden">
+        <div class="px-5 py-4 flex items-start justify-between gap-4">
+          <div>
+            <div class="font-semibold text-white">③ 逐字副本</div>
+            <p class="text-sm text-gray-400 mt-1">109 组重复窗口全部归位既有封口：e2e journey 行为差异副本（#64 政策）、ab-* spawnServer 差异副本（#82/#87 已收编公共 judge/pdf/harness，剩余为口径刻意分叉）、verify-shots walk 脚本（排除清单）、client 页面模板闭合标签与 <span class="mono">.page-title</span> 3 行样式尾（标记级，见下表）。产品代码零结构性逐字副本残留。</p>
+          </div>
+          <span class="shrink-0 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">0 新发现</span>
+        </div>
+      </div>
+
+    </div>
+  </section>
+
+  <!-- ═══════════ 抽验过的「Not worth it」 ═══════════ -->
+  <section>
+    <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2">
+      <span class="w-2 h-2 rounded-full bg-amber-400"></span>本轮抽验过、判 Not worth it 的面（防回锅记录）
+    </h2>
+    <div class="rounded-xl border border-gray-800 overflow-hidden">
+      <table class="w-full text-sm">
+        <thead class="bg-gray-900/80 text-gray-400 text-left">
+          <tr><th class="px-4 py-3 font-medium">位置</th><th class="px-4 py-3 font-medium">观察</th><th class="px-4 py-3 font-medium">判级与理由</th></tr>
+        </thead>
+        <tbody class="divide-y divide-gray-800 text-gray-300">
+          <tr class="bg-gray-900/30">
+            <td class="px-4 py-3 mono text-xs align-top">server/src/routes/characters.routes.ts</td>
+            <td class="px-4 py-3 align-top">characters 表 SQL 内联在路由层（4 端点 CRUD），房间域有 roomStorage而角色域没有对应存储 module</td>
+            <td class="px-4 py-3 align-top"><span class="text-amber-400 font-semibold">Not worth it</span> — 非房间表，不触 ADR-0001 红线；纯 CRUD 无对账/节流复杂度，抽 characterStorage 是浅 module（删除测试：只搬不移峰）。除非角色域长出运行时状态，否则不值得开 seam。</td>
+          </tr>
+          <tr class="bg-gray-900/30">
+            <td class="px-4 py-3 mono text-xs align-top">config.ts / roomService.ts:531 / shared/types/room.ts kp_chunk</td>
+            <td class="px-4 py-3 align-top"><span class="mono">KP_CHUNK_STREAM=1</span> 实验帧：服务端广播、客户端零消费（类型注释自陈「TTFT 测量；客户端未消费」）</td>
+            <td class="px-4 py-3 align-top"><span class="text-amber-400 font-semibold">Not worth it</span> — 文档化的 TTFT 测量仪器（默认关、零额外写入语义同 wire 采样），自Aware 死面而非漂移产物；与 PREFETCH_TRACE 同类。若未来确认不做流式，可随仪器清理票一并下线。</td>
+          </tr>
+          <tr class="bg-gray-900/30">
+            <td class="px-4 py-3 mono text-xs align-top">client/src/pages/scripts + settings（.page-title）</td>
+            <td class="px-4 py-3 align-top">3 行页面标题样式逐字重复</td>
+            <td class="px-4 py-3 align-top"><span class="text-amber-400 font-semibold">Not worth it</span> — 标记级重复，抽公共样式的 churn 大于收益（R8 同级封口）。</td>
+          </tr>
+          <tr class="bg-gray-900/30">
+            <td class="px-4 py-3 mono text-xs align-top">shared/coc/coc7.ts rollD6/roll3d6/roll2d6</td>
+            <td class="px-4 py-3 align-top">骰子原语导出仅被同文件 rollAllAttributes 链消费</td>
+            <td class="px-4 py-3 align-top"><span class="text-amber-400 font-semibold">Not worth it</span> — 内部自洽 + 角色创建链（coc7Character / occupation 页）活消费；收窄导出属 R8 churn 面，非死代码。</td>
+          </tr>
+          <tr class="bg-gray-900/30">
+            <td class="px-4 py-3 mono text-xs align-top">仓库根 <span class="mono">5MB</span>（0 字节）/ <span class="mono">training/training/out/</span>（空目录）</td>
+            <td class="px-4 py-3 align-top">未跟踪杂散产物</td>
+            <td class="px-4 py-3 align-top"><span class="text-amber-400 font-semibold">Not worth it（架构外）</span> — 房间清扫级别，不入票。</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ═══════════ #91 桶核对 ═══════════ -->
+  <section>
+    <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2">
+      <span class="w-2 h-2 rounded-full bg-violet-400"></span>#91 待拍板桶核对（OPEN，ready-for-human）
+    </h2>
+    <div class="rounded-xl border border-violet-500/30 bg-violet-500/5 p-6">
+      <div class="grid md:grid-cols-3 gap-6">
+        <div>
+          <div class="text-sm font-semibold text-violet-300 mb-2">A. /api/saves* ×4</div>
+          <p class="text-sm text-gray-400">GET/GET:/id/PUT/DELETE:/id（saves.routes.ts）→ saveService → saves 表恒空；#59/#60 已断客户端链。training exporter save 源关联在内。</p>
+        </div>
+        <div>
+          <div class="text-sm font-semibold text-violet-300 mb-2">B. /api/rag/story-overview ×1</div>
+          <p class="text-sm text-gray-400">rag.routes → ragService.storyOverview → vectorStore.getStoryOverview 五层链；#85 已删客户端垂直面，服务端链唯一消费者是路由自测。</p>
+        </div>
+        <div>
+          <div class="text-sm font-semibold text-violet-300 mb-2">C. bridge 死包装 ×4</div>
+          <p class="text-sm text-gray-400">characterDelete / characterDetail / listScripts / importScript（R8 库存修正后 ×4）；方法体在 platform/bridge.ts 由 bridge.test.ts 续命，退役时随端点一起清。</p>
+        </div>
+      </div>
+      <p class="mt-5 text-sm text-gray-400 border-t border-violet-500/20 pt-4">
+        <span class="text-violet-300 font-semibold">核对结论：</span>
+        桶内清单与本轮全扫命中完全一致，<b class="text-gray-200">无第 9 个残面需要并入</b>。
+        这是全仓最后一个 OPEN 架构决策点——其余 34 票（#57–#90）全部关闭且 CI 绿
+        （基线：server 827+1skip / client 113 / training 50；tsc 三包 0 错误）。
+      </p>
+    </div>
+  </section>
+
+  <!-- ═══════════ 架构现状俯瞰 ═══════════ -->
+  <section>
+    <h2 class="text-xl font-bold text-white mb-4 flex items-center gap-2">
+      <span class="w-2 h-2 rounded-full bg-sky-400"></span>收敛后的接缝地图（现状即目标态）
+    </h2>
+    <div class="rounded-xl border border-gray-800 bg-gray-900/40 p-6 overflow-x-auto">
+      <pre class="mermaid">
+flowchart LR
+  subgraph client["client（无领域状态 · ADR-0002）"]
+    pages["pages\n页面零领域逻辑"]
+    rs["RoomClient\nroomStore"]
+    bridge["platform/bridge\nwire 类型 · 实现态"]
+  end
+  subgraph server["server（服务端权威单轨）"]
+    rest["REST routes\nauth/settings/stories/scripts/\nrag/dossier/characters/rooms"]
+    ws["ws/rooms\nJSON 编解码 adapter"]
+    ledger["RoomLedger\n订阅簿 + 帧规划"]
+    roomsvc["RoomService\n领域唯一 interface\n运行时状态 + 串行队列"]
+    tk["TurnKnowledge\n回合知识装配 deep module"]
+    graph["kpGraph + kpTurnService\n服务端工具循环"]
+    rules["rule-engine\n骰子/结算真源 coc7Rules"]
+    dossier["dossier 域\ncore / generate 双 seam"]
+    rag["rag 检索补充层\nchunker→embed→rerank"]
+  end
+  pages --> rs --> bridge
+  bridge -->|wire| ws
+  bridge -->|REST| rest
+  rest --> roomsvc
+  ws --> ledger --> roomsvc
+  roomsvc --> tk --> dossier
+  tk --> rag
+  roomsvc --> graph --> rules
+  tk -->|查证工具薄委托| dossier
+      </pre>
+      <p class="text-sm text-gray-500 mt-4">
+        图中每条边都是九轮走查加固后的显式 seam：REST/ws 不触房间表（ADR-0001）、客户端不组提示词不拉 RAG（ADR-0002）、
+        协议适配器私有转换不做跨协议统一层（ADR-0003）、知识供给双轨（ADR-0007）。
+        本轮未发现任何一条边存在「理解一个概念要在多个小模块间弹跳」或「接口与实现一样宽」的回归。
+      </p>
+    </div>
+  </section>
+
+  <!-- ═══════════ 终判 ═══════════ -->
+  <section class="rounded-2xl border border-emerald-500/40 bg-emerald-500/5 glow p-8">
+    <h2 class="text-2xl font-bold text-white">终判：0 条，已收敛 ✦</h2>
+    <div class="mt-4 space-y-3 text-gray-300 leading-relaxed">
+      <p><b class="text-emerald-300">Strong / Worth exploring 新发现：无。</b>
+      第 8 轮唯一候选（importScript 库存修正）已按收敛条件处置为 #91 待拍板桶；本轮对该桶及其周边做逐项核对，确认其闭合了 REST 退役 + bridge 死包装的最后一个残面族。</p>
+      <p>三大类机械化全扫（孤儿模块 / 死代码 / 逐字副本）在排除清单与既有封口之外<b class="text-gray-100">零命中</b>；
+      热点抽验（近期变更最密的 kpGraph、roomService、dossier、harness 双侧）未发现浅化回归或新漂移；
+      CONTEXT.md 词汇与代码落点持续一致（RoomClient、TurnKnowledge、startGate、场景归属等术语均有单一代码锚点）。</p>
+      <p><b class="text-gray-100">后续唯一动作：</b>#91 的三个决策选项（全链退役 / 契约保留 / 逐桶拍板）等待人工拍板——
+      这是产品契约决策而非架构走查发现，不需要再开扫描轮。</p>
+    </div>
+  </section>
+
+  <footer class="text-xs text-gray-600 pb-8">
+    AI-COC-KP 架构走查 · 第 9 轮（终判） · main@62ec0aa · 扫描器：r7-orphan-exports / r7-dead-modules / dup-blocks-round6 / r9-prod-orphans（.scratch） · 历轮报告：architecture-review-round1..8.html
+  </footer>
+</main>
+
+</body>
+</html>

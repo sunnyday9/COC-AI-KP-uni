@@ -1,0 +1,28 @@
+refactor(rooms): 开局门闩组收敛为单一 startGate module（架构走查候选 4）
+
+「能否开局」的判定此前劈在 roomService 两个 REST 入口：startRoom 自带结束态
+终态（#54）/已选剧本/workflow 可用性/成员绑卡四道闩，createSoloRoom 另有一份
+dossier 降质判定——workflow→门闩的映射（rag=已索引 / dossier=已生成+未降质）
+没有单一落点，且 startRoom 的 dossier 分支对同一目录 readdir 扫两遍
+（listDossiersForOwner 拿 scriptId 集合 + dossierGateNoticeForOwner 再扫一遍
+喂 dossierGateNotice）。
+
+- 新建 server/src/services/startGate.ts：checkStartGate(input) 唯一判定入口，
+  双入口差异用 gateFor 表达（'lobby-start' | 'solo-create'），不用两份 if 链
+  复刻；一次 listDossiers 磁盘扫描同时服务「已生成」与「未降质」两个判定
+  （scriptId 集合与降质视图同源一份 DossierListItem[]），消掉双扫描。
+  Mimosa 门禁放行形态保持：质量视图只能经 dossierCore.listDossiers 的 readdir
+  磁盘扫描（文件名非请求输入）+ 纯函数 dossierGateNotice 判降质，REST 可达链
+  上不引入以请求 storyId 为键的 loadDossier/loadGaps keyed fs 读；对知识层
+  （dossierCore/ragService）保持动态 import，startGate 自身零静态运行时依赖。
+- startRoom / createSoloRoom 改为一行门闩调用；门闩差异精确保留：
+  lobby-start 四道闩全开；solo-create 无结束态/已选剧本/绑卡闩（一体动作自己
+  绑卡、房间行尚未存在），缺档案不拦（2026-09-12 #55 会话定的边界，注释保留
+  这层 why），dossier 只拦降质、rag 局零门闩。409 reason/message 逐字节不变；
+  updateRoomStart/syncActiveRoom/beginOpeningIfPending 与 solo 事务边界等
+  成功路径副作用时序不变。sanitizeWorkflow + workflow→门闩分派键解析随迁
+  startGate（workflow 判定与映射同源）。
+- CONTEXT.md「开局门闩」词条补判定单源落点一句。
+- 套件：server vitest 793 passed + 1 skipped（77 文件）、tsc --noEmit 净，
+  与基线一致；dossierStartGate/roomGovernance/soloRoom/rooms.routes 门闩断言
+  原样绿（dossierCore.listDossiers mock 目标随门闩收编无缝迁移）。

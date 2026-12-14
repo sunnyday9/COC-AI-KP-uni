@@ -1,0 +1,15 @@
+{
+  "host": "api.edgefn.net",
+  "model": "GLM-5.3-Flash",
+  "status": 403,
+  "returnedText": false,
+  "finishReason": null,
+  "messageFields": [],
+  "messagePreview": "",
+  "completionTokens": null,
+  "error": {
+    "code": 403,
+    "type": null,
+    "message": "模型不允许访问"
+  }
+}

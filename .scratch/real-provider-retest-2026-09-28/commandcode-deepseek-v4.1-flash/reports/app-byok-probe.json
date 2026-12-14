@@ -1,0 +1,343 @@
+{
+  "at": "2026-09-28T08:29:34.066Z",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "baseUrl": "https://api.commandcode.ai/provider/v1",
+  "loginStatus": 200,
+  "settingsStatus": 200,
+  "apiKeyReturnedBySettings": false,
+  "modelsStatus": 200,
+  "modelsCount": 82,
+  "modelsPayload": [
+    {
+      "value": "claude-sonnet-5",
+      "label": "claude-sonnet-5"
+    },
+    {
+      "value": "claude-sonnet-4-6",
+      "label": "claude-sonnet-4-6"
+    },
+    {
+      "value": "claude-fable-5-1",
+      "label": "claude-fable-5-1"
+    },
+    {
+      "value": "claude-fable-5",
+      "label": "claude-fable-5"
+    },
+    {
+      "value": "claude-opus-5-5",
+      "label": "claude-opus-5-5"
+    },
+    {
+      "value": "claude-opus-5",
+      "label": "claude-opus-5"
+    },
+    {
+      "value": "claude-opus-4-8",
+      "label": "claude-opus-4-8"
+    },
+    {
+      "value": "claude-opus-4-7",
+      "label": "claude-opus-4-7"
+    },
+    {
+      "value": "claude-haiku-4-5-20251001",
+      "label": "claude-haiku-4-5-20251001"
+    },
+    {
+      "value": "gpt-6-astra",
+      "label": "gpt-6-astra"
+    },
+    {
+      "value": "gpt-6-sol",
+      "label": "gpt-6-sol"
+    },
+    {
+      "value": "gpt-6-luna",
+      "label": "gpt-6-luna"
+    },
+    {
+      "value": "gpt-5.6-sol",
+      "label": "gpt-5.6-sol"
+    },
+    {
+      "value": "gpt-5.6-terra",
+      "label": "gpt-5.6-terra"
+    },
+    {
+      "value": "gpt-5.6-luna",
+      "label": "gpt-5.6-luna"
+    },
+    {
+      "value": "gpt-5.5",
+      "label": "gpt-5.5"
+    },
+    {
+      "value": "gpt-5.4",
+      "label": "gpt-5.4"
+    },
+    {
+      "value": "gpt-5.3-codex",
+      "label": "gpt-5.3-codex"
+    },
+    {
+      "value": "gpt-5.4-mini",
+      "label": "gpt-5.4-mini"
+    },
+    {
+      "value": "deepseek/deepseek-v4-pro",
+      "label": "deepseek/deepseek-v4-pro"
+    },
+    {
+      "value": "deepseek/deepseek-v4-flash",
+      "label": "deepseek/deepseek-v4-flash"
+    },
+    {
+      "value": "deepseek/deepseek-v4-flash-vision-exp",
+      "label": "deepseek/deepseek-v4-flash-vision-exp"
+    },
+    {
+      "value": "deepseek/deepseek-v4-flash-fast",
+      "label": "deepseek/deepseek-v4-flash-fast"
+    },
+    {
+      "value": "deepseek/deepseek-v4.1-flash",
+      "label": "deepseek/deepseek-v4.1-flash"
+    },
+    {
+      "value": "moonshotai/Kimi-K3",
+      "label": "moonshotai/Kimi-K3"
+    },
+    {
+      "value": "moonshotai/Kimi-K2.7-Code",
+      "label": "moonshotai/Kimi-K2.7-Code"
+    },
+    {
+      "value": "moonshotai/Kimi-K2.7-Code-Highspeed",
+      "label": "moonshotai/Kimi-K2.7-Code-Highspeed"
+    },
+    {
+      "value": "moonshotai/Kimi-K2.6",
+      "label": "moonshotai/Kimi-K2.6"
+    },
+    {
+      "value": "moonshotai/Kimi-K2.5",
+      "label": "moonshotai/Kimi-K2.5"
+    },
+    {
+      "value": "z-ai/glm-5.3-flash",
+      "label": "z-ai/glm-5.3-flash"
+    },
+    {
+      "value": "z-ai/glm-5.3-flashx",
+      "label": "z-ai/glm-5.3-flashx"
+    },
+    {
+      "value": "zai-org/GLM-5.3",
+      "label": "zai-org/GLM-5.3"
+    },
+    {
+      "value": "zai-org/GLM-5.2",
+      "label": "zai-org/GLM-5.2"
+    },
+    {
+      "value": "zai-org/GLM-5.2-Fast",
+      "label": "zai-org/GLM-5.2-Fast"
+    },
+    {
+      "value": "zai-org/GLM-5.1",
+      "label": "zai-org/GLM-5.1"
+    },
+    {
+      "value": "zai-org/GLM-5",
+      "label": "zai-org/GLM-5"
+    },
+    {
+      "value": "MiniMaxAI/MiniMax-M3",
+      "label": "MiniMaxAI/MiniMax-M3"
+    },
+    {
+      "value": "MiniMaxAI/MiniMax-M2.7",
+      "label": "MiniMaxAI/MiniMax-M2.7"
+    },
+    {
+      "value": "MiniMaxAI/MiniMax-M2.5",
+      "label": "MiniMaxAI/MiniMax-M2.5"
+    },
+    {
+      "value": "xiaomi/mimo-v2.6-pro",
+      "label": "xiaomi/mimo-v2.6-pro"
+    },
+    {
+      "value": "xiaomi/mimo-v2.6-pro-ultraspeed",
+      "label": "xiaomi/mimo-v2.6-pro-ultraspeed"
+    },
+    {
+      "value": "xiaomi/mimo-v2.6-flash",
+      "label": "xiaomi/mimo-v2.6-flash"
+    },
+    {
+      "value": "xiaomi/mimo-v2.5-pro",
+      "label": "xiaomi/mimo-v2.5-pro"
+    },
+    {
+      "value": "xiaomi/mimo-v2.5",
+      "label": "xiaomi/mimo-v2.5"
+    },
+    {
+      "value": "Qwen/Qwen3.8-Omni-Flash",
+      "label": "Qwen/Qwen3.8-Omni-Flash"
+    },
+    {
+      "value": "Qwen/Qwen3.8-Max-0902",
+      "label": "Qwen/Qwen3.8-Max-0902"
+    },
+    {
+      "value": "Qwen/Qwen3.8-Max",
+      "label": "Qwen/Qwen3.8-Max"
+    },
+    {
+      "value": "Qwen/Qwen3.8-27B",
+      "label": "Qwen/Qwen3.8-27B"
+    },
+    {
+      "value": "Qwen/Qwen3.8-Flash",
+      "label": "Qwen/Qwen3.8-Flash"
+    },
+    {
+      "value": "Qwen/Qwen3.7-Max",
+      "label": "Qwen/Qwen3.7-Max"
+    },
+    {
+      "value": "Qwen/Qwen3.7-Plus",
+      "label": "Qwen/Qwen3.7-Plus"
+    },
+    {
+      "value": "Qwen/Qwen3.7-Flash",
+      "label": "Qwen/Qwen3.7-Flash"
+    },
+    {
+      "value": "Qwen/Qwen3.6-Max-Preview",
+      "label": "Qwen/Qwen3.6-Max-Preview"
+    },
+    {
+      "value": "Qwen/Qwen3.6-Plus",
+      "label": "Qwen/Qwen3.6-Plus"
+    },
+    {
+      "value": "meituan/LongCat-2.0",
+      "label": "meituan/LongCat-2.0"
+    },
+    {
+      "value": "stepfun/Step-5-Preview",
+      "label": "stepfun/Step-5-Preview"
+    },
+    {
+      "value": "stepfun/Step-3.7-Flash",
+      "label": "stepfun/Step-3.7-Flash"
+    },
+    {
+      "value": "stepfun/Step-3.5-Flash",
+      "label": "stepfun/Step-3.5-Flash"
+    },
+    {
+      "value": "tencent/hy3-paid",
+      "label": "tencent/hy3-paid"
+    },
+    {
+      "value": "tencent/hy4-preview",
+      "label": "tencent/hy4-preview"
+    },
+    {
+      "value": "google/gemini-3.8-flash",
+      "label": "google/gemini-3.8-flash"
+    },
+    {
+      "value": "google/gemini-3.7-flash",
+      "label": "google/gemini-3.7-flash"
+    },
+    {
+      "value": "google/gemini-3.6-flash",
+      "label": "google/gemini-3.6-flash"
+    },
+    {
+      "value": "google/gemini-3.5-flash",
+      "label": "google/gemini-3.5-flash"
+    },
+    {
+      "value": "google/gemini-3.5-flash-lite",
+      "label": "google/gemini-3.5-flash-lite"
+    },
+    {
+      "value": "google/gemini-3.1-flash-lite",
+      "label": "google/gemini-3.1-flash-lite"
+    },
+    {
+      "value": "sakana/fugu-ultra",
+      "label": "sakana/fugu-ultra"
+    },
+    {
+      "value": "nvidia/nemotron-3-ultra-550b-a55b",
+      "label": "nvidia/nemotron-3-ultra-550b-a55b"
+    },
+    {
+      "value": "thinkingmachines/inkling",
+      "label": "thinkingmachines/inkling"
+    },
+    {
+      "value": "thinkingmachines/inkling-small",
+      "label": "thinkingmachines/inkling-small"
+    },
+    {
+      "value": "stealth/space-bunny-alpha",
+      "label": "stealth/space-bunny-alpha"
+    },
+    {
+      "value": "stealth/pixel-canary",
+      "label": "stealth/pixel-canary"
+    },
+    {
+      "value": "poolside/laguna-s-2.1-free",
+      "label": "poolside/laguna-s-2.1-free"
+    },
+    {
+      "value": "inclusionai/ling-3.0-flash-sante:free",
+      "label": "inclusionai/ling-3.0-flash-sante:free"
+    },
+    {
+      "value": "meta/muse-spark-1.1",
+      "label": "meta/muse-spark-1.1"
+    },
+    {
+      "value": "meta/muse-spark-1.2",
+      "label": "meta/muse-spark-1.2"
+    },
+    {
+      "value": "meta/muse-spark-1.2-contributor",
+      "label": "meta/muse-spark-1.2-contributor"
+    },
+    {
+      "value": "meta/muse-spark-1.3",
+      "label": "meta/muse-spark-1.3"
+    },
+    {
+      "value": "meta/muse-spark-1.3-contributor",
+      "label": "meta/muse-spark-1.3-contributor"
+    },
+    {
+      "value": "xai/grok-4.5",
+      "label": "xai/grok-4.5"
+    },
+    {
+      "value": "xai/grok-4.6",
+      "label": "xai/grok-4.6"
+    },
+    {
+      "value": "xai/grok-4.7",
+      "label": "xai/grok-4.7"
+    }
+  ],
+  "chatStatus": 200,
+  "chatContent": "APP_BYOK_CHAT_OK",
+  "chatError": null
+}

@@ -1,0 +1,449 @@
+{
+  "schemaVersion": 1,
+  "createdAt": "2026-09-28T06:18:20.272Z",
+  "endpoint": {
+    "baseUrl": "https://api.edgefn.net/v1",
+    "model": "DeepSeek-V4-Flash-0731",
+    "temperature": 0.7,
+    "maxTokens": 2048
+  },
+  "sampleCount": 57,
+  "judgedCount": 20,
+  "formatRate": 0.9,
+  "verdictRate": 0.8,
+  "failureBreakdown": {
+    "bad_args": 2,
+    "wrong_tool": 1,
+    "no_tool_call": 1
+  },
+  "failures": [
+    {
+      "id": "roll-damage-10",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 roll_dice: {\"sides\":4}；差异: （未找到同名工具调用）",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "chase-attack-47",
+      "category": "wrong_tool",
+      "detail": "调用的工具不在期望集合内（实际: transition_scene, melee_attack；期望其一: chase_turn）",
+      "formatOk": false,
+      "verdictOk": false
+    },
+    {
+      "id": "multi-two-actions-54",
+      "category": "bad_args",
+      "detail": "工具已调用但参数不匹配期望。期望 skill_check: {\"skillName\":\"侦查\",\"skillValue\":65,\"characterId\":\"char_lin\"}；差异: 缺参数 characterId",
+      "formatOk": true,
+      "verdictOk": false
+    },
+    {
+      "id": "chase-hazard-46",
+      "category": "no_tool_call",
+      "detail": "应调用工具但未调用任何工具（期望其一: chase_turn）",
+      "formatOk": false,
+      "verdictOk": false
+    }
+  ],
+  "perTool": [
+    {
+      "tool": "adjust_hp",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "adjust_mp",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "adjust_san",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "apply_major_wound",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "cast_spell",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "chase_turn",
+      "samples": 2,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "development_phase",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 1
+    },
+    {
+      "tool": "end_game",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "environment_damage",
+      "samples": 4,
+      "formatPass": 4,
+      "verdictPass": 4
+    },
+    {
+      "tool": "first_aid",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "grant_clue",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "inspiration_check",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "medicine",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "melee_attack",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "opposed_check",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "ranged_attack",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "read_tome",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "reset_day",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "roll_dice",
+      "samples": 1,
+      "formatPass": 1,
+      "verdictPass": 0
+    },
+    {
+      "tool": "san_check",
+      "samples": 3,
+      "formatPass": 3,
+      "verdictPass": 3
+    },
+    {
+      "tool": "skill_check",
+      "samples": 5,
+      "formatPass": 5,
+      "verdictPass": 4
+    },
+    {
+      "tool": "spend_luck",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "transition_scene",
+      "samples": 0,
+      "formatPass": 0,
+      "verdictPass": 0
+    },
+    {
+      "tool": "trigger_insanity",
+      "samples": 2,
+      "formatPass": 2,
+      "verdictPass": 2
+    }
+  ],
+  "toolCoverage": [
+    {
+      "tool": "skill_check",
+      "covered": true
+    },
+    {
+      "tool": "opposed_check",
+      "covered": true
+    },
+    {
+      "tool": "san_check",
+      "covered": true
+    },
+    {
+      "tool": "roll_dice",
+      "covered": true
+    },
+    {
+      "tool": "adjust_hp",
+      "covered": true
+    },
+    {
+      "tool": "first_aid",
+      "covered": true
+    },
+    {
+      "tool": "adjust_san",
+      "covered": true
+    },
+    {
+      "tool": "adjust_mp",
+      "covered": true
+    },
+    {
+      "tool": "medicine",
+      "covered": true
+    },
+    {
+      "tool": "spend_luck",
+      "covered": true
+    },
+    {
+      "tool": "transition_scene",
+      "covered": true
+    },
+    {
+      "tool": "grant_clue",
+      "covered": true
+    },
+    {
+      "tool": "end_game",
+      "covered": true
+    },
+    {
+      "tool": "trigger_insanity",
+      "covered": true
+    },
+    {
+      "tool": "apply_major_wound",
+      "covered": true
+    },
+    {
+      "tool": "reset_day",
+      "covered": true
+    },
+    {
+      "tool": "melee_attack",
+      "covered": true
+    },
+    {
+      "tool": "ranged_attack",
+      "covered": true
+    },
+    {
+      "tool": "inspiration_check",
+      "covered": true
+    },
+    {
+      "tool": "cast_spell",
+      "covered": true
+    },
+    {
+      "tool": "read_tome",
+      "covered": true
+    },
+    {
+      "tool": "chase_turn",
+      "covered": true
+    },
+    {
+      "tool": "environment_damage",
+      "covered": true
+    },
+    {
+      "tool": "development_phase",
+      "covered": true
+    }
+  ],
+  "endpointErrors": [
+    {
+      "id": "roll-random-11",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "adjust-hp-12",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "major-wound-13",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "major-wound-dying-14",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "first-aid-15",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "first-aid-fail-16",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "medicine-17",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "spend-luck-18",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "opposed-counter-19",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "opposed-dodge-20",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "opposed-social-21",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "opposed-assist-22",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "melee-basic-23",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "melee-impale-24",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "melee-npc-25",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "ranged-pointblank-26",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "ranged-long-27",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "ranged-npc-28",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "clue-obvious-29",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "clue-hidden-30",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "clue-freeform-31",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "scene-transition-32",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "end-victory-33",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "end-defeat-34",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "reset-day-35",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "inspiration-regular-36",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "inspiration-hard-37",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "inspiration-extreme-38",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "cast-first-39",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "cast-repeat-40",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "adjust-mp-41",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "tome-browse-42",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "tome-study-43",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "tome-consult-44",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "chase-start-45",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "narr-chitchat-56",
+      "message": "429 status code (no body)"
+    },
+    {
+      "id": "narr-no-dice-57",
+      "message": "429 status code (no body)"
+    }
+  ],
+  "usage": {
+    "promptTokens": 171653,
+    "completionTokens": 11258
+  },
+  "durationMs": 101672,
+  "traceFile": ".scratch/real-provider-retest-2026-09-28/traces/golden-eval-http.jsonl"
+}

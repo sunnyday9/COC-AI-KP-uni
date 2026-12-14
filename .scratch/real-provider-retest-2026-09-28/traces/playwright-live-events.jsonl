@@ -1,0 +1,6 @@
+{"at":"2026-09-28T06:39:24.273Z","kind":"request","method":"GET","url":"http://127.0.0.1:3200/api/auth/me"}
+{"at":"2026-09-28T06:39:24.604Z","kind":"request","method":"POST","url":"http://127.0.0.1:3200/api/auth/login"}
+{"at":"2026-09-28T06:39:24.845Z","kind":"request","method":"GET","url":"http://127.0.0.1:3200/api/settings"}
+{"at":"2026-09-28T06:39:24.860Z","kind":"request","method":"GET","url":"http://127.0.0.1:3200/api/ai/models"}
+{"at":"2026-09-28T06:39:24.942Z","kind":"request","method":"POST","url":"http://127.0.0.1:3200/api/ai/chat"}
+{"at":"2026-09-28T06:39:27.476Z","kind":"live-chat-response","status":200,"content":"OK"}

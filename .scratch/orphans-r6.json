@@ -1,0 +1,1103 @@
+[
+ {
+  "file": "server\\src\\agent\\kpGraph.ts",
+  "name": "InvokeLLMResult"
+ },
+ {
+  "file": "server\\src\\agent\\kpGraph.ts",
+  "name": "KpGraphResult"
+ },
+ {
+  "file": "server\\src\\agent\\kpGraph.ts",
+  "name": "KpAgentState"
+ },
+ {
+  "file": "server\\src\\agent\\kpGraph.ts",
+  "name": "parseToolResultContent"
+ },
+ {
+  "file": "server\\src\\agent\\kpGraph.ts",
+  "name": "SanState"
+ },
+ {
+  "file": "server\\src\\agent\\kpGraph.ts",
+  "name": "extractSanStateFromHistory"
+ },
+ {
+  "file": "server\\src\\agent\\kpGraph.ts",
+  "name": "shouldTriggerInsanity"
+ },
+ {
+  "file": "server\\src\\agent\\kpGraph.ts",
+  "name": "computeStallLevelFromHistory"
+ },
+ {
+  "file": "server\\src\\agent\\scriptContext.ts",
+  "name": "ScriptClue"
+ },
+ {
+  "file": "server\\src\\agent\\scriptContext.ts",
+  "name": "ScriptScene"
+ },
+ {
+  "file": "server\\src\\app.ts",
+  "name": "createApp"
+ },
+ {
+  "file": "server\\src\\rag\\chunker.ts",
+  "name": "ChunkerChunkInput"
+ },
+ {
+  "file": "server\\src\\rag\\chunker.ts",
+  "name": "DEFAULT_CHUNK_CHARS"
+ },
+ {
+  "file": "server\\src\\rag\\chunker.ts",
+  "name": "DEFAULT_CHUNK_OVERLAP"
+ },
+ {
+  "file": "server\\src\\rag\\chunker.ts",
+  "name": "DEFAULT_MIN_CHUNK_CHARS"
+ },
+ {
+  "file": "server\\src\\rag\\chunker.ts",
+  "name": "ChunkOptions"
+ },
+ {
+  "file": "server\\src\\rag\\chunker.ts",
+  "name": "StoryChunk"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "MAX_ANNEX_IMAGES"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "PdfImageCandidate"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "VisionParsed"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "AnnexImageRecord"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "AnnexPendingItem"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "AnnexMergedItem"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "AnnexFile"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "RunAnnexResult"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "assertVisionModel"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "parseVisionJson"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "classifyAnnexImage"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "imgDims"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "extractPdfImageCandidates"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "PlaceMatch"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "matchAnnexPlace"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "MergeAnnexResult"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "mergeAnnexIntoDossier"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\annex.ts",
+  "name": "loadAnnex"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\coverageGaps.ts",
+  "name": "GapSpan"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\coverageGaps.ts",
+  "name": "SceneAnchor"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\coverageGaps.ts",
+  "name": "CoverageGapsFile"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\coverageGaps.ts",
+  "name": "splitStoryBlocks"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\coverageGaps.ts",
+  "name": "isCurrentGapsVersion"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "ANCHOR_LEAD"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "ANCHOR_SPAN"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "DEFAULT_BUDGET"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "MAX_CONTENT_CHARS"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "WindowKind"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "LocateTier"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "SpoilerLevel"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "LocateWindow"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "LocatedText"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "buildSceneWindows"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "buildGlobalWindows"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "questionScore"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "scoreWindows"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "selectWindows"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "locateForQuestion"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "classifySpoiler"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "VerifyRenderInput"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "renderVerifyContent"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "renderUnavailable"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "clearVerifyCaches"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\originalLookup.ts",
+  "name": "VerifyMeta"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prefetch.ts",
+  "name": "FACT_QUESTION"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prefetch.ts",
+  "name": "MIN_QUESTION_CHARS"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prefetch.ts",
+  "name": "OVERLAP_RATIO"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prefetch.ts",
+  "name": "MIN_BIGRAMS"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prefetch.ts",
+  "name": "COVERAGE_SUFFICIENT"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prefetch.ts",
+  "name": "INLINE_TIMEOUT_MS"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prefetch.ts",
+  "name": "PREFETCH_TIMEOUT_MS"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prefetch.ts",
+  "name": "PrefetchInput"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prefetch.ts",
+  "name": "PrefetchDecision"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prefetch.ts",
+  "name": "questionOverlap"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prefetch.ts",
+  "name": "decidePrefetch"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prefetch.ts",
+  "name": "PrefetchDeps"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prompts.ts",
+  "name": "DossierBatchInput"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\prompts.ts",
+  "name": "DOSSIER_MAX_CHARS_PER_CALL"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\schema.ts",
+  "name": "DossierCoverageGapSummary"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\schema.ts",
+  "name": "DossierMeta"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\schema.ts",
+  "name": "DossierClue"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\schema.ts",
+  "name": "DossierTransition"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\schema.ts",
+  "name": "DossierEvent"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\schema.ts",
+  "name": "DossierNpc"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\schema.ts",
+  "name": "DossierRelation"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\schema.ts",
+  "name": "DossierTruth"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\schema.ts",
+  "name": "DossierEnding"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\schema.ts",
+  "name": "DossierQuality"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\storyDossierService.ts",
+  "name": "type DossierListItem"
+ },
+ {
+  "file": "server\\src\\rag\\dossier\\storyDossierService.ts",
+  "name": "type GenerateResult"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "DEFAULT_REWRITE_THRESHOLD"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "DEFAULT_MAX_PLAYER_CHARS"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "DEFAULT_REWRITE_TIMEOUT_MS"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "ScoredChunk"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "SceneQuery"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "BuildSceneQueryInput"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "topScoreOf"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "shouldRewrite"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "sanitizeRewrite"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "RewriteQueryDeps"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "RetrieveWithRewriteInput"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "RetrievalResult"
+ },
+ {
+  "file": "server\\src\\rag\\queryBuild.ts",
+  "name": "assertQueryBuildModel"
+ },
+ {
+  "file": "server\\src\\rag\\reranker.ts",
+  "name": "RERANK_MODEL_ID"
+ },
+ {
+  "file": "server\\src\\rag\\reranker.ts",
+  "name": "RerankScorer"
+ },
+ {
+  "file": "server\\src\\rag\\reranker.ts",
+  "name": "RerankResult"
+ },
+ {
+  "file": "server\\src\\rag\\reranker.ts",
+  "name": "RerankOptions"
+ },
+ {
+  "file": "server\\src\\rag\\reranker.ts",
+  "name": "_resetRerankModelForTests"
+ },
+ {
+  "file": "server\\src\\rag\\sceneAttribution.ts",
+  "name": "OffsetChunk"
+ },
+ {
+  "file": "server\\src\\rag\\sceneAttribution.ts",
+  "name": "SceneRef"
+ },
+ {
+  "file": "server\\src\\rag\\sceneAttribution.ts",
+  "name": "Window"
+ },
+ {
+  "file": "server\\src\\rag\\sceneAttribution.ts",
+  "name": "computeSceneWindows"
+ },
+ {
+  "file": "server\\src\\rag\\storyParsers.ts",
+  "name": "parseDocx"
+ },
+ {
+  "file": "server\\src\\rag\\storyParsers.ts",
+  "name": "parseEpub"
+ },
+ {
+  "file": "server\\src\\rag\\storyParsers.ts",
+  "name": "parseHtml"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "SUPPLEMENT_BUDGET_CHARS"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "MAX_SUPPLEMENT_CHUNKS"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "MAX_CROSS_SCENE_CHUNKS"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "CROSS_SCENE_PREFIX"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "OVERLAP_DROP_RATIO"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "OVERLAP_WINDOW"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "AttributionKind"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "SupplementBlock"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "AssembleInput"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "archiveOverlapRatio"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "renderSupplement"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "RetrieveSupplementInput"
+ },
+ {
+  "file": "server\\src\\rag\\supplementAssembly.ts",
+  "name": "RetrieveSupplementResult"
+ },
+ {
+  "file": "server\\src\\rag\\supplementService.ts",
+  "name": "VectorQuery"
+ },
+ {
+  "file": "server\\src\\rag\\supplementService.ts",
+  "name": "SupplementDeps"
+ },
+ {
+  "file": "server\\src\\rag\\supplementService.ts",
+  "name": "BuildSupplementInput"
+ },
+ {
+  "file": "server\\src\\rag\\supplementService.ts",
+  "name": "SupplementResult"
+ },
+ {
+  "file": "server\\src\\rag\\vectorStore.ts",
+  "name": "StoryMeta"
+ },
+ {
+  "file": "server\\src\\rag\\vectorStore.ts",
+  "name": "getChunksByIds"
+ },
+ {
+  "file": "server\\src\\rule-engine\\characterMutators.ts",
+  "name": "CharacterEnding"
+ },
+ {
+  "file": "server\\src\\rule-engine\\characterMutators.ts",
+  "name": "CharacterMutatorDeps"
+ },
+ {
+  "file": "server\\src\\rule-engine\\index.ts",
+  "name": "type ProcessToolCallsResult"
+ },
+ {
+  "file": "server\\src\\rule-engine\\index.ts",
+  "name": "type ToolExecutionHooks"
+ },
+ {
+  "file": "server\\src\\rule-engine\\toolContextFactory.ts",
+  "name": "ToolContextDeps"
+ },
+ {
+  "file": "server\\src\\rule-engine\\types.ts",
+  "name": "ResolveSkillCheckFn"
+ },
+ {
+  "file": "server\\src\\services\\aiService.ts",
+  "name": "LLM_REQUEST_TIMEOUT_MS"
+ },
+ {
+  "file": "server\\src\\services\\aiService.ts",
+  "name": "withRequestTimeout"
+ },
+ {
+  "file": "server\\src\\services\\authService.ts",
+  "name": "AuthUser"
+ },
+ {
+  "file": "server\\src\\services\\authService.ts",
+  "name": "validateCredentials"
+ },
+ {
+  "file": "server\\src\\services\\indexOrchestration.ts",
+  "name": "IndexOptions"
+ },
+ {
+  "file": "server\\src\\services\\indexOrchestration.ts",
+  "name": "IndexResult"
+ },
+ {
+  "file": "server\\src\\services\\kpAgentService.ts",
+  "name": "KpInvokeBody"
+ },
+ {
+  "file": "server\\src\\services\\kpAgentService.ts",
+  "name": "KpInvokeResult"
+ },
+ {
+  "file": "server\\src\\services\\kpAgentService.ts",
+  "name": "KpStreamHandlers"
+ },
+ {
+  "file": "server\\src\\services\\kpAgentService.ts",
+  "name": "invokeKp"
+ },
+ {
+  "file": "server\\src\\services\\kpAgentService.ts",
+  "name": "invokeKpStream"
+ },
+ {
+  "file": "server\\src\\services\\kpPromptService.ts",
+  "name": "BASE_INSTRUCTIONS"
+ },
+ {
+  "file": "server\\src\\services\\kpPromptService.ts",
+  "name": "SUPPLEMENT_SOURCE_NOTE"
+ },
+ {
+  "file": "server\\src\\services\\kpPromptService.ts",
+  "name": "WORKFLOW_KNOWLEDGE_SOURCE"
+ },
+ {
+  "file": "server\\src\\services\\kpPromptService.ts",
+  "name": "baseInstructionsFor"
+ },
+ {
+  "file": "server\\src\\services\\kpPromptService.ts",
+  "name": "buildKnowledgeBlock"
+ },
+ {
+  "file": "server\\src\\services\\kpPromptService.ts",
+  "name": "buildCharacterBlock"
+ },
+ {
+  "file": "server\\src\\services\\kpPromptService.ts",
+  "name": "buildMemoryBlock"
+ },
+ {
+  "file": "server\\src\\services\\kpPromptService.ts",
+  "name": "buildRecentTurnsBlock"
+ },
+ {
+  "file": "server\\src\\services\\kpPromptService.ts",
+  "name": "RoomPromptMessage"
+ },
+ {
+  "file": "server\\src\\services\\kpPromptService.ts",
+  "name": "RoomPromptOpts"
+ },
+ {
+  "file": "server\\src\\services\\kpPromptService.ts",
+  "name": "RosterMessage"
+ },
+ {
+  "file": "server\\src\\services\\kpTurnService.ts",
+  "name": "KpTurnHandlers"
+ },
+ {
+  "file": "server\\src\\services\\kpTurnWireShape.ts",
+  "name": "MAX_TOOL_RESULT_CHARS"
+ },
+ {
+  "file": "server\\src\\services\\kpTurnWireShape.ts",
+  "name": "MAX_TOOL_RESULT_SUMMARY_CHARS"
+ },
+ {
+  "file": "server\\src\\services\\llm\\types.ts",
+  "name": "ProtocolAdapter"
+ },
+ {
+  "file": "server\\src\\services\\mockAi.ts",
+  "name": "MOCK_NARRATIVE"
+ },
+ {
+  "file": "server\\src\\services\\roomMemory.ts",
+  "name": "SummarizePayload"
+ },
+ {
+  "file": "server\\src\\services\\roomService.ts",
+  "name": "RoomMember"
+ },
+ {
+  "file": "server\\src\\services\\roomService.ts",
+  "name": "RoomStoryContext"
+ },
+ {
+  "file": "server\\src\\services\\roomService.ts",
+  "name": "leaveRoomAsOwner"
+ },
+ {
+  "file": "server\\src\\services\\roomService.ts",
+  "name": "reapStaleRooms"
+ },
+ {
+  "file": "server\\src\\services\\roomService.ts",
+  "name": "_clearRoomRegistryForTests"
+ },
+ {
+  "file": "server\\src\\services\\roomStorage.ts",
+  "name": "characterSheetJson"
+ },
+ {
+  "file": "server\\src\\services\\scriptService.ts",
+  "name": "SCRIPT_EXTENSIONS"
+ },
+ {
+  "file": "server\\src\\services\\scriptService.ts",
+  "name": "ScriptListItem"
+ },
+ {
+  "file": "server\\src\\services\\settingsService.ts",
+  "name": "DEFAULT_SETTINGS"
+ },
+ {
+  "file": "server\\src\\services\\settingsService.ts",
+  "name": "StoredAiConfig"
+ },
+ {
+  "file": "server\\src\\services\\settingsService.ts",
+  "name": "StoredSettings"
+ },
+ {
+  "file": "server\\src\\services\\settingsService.ts",
+  "name": "validatePatch"
+ },
+ {
+  "file": "server\\src\\services\\settingsService.ts",
+  "name": "withoutApiKey"
+ },
+ {
+  "file": "server\\src\\services\\startGate.ts",
+  "name": "StartGateFor"
+ },
+ {
+  "file": "server\\src\\services\\startGate.ts",
+  "name": "StartGateMemberSummary"
+ },
+ {
+  "file": "server\\src\\services\\startGate.ts",
+  "name": "StartGateRoomSummary"
+ },
+ {
+  "file": "server\\src\\services\\startGate.ts",
+  "name": "StartGateInput"
+ },
+ {
+  "file": "server\\src\\services\\startGate.ts",
+  "name": "StartGateResult"
+ },
+ {
+  "file": "server\\src\\services\\storyService.ts",
+  "name": "STORY_EXTENSIONS"
+ },
+ {
+  "file": "server\\src\\services\\storyService.ts",
+  "name": "StoryListItem"
+ },
+ {
+  "file": "server\\src\\services\\turnKnowledge.ts",
+  "name": "TurnStage"
+ },
+ {
+  "file": "server\\src\\services\\turnKnowledge.ts",
+  "name": "TurnKnowledgeInput"
+ },
+ {
+  "file": "server\\src\\services\\wireSampleService.ts",
+  "name": "KpWireSampleInput"
+ },
+ {
+  "file": "server\\src\\services\\wireSampleService.ts",
+  "name": "buildWireMessages"
+ },
+ {
+  "file": "server\\src\\services\\wireSampleService.ts",
+  "name": "listWireSamplesForRoom"
+ },
+ {
+  "file": "server\\src\\testHelpers.ts",
+  "name": "TEST_PASSWORD_WRONG"
+ },
+ {
+  "file": "server\\src\\utils\\logging.ts",
+  "name": "LogLevel"
+ },
+ {
+  "file": "server\\src\\utils\\logging.ts",
+  "name": "LogContext"
+ },
+ {
+  "file": "server\\src\\utils\\logging.ts",
+  "name": "Logger"
+ },
+ {
+  "file": "server\\src\\utils\\outboundUrl.ts",
+  "name": "ipv4FromIpv6Suffix"
+ },
+ {
+  "file": "server\\src\\utils\\outboundUrl.ts",
+  "name": "isIpv4Literal"
+ },
+ {
+  "file": "server\\src\\utils\\outboundUrl.ts",
+  "name": "unsafeIpv4Reason"
+ },
+ {
+  "file": "server\\src\\utils\\pathSafety.ts",
+  "name": "isSubpath"
+ },
+ {
+  "file": "server\\src\\utils\\pathSafety.ts",
+  "name": "assertRealPathInDir"
+ },
+ {
+  "file": "server\\src\\utils\\pathSafety.ts",
+  "name": "assertParentRealPathInDir"
+ },
+ {
+  "file": "server\\src\\ws\\progress.ts",
+  "name": "RagProgressPayload"
+ },
+ {
+  "file": "server\\src\\ws\\progress.ts",
+  "name": "pushRagProgress"
+ },
+ {
+  "file": "server\\src\\ws\\roomLedger.ts",
+  "name": "RoomSubscriber"
+ },
+ {
+  "file": "server\\src\\ws\\roomLedger.ts",
+  "name": "SyncPlan"
+ },
+ {
+  "file": "client\\src\\components\\layout\\AppLayout.vue",
+  "name": "AppLayoutActive"
+ },
+ {
+  "file": "client\\src\\composables\\useToast.ts",
+  "name": "ToastType"
+ },
+ {
+  "file": "client\\src\\composables\\useToast.ts",
+  "name": "ToastItem"
+ },
+ {
+  "file": "client\\src\\platform\\config.ts",
+  "name": "resetBaseUrlCache"
+ },
+ {
+  "file": "client\\src\\platform\\index.ts",
+  "name": "initBridge"
+ },
+ {
+  "file": "client\\src\\platform\\token.ts",
+  "name": "TOKEN_KEY"
+ },
+ {
+  "file": "client\\src\\platform\\token.ts",
+  "name": "UnauthorizedListener"
+ },
+ {
+  "file": "client\\src\\platform\\ws.ts",
+  "name": "RoomFrameHandler"
+ },
+ {
+  "file": "client\\src\\platform\\ws.ts",
+  "name": "WSServiceOptions"
+ },
+ {
+  "file": "client\\src\\platform\\ws.ts",
+  "name": "SocketTaskLike"
+ },
+ {
+  "file": "client\\src\\services\\ai\\types.ts",
+  "name": "AIAdapter"
+ },
+ {
+  "file": "client\\src\\stores\\roomStore.ts",
+  "name": "RoomConnectionState"
+ },
+ {
+  "file": "client\\src\\stores\\roomStore.ts",
+  "name": "RoomRemovedReason"
+ },
+ {
+  "file": "client\\src\\stores\\roomStore.ts",
+  "name": "RoomMessageRecord"
+ },
+ {
+  "file": "client\\src\\stores\\settingsStore.ts",
+  "name": "RAGEmbeddingProvider"
+ },
+ {
+  "file": "client\\src\\stores\\storyStore.ts",
+  "name": "StoryFile"
+ },
+ {
+  "file": "client\\src\\testFixtures.ts",
+  "name": "TEST_PASSWORD_BAD"
+ },
+ {
+  "file": "client\\src\\testFixtures.ts",
+  "name": "TEST_PASSWORD_LONG"
+ },
+ {
+  "file": "client\\src\\testFixtures.ts",
+  "name": "TEST_TOKEN_A"
+ },
+ {
+  "file": "client\\src\\testFixtures.ts",
+  "name": "TEST_TOKEN_B"
+ },
+ {
+  "file": "client\\src\\testFixtures.ts",
+  "name": "TEST_TOKEN_C"
+ },
+ {
+  "file": "client\\src\\testFixtures.ts",
+  "name": "TEST_KEY_A"
+ },
+ {
+  "file": "client\\src\\testFixtures.ts",
+  "name": "TEST_KEY_B"
+ },
+ {
+  "file": "client\\src\\testFixtures.ts",
+  "name": "TEST_KEY_C"
+ },
+ {
+  "file": "client\\src\\utils\\parseActionOptions.ts",
+  "name": "ParsedKpContent"
+ },
+ {
+  "file": "training\\src\\exporter.ts",
+  "name": "ExportMeta"
+ },
+ {
+  "file": "training\\src\\exporter.ts",
+  "name": "ExportLine"
+ },
+ {
+  "file": "training\\src\\exporter.ts",
+  "name": "ExportStats"
+ },
+ {
+  "file": "training\\src\\exporter.ts",
+  "name": "ExportResult"
+ },
+ {
+  "file": "training\\src\\exporter.ts",
+  "name": "ExportOptions"
+ },
+ {
+  "file": "training\\src\\exporter.ts",
+  "name": "StreamTurn"
+ },
+ {
+  "file": "training\\src\\exporter.ts",
+  "name": "extractStreamTurns"
+ },
+ {
+  "file": "shared\\coc\\coc7.ts",
+  "name": "COCSkillDef"
+ },
+ {
+  "file": "shared\\coc\\coc7.ts",
+  "name": "COC7_ATTRIBUTE_IDS"
+ },
+ {
+  "file": "shared\\coc\\coc7.ts",
+  "name": "COCAttributeId"
+ },
+ {
+  "file": "shared\\coc\\coc7.ts",
+  "name": "rollD6"
+ },
+ {
+  "file": "shared\\coc\\coc7.ts",
+  "name": "roll3d6"
+ },
+ {
+  "file": "shared\\coc\\coc7.ts",
+  "name": "roll2d6"
+ },
+ {
+  "file": "shared\\coc\\coc7.ts",
+  "name": "rollAttribute3d6"
+ },
+ {
+  "file": "shared\\coc\\coc7.ts",
+  "name": "rollAttribute2d6p6"
+ },
+ {
+  "file": "shared\\coc\\coc7Character.ts",
+  "name": "buildOccupationSkills"
+ },
+ {
+  "file": "shared\\coc\\coc7Character.ts",
+  "name": "buildPersonalInterestSkills"
+ },
+ {
+  "file": "shared\\coc\\coc7Character.ts",
+  "name": "mergeSkills"
+ },
+ {
+  "file": "shared\\coc\\coc7Character.ts",
+  "name": "getDerivedSkillValues"
+ },
+ {
+  "file": "shared\\coc\\coc7Character.ts",
+  "name": "computeDerivedStats"
+ },
+ {
+  "file": "shared\\coc\\coc7Character.ts",
+  "name": "getDamageBonusAndBuild"
+ },
+ {
+  "file": "shared\\coc\\coc7Rules.ts",
+  "name": "ResolveSkillCheckResult"
+ },
+ {
+  "file": "shared\\coc\\diceService.ts",
+  "name": "RuleSystem"
+ },
+ {
+  "file": "shared\\coc\\diceService.ts",
+  "name": "rollD100"
+ },
+ {
+  "file": "shared\\coc\\diceService.ts",
+  "name": "rollD20"
+ },
+ {
+  "file": "shared\\coc\\diceService.ts",
+  "name": "cocResult"
+ },
+ {
+  "file": "shared\\coc\\diceService.ts",
+  "name": "cocResultText"
+ },
+ {
+  "file": "shared\\coc\\diceService.ts",
+  "name": "dndResult"
+ },
+ {
+  "file": "shared\\coc\\insanityTables.ts",
+  "name": "InsanitySymptom"
+ },
+ {
+  "file": "shared\\coc\\insanityTables.ts",
+  "name": "IMMEDIATE_BOUT_SYMPTOMS"
+ },
+ {
+  "file": "shared\\coc\\insanityTables.ts",
+  "name": "SUMMARY_BOUT_SYMPTOMS"
+ },
+ {
+  "file": "shared\\constants\\providers.ts",
+  "name": "LLM_PROTOCOLS"
+ },
+ {
+  "file": "shared\\constants\\providers.ts",
+  "name": "PROTOCOL_DEFAULT_BASE_URL"
+ },
+ {
+  "file": "shared\\tools\\kpValidation.ts",
+  "name": "TEXT_SIMULATION_PATTERNS"
+ },
+ {
+  "file": "shared\\tools\\storyLookupTools.ts",
+  "name": "StoryLookupToolDef"
+ },
+ {
+  "file": "shared\\tools\\storyLookupTools.ts",
+  "name": "SCENE_LIST_TOOL"
+ },
+ {
+  "file": "shared\\tools\\storyLookupTools.ts",
+  "name": "SCENE_DOSSIER_TOOL"
+ },
+ {
+  "file": "shared\\tools\\storyLookupTools.ts",
+  "name": "LEXICAL_SEARCH_TOOL"
+ },
+ {
+  "file": "shared\\tools\\storyLookupTools.ts",
+  "name": "VERIFY_ORIGINAL_TOOL"
+ },
+ {
+  "file": "shared\\types\\character.ts",
+  "name": "InsanityState"
+ },
+ {
+  "file": "shared\\types\\character.ts",
+  "name": "COCWeapon"
+ },
+ {
+  "file": "shared\\types\\character.ts",
+  "name": "GamePhase"
+ },
+ {
+  "file": "shared\\types\\game.ts",
+  "name": "MessageRole"
+ },
+ {
+  "file": "shared\\types\\game.ts",
+  "name": "BaseMessage"
+ },
+ {
+  "file": "shared\\types\\room.ts",
+  "name": "RoomKpChunkPayload"
+ },
+ {
+  "file": "shared\\types\\room.ts",
+  "name": "RoomEventFrame"
+ }
+]
+total files: 148, orphans: 275

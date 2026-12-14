@@ -1,0 +1,20 @@
+fix(rag): M1-T3 code-review 修复——契约文档/类型同步 + 失败形态自洽 + 残留清理
+
+审查发现四条真问题，逐条修：
+
+1. **"永不抛出"被打破**：`indexStoryForRag` 的落盘（vectorStore 同步写文件）未包 try/catch，
+   磁盘/权限失败会穿透到路由的 sendError，返回形态与另外三种失败不一致 →
+   统一收成 `{ok:false, error:'index persist failed: …'}`。
+2. **契约文档未同步**：`docs/api-contract.md` 的 `/api/rag/index` 行仍写旧 chunks 请求体
+   （该文档自称唯一接口基准，必须同步）→ 改为新契约并注明带 chunks 明确拒绝。
+3. **bridge 类型未同步**：`shared/types/bridge.ts` 的 `ragIndex` 返回仍是 `{ok,indexed}`，
+   客户端 ragService 却声明 `error?/warning?`（tsc 净靠结构赋值凑巧）→ 同步类型。
+4. **拒绝不完整**：只拒 `chunks.length>0`，`chunks: []` 或非数组被静默忽略并触发全量重建 →
+   改为 `chunks !== undefined` 即拒绝。
+
+另清残留：客户端 `ragService` 的死导入 `RAGChunk`；bridge 测试仍名"posts chunks"且构造旧
+请求体（单测名与数据同步为新契约）；索引块 `type:'rule'` 补注释说明语义（旧 scene/clue
+分类随客户端切块器一并废弃）。
+
+server 614 绿 / client 113 绿、双端 tsc 净。
+(experiment: dossier-workflow M1-T3)

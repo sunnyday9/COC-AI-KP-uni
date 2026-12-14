@@ -1,0 +1,25 @@
+{
+  "createdAt": "2026-09-28T06:39:28.717Z",
+  "providerHost": "api.edgefn.net",
+  "model": "DeepSeek-V4-Flash-0731",
+  "mockAi": false,
+  "checks": [
+    {
+      "check": "BYOK settings save/non-disclosure / models / real chat",
+      "pass": true
+    },
+    {
+      "check": "server-side settings save and key non-disclosure",
+      "pass": true
+    },
+    {
+      "check": "Playwright UI test connection reached real provider",
+      "pass": true
+    }
+  ],
+  "playwrightChat": {
+    "kind": "live-chat-response",
+    "status": 200,
+    "content": "OK"
+  }
+}

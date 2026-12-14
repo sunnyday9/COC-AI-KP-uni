@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Architecture review — AI-COC-KP (round 1)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script type="module">
+      import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+      mermaid.initialize({ startOnLoad: true, theme: "neutral", securityLevel: "loose" });
+    </script>
+    <style>
+      .seam { stroke-dasharray: 4 4; }
+      .deep { background: linear-gradient(135deg, #0f172a, #1e293b); }
+    </style>
+  </head>
+  <body class="bg-stone-50 text-slate-900 font-sans">
+    <main class="max-w-5xl mx-auto px-6 py-12 space-y-12">
+
+      <header class="space-y-3">
+        <h1 class="text-3xl font-serif font-bold">Architecture review — AI-COC-KP</h1>
+        <p class="text-sm text-slate-500">2026-09-12 · main @ e548b4b · server / client / training / shared / scripts 全量走查（上一轮 7 项已落地，本轮只报新发现）</p>
+        <div class="flex gap-4 text-xs text-slate-500 border-t border-b border-stone-200 py-2">
+          <span><span class="inline-block w-3 h-3 border border-slate-400 bg-white align-middle"></span> module</span>
+          <span><span class="inline-block w-4 border-t border-dashed border-slate-400 align-middle"></span> seam</span>
+          <span><span class="inline-block w-4 border-t-2 border-red-600 align-middle"></span> leak / dead</span>
+          <span><span class="inline-block w-3 h-3 deep align-middle"></span> deep module</span>
+        </div>
+      </header>
+
+      <section id="candidates" class="space-y-10">
+
+        <!-- ═══════════════ 候选 1 ═══════════════ -->
+        <article id="c1" class="bg-white rounded-xl border border-stone-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">1 · 葬掉 user-graph 的客户端残链</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">in-process</span>
+            </div>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-0.5">
+            <div>shared/types/bridge.ts:137-149</div>
+            <div>client/src/platform/bridge.ts:435-453</div>
+            <div>client/src/services/ragService.ts:100-131</div>
+            <div>client/src/platform/__tests__/bridge.test.ts:350-363</div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 bg-white p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">Before — 接口面指向不存在的端点</p>
+              <pre class="mermaid">
+flowchart LR
+  P[pages/stores] -.零调用.- W[ragService 3 wrappers]
+  W --> B[bridge ragUserGraph×3]
+  B -- POST /api/rag/user-graph/* --> X["server：路由已删（9d8fc10）"]
+  X:::leak
+  classDef leak stroke:#dc2626,stroke-width:2px,color:#dc2626;
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-200 bg-white p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">After — Bridge interface 收窄</p>
+              <pre class="mermaid">
+flowchart LR
+  P[pages/stores] --> R[ragService 活方法]
+  R --> B[bridge rag* 11 个活方法]
+  B --> S[/api/rag 真实路由/]
+  S:::deep
+  classDef deep fill:#0f172a,color:#fff,stroke:#0f172a;
+              </pre>
+            </div>
+          </div>
+
+          <p><strong>问题</strong>：上一轮把服务端 userGraphStore 退役（9d8fc10）时，客户端这条 seam 的接口面没随葬——Bridge interface 里 3 个方法指向<b>已不存在的路由</b>（server 无任何 /api/rag/user-graph 装配），3 个 wrapper 全仓零调用方，2 个测试在给死接口续命。shallow 到极点：interface 全暴露，implementation 只是 HTTP 透传。</p>
+          <p><strong>方向</strong>：删除三处方法 + wrapper + 2 个测试，Bridge interface 同步收窄（shared/types/bridge.ts）。deletion test 直接通过：删掉后复杂度消失，不再出现在任何 caller。</p>
+          <ul class="text-sm list-disc pl-5 space-y-1">
+            <li>leverage：Bridge 消费方少学 3 个永不成功的调用</li>
+            <li>locality：user-graph 语义回到唯一残存文档（ragService.ts 头注释）</li>
+            <li>删除 4 文件 ~30 行接口面 + 2 个死测试</li>
+          </ul>
+        </article>
+
+        <!-- ═══════════════ 候选 2 ═══════════════ -->
+        <article id="c2" class="bg-white rounded-xl border border-stone-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">2 · 拔掉 inert 的 KPTrace / debugMode / syncServerUrl 残骸</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">mock</span>
+            </div>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-0.5">
+            <div>client/src/services/tracing/（traceBus.ts 118 + types.ts 86 + index.ts 2）</div>
+            <div>client/src/services/ragService.ts:79-96（唯一生产者，含 as unknown as 类型洞）</div>
+            <div>client/src/stores/settingsStore.ts:26-27,135,140 · shared/types/settings.ts:32-33</div>
+            <div>client/src/pages/settings/index.vue:586,606-609</div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4 relative bg-stone-50">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-3">Before — 三段互不相通的残骸</p>
+              <div class="space-y-2 text-xs">
+                <div class="border-2 border-red-500 bg-white rounded p-2">设置页「启用 KPTrace 追踪」toggle<br/><span class="text-slate-400">只写 settings.debugMode</span></div>
+                <div class="text-center text-red-600">↓ 无任何消费者</div>
+                <div class="border border-slate-300 bg-white rounded p-2">traceBus <span class="text-slate-400">enabled 恒 false · 0 订阅者</span><br/><span class="text-slate-400">唯一生产者：ragService.getContext 2 个 emit</span></div>
+                <div class="text-center text-red-600">↓</div>
+                <div class="border border-slate-300 bg-white rounded p-2 text-slate-400">TraceEventMap 86 行：llm_generate / tool_executed / character_snapshot…<br/>全是 ADR-0002 前客户端工具循环的词汇</div>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-4 bg-stone-50">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-3">After — 设置页只剩活开关</p>
+              <div class="space-y-2 text-xs">
+                <div class="deep text-white rounded p-3">设置页：AI / RAG 等活配置维度<br/><span class="text-slate-400">开发调试卡整体移除</span></div>
+                <div class="border border-slate-200 bg-white rounded p-2">ragService.getContext 直返结果，<br/>无 trace 旁路、无类型洞</div>
+              </div>
+            </div>
+          </div>
+
+          <p><strong>问题</strong>：ADR-0002 把 KP 工具循环收进服务端后，客户端这套 trace 词汇表整体失义，但 module 还在。设置页向用户承诺「记录 Agent 循环、RAG 检索、工具执行全链路事件」——实际什么都不记（traceBus.enabled 无人置 true，0 订阅者）。ragService 里那个 <code>as unknown as</code> 类型洞只为喂这张过时的 TraceEventMap；syncServerUrl 同理是零消费设置维度。</p>
+          <p><strong>方向</strong>：删 tracing/ 三文件 + 2 个 emit + 设置页开发调试卡 + shared settings 两字段（server settingsService 已不做校验依赖，改动面极小）。</p>
+          <ul class="text-sm list-disc pl-5 space-y-1">
+            <li>locality：客户端状态词汇回到真实存在的部分</li>
+            <li>消除 as unknown as 类型洞</li>
+            <li>用户不再面对无效开关</li>
+          </ul>
+        </article>
+
+        <!-- ═══════════════ 候选 3 ═══════════════ -->
+        <article id="c3" class="bg-white rounded-xl border border-stone-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">3 · 删除 saveMigration 死 module</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">Strong</span>
+              <span class="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">in-process</span>
+            </div>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-0.5">
+            <div>server/src/services/saveMigration.ts（160 行，Phase C3/A5）</div>
+            <div>唯一消费者：server/src/services/__tests__/saveMigration.spec.ts:5</div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4 bg-stone-50">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">Before — spec 是唯一的 caller</p>
+              <div class="flex items-center justify-center gap-3 text-xs">
+                <div class="border border-slate-300 bg-white rounded p-2 text-center">saveMigration.ts<br/><span class="text-slate-400">migrate / roomSnapshotToSave / saveToRoomSnapshot</span></div>
+                <div class="text-slate-400">←import—</div>
+                <div class="border-2 border-red-500 bg-white rounded p-2 text-center">自己的 spec</div>
+              </div>
+              <p class="text-xs text-red-600 mt-3 text-center">saveService（REST）不用它 · training exporter 不用它 · 客户端不再产 save</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-4 bg-stone-50">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">After</p>
+              <div class="flex items-center justify-center h-24">
+                <div class="deep text-white rounded p-3 text-xs">services/ 少一个零 caller 文件<br/>快照↔存档互转语义归档进 git 历史</div>
+              </div>
+            </div>
+          </div>
+
+          <p><strong>问题</strong>：ADR-0002（单人 = solo room）落地后，「单机存档」写入链已断——客户端 writeSaveSnapshot 零调用方（见候选 6），saves 表实际恒空。为不存在的存档做归一化与双向迁移，是纯负资产；与上一轮退役 userGraphStore 的判据完全同型。</p>
+          <p><strong>方向</strong>：删 saveMigration.ts + spec。若要更彻底，连同候选 6 一起把 /api/saves 整条 seam 送进 ADR（见候选 6 的 ADR 提示）。</p>
+          <ul class="text-sm list-disc pl-5 space-y-1">
+            <li>deletion test 通过：复杂度直接消失</li>
+            <li>RoomSnapshot 的第二份形状定义（RoomSnapshotLike）随之消失</li>
+          </ul>
+        </article>
+
+        <!-- ═══════════════ 候选 4 ═══════════════ -->
+        <article id="c4" class="bg-white rounded-xl border border-stone-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">4 · rooms.state JSON 文档收一个 codec</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">local-substitutable</span>
+            </div>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-0.5">
+            <div>读：roomStorage.ts:98 · startGate.ts:77 · roomService.ts:727 / 916 / 1014</div>
+            <div>写：roomService.ts:829（{workflow}）· 881（{turnWindowMs, workflow}）· 1022（parse→改→写回）</div>
+            <div>形状定义：roomService.ts:44-61（RoomSnapshot）</div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">Before — 8 个调用点各自摸文档</p>
+              <pre class="mermaid">
+flowchart TB
+  SG[startGate 读 workflow] -.parse.- ST[(rooms.state JSON)]
+  RS[roomService restore/自愈] -.parse.- ST
+  RD[getRoomDetail] -.parse.- ST
+  TW[setRoomTurnWindow] -.parse+patch.- ST
+  LR[listRoomsForUser 读 messages] -.parse.- ST
+  CR[createRoom / createSoloRoom] --手拼 partial--> ST
+  classDef leak stroke:#dc2626,stroke-width:2px;
+  class SG,RS,RD,TW,LR,CR leak
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">After — 一个 codec，列优先/自愈语义留在域内</p>
+              <pre class="mermaid">
+flowchart TB
+  SG[startGate] --> C
+  RS[RoomService 对账/自愈] --> C
+  TW[setRoomTurnWindow] --> C
+  C["roomStorage.readRoomState / patchRoomState（类型化 partial，唯一 try/catch 口径）"]
+  C --> ST[(rooms.state JSON)]
+  C:::deep
+  classDef deep fill:#0f172a,color:#fff,stroke:#0f172a;
+              </pre>
+            </div>
+          </div>
+
+          <p><strong>问题</strong>：CONTEXT.md 说「DB 权威 = 列 + rooms.state JSON 快照」，但这份 JSON 文档的<b>形状知识</b>散在 8 个调用点：每个读点自带一份 ad-hoc 类型断言 + try/catch，每个写点手拼 partial 对象。「列优先覆盖 + ending 自愈」（roomService.ts:727-753）这类对账语义已经收进 RoomService，但文档本身的读写还是人人都碰的裸 seam——改一个字段名要全仓 grep 字面量。</p>
+          <p><strong>方向</strong>：在 roomStorage 加一对 <code>readRoomState(roomId, key)</code> / <code>patchRoomState(roomId, partial)</code>（单点 parse/stringify/脏数据兜底），8 个调用点改走它；对账与自愈仍归 RoomService。deletion test：删掉散装 parse，各 caller 的防御逻辑不复现。</p>
+          <ul class="text-sm list-disc pl-5 space-y-1">
+            <li>leverage：一处改字段，8 个调用点自动跟随</li>
+            <li>locality：state 文档 schema 只在一个 module 声明</li>
+            <li>测试：codec 单测覆盖脏 JSON 矩阵一次</li>
+          </ul>
+        </article>
+
+        <!-- ═══════════════ 候选 5 ═══════════════ -->
+        <article id="c5" class="bg-white rounded-xl border border-stone-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">5 · 意图词表单源：mockAi 停止手抄 kpGraph</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">in-process</span>
+            </div>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-0.5">
+            <div>server/src/agent/kpGraph.ts:184-196（INTENT_RULES_ORDER，权威）</div>
+            <div>server/src/services/mockAi.ts:36-47（INTENT_RULES，手抄镜像）</div>
+            <div>server/src/agent/kpGraph.ts:249 ↔ server/src/services/mockAi.ts:49（COMBAT_SKILLS 双份）</div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">Before — twin tables</p>
+              <div class="flex gap-3 text-xs justify-center">
+                <div class="border border-slate-300 bg-white rounded p-2 w-40">kpGraph<br/><span class="text-slate-400">10 条规则（含 骰|检定、跑去|奔向、服用|佩戴…）</span></div>
+                <div class="text-red-600 font-bold self-center">≠？</div>
+                <div class="border-2 border-red-500 bg-white rounded p-2 w-40">mockAi<br/><span class="text-slate-400">9 条子集（注释自认 "mirrors"）</span></div>
+              </div>
+              <p class="text-xs text-slate-500 mt-3 text-center">已经分叉：combat 词表 kpGraph 多出 砍|刺；investigate 多 搜查</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">After — 一张表</p>
+              <div class="flex flex-col items-center gap-2 text-xs">
+                <div class="deep text-white rounded p-2 w-48 text-center">kpGraph.classifyIntentByRules<br/><span class="text-slate-400">唯一词表（已 export）</span></div>
+                <div class="text-slate-400">↑ mockAi 直接调用</div>
+                <div class="border border-slate-200 bg-white rounded p-2 w-48 text-center">MOCK_AI=1 与真实路径<br/>按定义同判定</div>
+              </div>
+            </div>
+          </div>
+
+          <p><strong>问题</strong>：mockAi 的头注释明说词表 "mirrors mockAi's INTENT_RULES so MOCK_AI=1 and the real LLM path agree"——这是一个靠人肉保持一致的隐式 interface，且已经开始漂移（两表条目数与词面已不同）。MOCK 模式的 e2e/AB 冒烟从此与真实意图分类静默分叉时，没有任何测试会红。</p>
+          <p><strong>方向</strong>：mockAi 改 import classifyIntentByRules（kpGraph 本就在服务端模块图里，无新增重量）；COMBAT_SKILLS 同样单源。mockAi 保留的只是「意图 → 确定性工具脚本」这层它真正拥有的实现。</p>
+          <ul class="text-sm list-disc pl-5 space-y-1">
+            <li>locality：改词表一处生效，mock 同步</li>
+            <li>删除 2 份手抄表</li>
+          </ul>
+        </article>
+
+        <!-- ═══════════════ 候选 6 ═══════════════ -->
+        <article id="c6" class="bg-white rounded-xl border border-stone-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">6 · 客户端 saves 链：确认死透后整体退役</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">ports &amp; adapters</span>
+            </div>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-0.5">
+            <div>client/src/services/saveService.ts（4 个导出，全仓零调用方）</div>
+            <div>client/src/platform/bridge.ts:385-395 + shared/types/bridge.ts（listSaves/readSave/writeSave）</div>
+            <div>server/src/routes/saves.routes.ts + services/saveService.ts（api-contract §7）</div>
+            <div>training/src/exporter.ts（origin:'save' 源 + --no-saves 开关）</div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">Before — 无源之水的一整条 seam</p>
+              <pre class="mermaid">
+flowchart LR
+  V[任何页面] -.零调用.- CS[client saveService]
+  CS --> B[bridge save×3]
+  B --> R["/api/saves（REST 4 动词）"]
+  R --> DB[(saves 表：永远写不进一行)]
+  DB --> E[exporter origin:'save']
+  R:::leak
+  classDef leak stroke:#dc2626,stroke-width:2px;
+              </pre>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">After — 二选一</p>
+              <pre class="mermaid">
+flowchart TB
+  A["方案 a：整链删除（REST + bridge + client + exporter save 源）"]
+  B["方案 b：ADR-0008 记录『saves 只读保留』，客户端死面照删"]
+  A --> W[wire 协议/solo room 是唯一持久化叙事]
+  B --> W
+              </pre>
+            </div>
+          </div>
+
+          <p><strong>问题</strong>：与候选 3 同根——ADR-0002 之后没有任何代码路径再写入 saves 表，但整条 seam（REST 路由、bridge 方法、client service、exporter 的 save 导出源）都还活着，靠 app.test.ts 的一个 404-ish 探测和 bridge 测试维持「存在感」。这与上一轮退役 userGraphStore 的判据一致，只是范围更大、且牵涉 api-contract 文档，需要一次显式拍板而非顺手删。</p>
+          <p><strong>方向</strong>：先删客户端死面（saveService.ts + bridge 3 方法 + shared interface，同候选 1 手法）；REST 是否保留走一个 ADR（「未来导出/导入会回到 room snapshot 而非 GameSaveSnapshot」即可关闭这条线）。</p>
+          <ul class="text-sm list-disc pl-5 space-y-1">
+            <li>leverage：Bridge interface 再收 3 个方法</li>
+            <li>api-contract 与现实重新对齐</li>
+          </ul>
+          <div class="bg-amber-50 border border-amber-200 rounded p-3 text-sm text-amber-900">ADR 提示：与 api-contract §7 相抵，但值得重开——契约描述的写入方已不存在，契约描述的是一条不会再被走的路。</div>
+        </article>
+
+        <!-- ═══════════════ 候选 7 ═══════════════ -->
+        <article id="c7" class="bg-white rounded-xl border border-stone-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">7 · 注入小节标记的隐式接口升为显式常量</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">ports &amp; adapters</span>
+            </div>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-0.5">
+            <div>server/src/services/kpPromptService.ts:179（「## 原文查证（服务端已自动检索…」内联字面量）</div>
+            <div>server/src/rag/dossier/originalLookup.ts:291,302（「【原文查证」标记内联）</div>
+            <div>server/src/rag/supplementAssembly.ts:27（SUPPLEMENT_HEADING 常量——已有单源）</div>
+            <div>scripts/eval/ab-compare.mjs:411-431（三处前缀字面量匹配 wire 内容）</div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">Before — 报告解析器靠字符串嗅探</p>
+              <div class="text-xs space-y-2">
+                <div class="border border-slate-300 bg-white rounded p-2">kpPromptService / originalLookup<br/><span class="text-slate-400">标题字面量散落 2 处</span></div>
+                <div class="text-center text-red-600 text-lg">⇄ 隐式 seam</div>
+                <div class="border border-slate-300 bg-white rounded p-2">ab-compare.mjs<br/><span class="text-slate-400">.includes('## 原文查证（服务端已自动检索') ×3</span></div>
+              </div>
+              <p class="text-xs text-red-600 mt-2 text-center">改标题 → 报告的预取率/补充块统计静默归零</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">After — 标记单源</p>
+              <div class="flex flex-col items-center gap-2 text-xs">
+                <div class="deep text-white rounded p-2 w-52 text-center">shared 或 plain-JS 常量文件<br/><span class="text-slate-400">VERIFY_HEADING / LOOKUP_MARK / SUPPLEMENT_HEADING</span></div>
+                <div class="text-slate-400">↑ 生产代码与报告解析器共同 import</div>
+                <div class="border border-slate-200 bg-white rounded p-2 w-52 text-center">改名 = 类型错误，不是数据黑洞</div>
+              </div>
+            </div>
+          </div>
+
+          <p><strong>问题</strong>：TurnKnowledge 已把「注入列拼装口径」收成全仓单源，但 wire <b>内容里的小节标记</b>仍是 stringly-typed seam：AB 报告对预取/查证/补充块的统计全部依赖 .includes(字面量)，而其中两个字面量在生产代码里连命名常量都不是。这是 ab-compare 度量正确性（#42 gate 的对照数据）依赖的最脆一环。</p>
+          <p><strong>方向</strong>：三个标记升为常量（SUPPLEMENT_HEADING 已是范本）；ab-compare 因是纯 node 不能 import TS，可落一个 scripts/eval/markers.mjs 或让 harness 改读 wire 里的结构化字段。同时把 originalLookup 的「【原文查证」标记与 verify 标题在常量旁写明契约。</p>
+          <ul class="text-sm list-disc pl-5 space-y-1">
+            <li>locality：度量口径不再依赖人肉同步</li>
+            <li>#42 gate 数据的稳定性</li>
+          </ul>
+        </article>
+
+        <!-- ═══════════════ 候选 8 ═══════════════ -->
+        <article id="c8" class="bg-white rounded-xl border border-stone-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">8 · e2e/AB harness 管线抽一个共享 module</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">local-substitutable</span>
+            </div>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-0.5">
+            <div>spawnServer/registerUser/openWs/makeSheet/api 各持一份：e2e/{rooms,multiroom,dossier,room-stress,byok-smoke}.journey.mjs + scripts/eval/ab-compare.mjs（合计 ~25 个重复函数体）</div>
+            <div>estTokens 公式三份：scripts/eval/ab-compare.mjs:130 · ab-reconstruct.mjs:51 · ab-dossier-metrics.mjs:48</div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-4 bg-stone-50">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-3">Before — 六个 harness 各铺各的水管</p>
+              <div class="grid grid-cols-3 gap-2 text-[10px] text-center">
+                <div class="border border-slate-300 bg-white rounded p-1.5">rooms.journey<br/><span class="text-slate-400">4 函数</span></div>
+                <div class="border border-slate-300 bg-white rounded p-1.5">multiroom<br/><span class="text-slate-400">4 函数</span></div>
+                <div class="border border-slate-300 bg-white rounded p-1.5">dossier<br/><span class="text-slate-400">5 函数</span></div>
+                <div class="border border-slate-300 bg-white rounded p-1.5">room-stress<br/><span class="text-slate-400">3 函数</span></div>
+                <div class="border border-slate-300 bg-white rounded p-1.5">byok-smoke<br/><span class="text-slate-400">2 函数</span></div>
+                <div class="border-2 border-red-500 bg-white rounded p-1.5">ab-compare<br/><span class="text-slate-400">5 函数 + estTokens</span></div>
+              </div>
+              <p class="text-xs text-red-600 mt-3 text-center">estTokens（CJK×0.9 + other/3.5）三份——口径漂移 → 跨报告 token 数不可比</p>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-4 bg-stone-50">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-3">After — 一个 harness module</p>
+              <div class="flex flex-col items-center gap-2 text-xs">
+                <div class="deep text-white rounded p-3 w-56 text-center">e2e/harness.mjs<br/><span class="text-slate-400">spawnServer / waitServerReady / registerUser / openWs / makeSheet / api / estTokens</span></div>
+                <div class="text-slate-400">↑ 六个入口薄 import，各留 journey 特有断言</div>
+              </div>
+            </div>
+          </div>
+
+          <p><strong>问题</strong>：ab-compare 头注释自认 "harness plumbing (mirrors e2e journeys)"——又是一组靠镜像维持的复制品。其中 estTokens 是数字型 interface：三个报告脚本各算各的 token，一旦一份改系数，M1-T8 那类跨报告对比（77.2% 基线 vs 新跑）就失去可比性，而且没人会发现。</p>
+          <p><strong>方向</strong>：抽 e2e/harness.mjs（纯 node ESM，无 TS 依赖负担）；estTokens 先行单源，其余函数按 journey 迁移。测试形态不变——harness 本身就是这些脚本的 test surface。</p>
+          <ul class="text-sm list-disc pl-5 space-y-1">
+            <li>leverage：修一处 spawn/超时，六个 harness 生效</li>
+            <li>token 口径跨报告恒定</li>
+          </ul>
+        </article>
+
+        <!-- ═══════════════ 候选 9 ═══════════════ -->
+        <article id="c9" class="bg-white rounded-xl border border-stone-200 shadow-sm p-6 space-y-4">
+          <div class="flex items-start justify-between gap-4">
+            <h2 class="text-xl font-serif font-bold">9 · distill 语料注入近似：镜像对象已删，格式已漂</h2>
+            <div class="flex gap-2 shrink-0">
+              <span class="px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Worth exploring</span>
+              <span class="px-2 py-0.5 rounded-full text-xs bg-slate-100 text-slate-600">in-process</span>
+            </div>
+          </div>
+          <div class="font-mono text-sm text-slate-600 space-y-0.5">
+            <div>training/src/distill/corpus.ts:13,150-165（buildRagContext 注释指名镜像 vectorStore.buildContext）</div>
+            <div>training/src/distill/types.ts:101（"线上 buildContext 同形"）</div>
+            <div>事实：server/src/rag/vectorStore.ts 已无 buildContext（1d83408 删除）；线上 rag 房注入 = renderBlock join（turnKnowledge.ts:172-205）</div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-4">
+            <div class="rounded-lg border border-slate-200 p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">Before — 注释指向已删代码</p>
+              <div class="text-xs space-y-2">
+                <div class="border-2 border-red-500 bg-white rounded p-2">distill buildRagContext<br/><span class="font-mono">## 剧本相关情报 / ### [n] rule</span><br/><span class="text-slate-400">"线上 rag_context 存的就是这个形态" ← 已不真</span></div>
+                <div class="text-center text-slate-400">vs</div>
+                <div class="border border-slate-300 bg-white rounded p-2">线上 wire 行<br/><span class="font-mono">renderBlock(block) join('\n\n')（含跨场景前缀）</span></div>
+              </div>
+            </div>
+            <div class="rounded-lg border border-slate-200 p-3">
+              <p class="text-xs uppercase tracking-wider text-slate-400 mb-2">After — 重建行贴住线上口径</p>
+              <div class="flex flex-col items-center gap-2 text-xs">
+                <div class="deep text-white rounded p-3 w-56 text-center">distill 重建注入<br/><span class="text-slate-400">镜像 renderBlock/plain 装配（或显式标注断代 + caveat）</span></div>
+                <div class="border border-slate-200 bg-white rounded p-2 w-56 text-center">wire 行（source='wire'）与 rebuilt 行同构<br/>教师重放不再看两种「故事情报」</div>
+              </div>
+            </div>
+          </div>
+
+          <p><strong>问题</strong>：这不是重报 buildContext 删除本身，而是那次删除的<b>未尽事项</b>：训练侧仍有代码 + 注释 + 类型注释自称与 buildContext 同形。wire 采样行（source='wire'）没问题，但 'rebuilt' 重建行的注入串从此是一种线上不存在的格式——教师重放看到的「剧本相关情报」分节（<code>### [n] rule</code>）与线上回合实际看到的小节（renderBlock 渲染 + 跨场景前缀）不同构。</p>
+          <p><strong>方向</strong>：小改——buildRagContext 改为镜像 fetchRagContext 的装配口径（纯函数可搬），或最低限度修正注释 + 在 meta.caveats 加一条格式断代标注，防止 #40 蒸馏语料被当成「与线上 wire 同形」。</p>
+          <ul class="text-sm list-disc pl-5 space-y-1">
+            <li>locality：注入格式知识回到 TurnKnowledge 一处</li>
+            <li>训练/线上同构性声明重新为真</li>
+          </ul>
+        </article>
+
+      </section>
+
+      <!-- ═══════════════ 不值得 ═══════════════ -->
+      <section class="bg-white rounded-xl border border-stone-200 shadow-sm p-6 space-y-3">
+        <h2 class="text-xl font-serif font-bold">看了但不值得（Not worth it）</h2>
+        <ul class="text-sm space-y-2 list-disc pl-5">
+          <li><b>roomService.ts（1206 行）再拆</b>：ADR-0001/CONTEXT.md 刻意把它定为房间领域唯一 interface；重量已外移给 startGate/turnKnowledge。再拆只是移动代码，不加深任何 seam。</li>
+          <li><b>kpGraph.ts（1089 行）5 对 plan/generate 节点合并</b>：那是刻意参数化的图拓扑（agentKind + 可追踪 node id）；对外 interface（createKPGraph / invokeKPAgent）很小，本身是 deep module。内部 3 处「找最后一条 user 消息」循环重复属 trivial。</li>
+          <li><b>settings/index.vue（1098 行）/ occupation/index.vue（1326 行）瘦身</b>：表单与向导 UI 的自然体积；角色卡派生已单源 shared/coc。拆 UI 文件换不来 locality。</li>
+          <li><b>training/eval request.ts 的 3 行 toOpenAiToolCall 复制</b>：注释已声明为接受的单点复制（不引 server 运行时），不是漂移风险。</li>
+          <li><b>roomStore / bridge / 路由层</b>：全部是干净的视图模型与薄 adapter（sendDomainError 集中映射 reason→HTTP），没有 leak。</li>
+        </ul>
+      </section>
+
+      <!-- ═══════════════ Top ═══════════════ -->
+      <section id="top-recommendation" class="deep text-white rounded-xl p-8 space-y-3">
+        <p class="text-xs uppercase tracking-wider text-slate-400">Top recommendation</p>
+        <h2 class="text-2xl font-serif font-bold"><a href="#c1" class="underline decoration-slate-500">候选 1：葬掉 user-graph 的客户端残链</a></h2>
+        <p class="text-sm text-slate-300 max-w-3xl">上一轮在服务端删干净了，这一轮把断在客户端的一半收掉——零行为风险、interface 直接变窄、还能顺手带走候选 2 里的 userGraphLength trace 残字段的判断依据。若想一次多收，候选 3（saveMigration）是同样手法的第二刀；候选 2 需要碰设置页 UI，放第二批。</p>
+      </section>
+
+      <footer class="text-xs text-slate-400 text-center pb-8">
+        AI-COC-KP · architecture review round 1 · 2026-09-12 · 词汇表：CONTEXT.md · 不重议：ADR-0001/0002/0003/0007
+      </footer>
+    </main>
+  </body>
+</html>

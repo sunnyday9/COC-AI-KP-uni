@@ -1,0 +1,62 @@
+{
+  "startedAt": "2026-09-28T17:47:10.806Z",
+  "provider": "Command Code",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "endpointHost": "api.commandcode.ai",
+  "mockAi": false,
+  "scope": "Two original PDF stories; solo and two-player live-provider journeys; five player actions per journey.",
+  "journeys": {},
+  "storySources": [
+    {
+      "key": "black-campus",
+      "title": "重返黑色校园",
+      "originalPdf": "AI-COC-KP Story Document\\stories\\重返黑色校园.pdf",
+      "sourceFactFile": "scripts\\eval\\ab-facts\\重返黑色校园.json",
+      "bytes": 1252740,
+      "storyId": "重返黑色校园.pdf",
+      "dossier": {
+        "attempt": 3,
+        "ok": false,
+        "errors": [
+          "dossier generation failed (200): {\"ok\":false,\"error\":\"batch 2/2: Connection error.\"}",
+          "dossier generation failed (200): {\"ok\":false,\"error\":\"batch 2/2: Connection error.\"}",
+          "dossier generation failed (200): {\"ok\":false,\"error\":\"batch 2/2: Connection error.\"}"
+        ]
+      }
+    },
+    {
+      "key": "ignorance-happiness",
+      "title": "无知的幸福",
+      "originalPdf": "AI-COC-KP Story Document\\stories\\无知的幸福_20231101.pdf",
+      "sourceFactFile": "scripts\\eval\\ab-facts\\无知的幸福_20231101.json",
+      "bytes": 3045131,
+      "storyId": "无知的幸福_20231101.pdf",
+      "dossier": {
+        "attempt": 3,
+        "ok": false,
+        "errors": [
+          "dossier generation failed (200): {\"ok\":false,\"error\":\"batch 5/5: Connection error.\"}",
+          "dossier generation failed (200): {\"ok\":false,\"error\":\"batch 5/5: Connection error.\"}",
+          "dossier generation failed (200): {\"ok\":false,\"error\":\"batch 5/5: Connection error.\"}"
+        ]
+      }
+    }
+  ],
+  "realProvider": true,
+  "users": {
+    "owner": "live_eval_owner_1790617632557",
+    "member": "live_eval_member_1790617632557"
+  },
+  "status": "partial",
+  "storyErrors": [
+    {
+      "story": "black-campus",
+      "message": "dossier generation failed (200): {\"ok\":false,\"error\":\"batch 2/2: Connection error.\"}"
+    },
+    {
+      "story": "ignorance-happiness",
+      "message": "dossier generation failed (200): {\"ok\":false,\"error\":\"batch 5/5: Connection error.\"}"
+    }
+  ],
+  "completedAt": "2026-09-28T17:50:13.866Z"
+}

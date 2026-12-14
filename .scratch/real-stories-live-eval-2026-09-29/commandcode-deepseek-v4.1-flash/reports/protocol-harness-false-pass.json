@@ -1,0 +1,1021 @@
+{
+  "startedAt": "2026-09-28T18:54:46.374Z",
+  "provider": "Command Code",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "endpointHost": "api.commandcode.ai",
+  "mockAi": false,
+  "scope": "Two original PDF stories; five real-provider KP actions in solo and alternating two-player rooms. Reused pre-existing source-derived story dossiers; rebuilt only the source-anchor gap sidecars from each uploaded original PDF with the current production algorithm. No fresh dossier generation in this gameplay run.",
+  "journeys": {
+    "cocoon-of-abyss": {
+      "solo": {
+        "roomId": "room_28446e10",
+        "startGateHttp": 200,
+        "phase": "playing",
+        "actions": [
+          {
+            "turn": 1,
+            "playerSeq": 2,
+            "kpSeq": 3,
+            "kpChars": 28,
+            "persisted": true
+          },
+          {
+            "turn": 2,
+            "playerSeq": 4,
+            "kpSeq": 5,
+            "kpChars": 28,
+            "persisted": true
+          },
+          {
+            "turn": 3,
+            "playerSeq": 6,
+            "kpSeq": 7,
+            "kpChars": 28,
+            "persisted": true
+          },
+          {
+            "turn": 4,
+            "playerSeq": 8,
+            "kpSeq": 9,
+            "kpChars": 28,
+            "persisted": true
+          },
+          {
+            "turn": 5,
+            "playerSeq": 10,
+            "kpSeq": 11,
+            "kpChars": 28,
+            "persisted": true
+          }
+        ],
+        "openingSeq": 1,
+        "finalPhase": "playing",
+        "finalState": {
+          "seq": 11,
+          "phase": "playing",
+          "storyId": "奈落之蛹_20220810.pdf",
+          "messages": [
+            {
+              "id": "kp_1790621712630_ih5kan",
+              "timestamp": 1790621712630,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621712701_t7f9xk",
+              "timestamp": 1790621712701,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "我先向古科附中校方和家长了解祝可、李嘉冉的失踪经过，核对书包里的勒索信、时间和交接要求。"
+            },
+            {
+              "id": "kp_1790621716836_7cbo6t",
+              "timestamp": 1790621716836,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621716877_wlox1d",
+              "timestamp": 1790621716877,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "我调查古科附中校长室和教学楼，核对史建林、两名学生最近的行踪、校方记录和可能被遗漏的证词。"
+            },
+            {
+              "id": "kp_1790621719694_2c6x1r",
+              "timestamp": 1790621719694,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621719710_ye1j1g",
+              "timestamp": 1790621719710,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "我搜查教学楼地下工具间附近，确认被旧桌椅堵住的入口是否有人为遮挡，并寻找里面传出的动静或异样痕迹。"
+            },
+            {
+              "id": "kp_1790621722328_w1dkua",
+              "timestamp": 1790621722328,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621722351_98todv",
+              "timestamp": 1790621722351,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "我结合警方记录与校内线索，查清勒索信是否在转移注意力，并确认失踪学生可能被带往何处及时间期限。"
+            },
+            {
+              "id": "kp_1790621726485_1wtkut",
+              "timestamp": 1790621726485,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621726531_u906bf",
+              "timestamp": 1790621726531,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "在晚上九点的最后期限前，我和同伴进入地下工具间，优先救出祝可和李嘉冉、阻止蛹中的生物孵化，并协作应对夏盖妖虫。"
+            },
+            {
+              "id": "kp_1790621729127_dzx519",
+              "timestamp": 1790621729127,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            }
+          ],
+          "characters": {
+            "char_d9f63434": {
+              "occupationId": "investigator",
+              "occupationName": "调查员",
+              "playerName": "实测调查员单人",
+              "attributes": {
+                "str": 50,
+                "con": 55,
+                "siz": 55,
+                "dex": 60,
+                "app": 50,
+                "int": 65,
+                "pow": 60,
+                "edu": 65,
+                "luck": 55
+              },
+              "skills": {
+                "侦查": 70,
+                "聆听": 60,
+                "图书馆使用": 65,
+                "心理学": 60,
+                "话术": 55,
+                "法律": 50,
+                "潜行": 45,
+                "急救": 45,
+                "格斗": 40,
+                "母语": 70
+              },
+              "occupationSkillKeys": [
+                "侦查",
+                "聆听",
+                "图书馆使用",
+                "心理学",
+                "话术",
+                "法律",
+                "潜行",
+                "急救",
+                "格斗",
+                "母语"
+              ],
+              "personalInterestKeys": [
+                "侦查",
+                "图书馆使用",
+                "潜行",
+                "心理学"
+              ],
+              "derived": {
+                "hp": 11,
+                "hpMax": 11,
+                "mp": 12,
+                "mpMax": 12,
+                "san": 60,
+                "sanMax": 60
+              },
+              "damageBonus": "0",
+              "build": 0,
+              "mov": 8,
+              "armor": 0
+            }
+          },
+          "clues": [],
+          "scene": null,
+          "ending": null,
+          "turnWindowMs": 0,
+          "workflow": "rag",
+          "kpMemory": [
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…"
+          ],
+          "longTermSummary": "",
+          "contextBudgetChars": 12000,
+          "pendingTurnMessages": [],
+          "kpSetupRequired": false,
+          "updatedAt": 1790621729135
+        }
+      },
+      "multiplayer": {
+        "roomId": "room_bd39bab8",
+        "memberCount": 2,
+        "startGateHttp": 200,
+        "actions": [
+          {
+            "turn": 1,
+            "actor": "member",
+            "playerSeq": 2,
+            "kpSeq": 3,
+            "kpChars": 28,
+            "identicalToBothClients": true,
+            "persisted": true
+          },
+          {
+            "turn": 2,
+            "actor": "owner",
+            "playerSeq": 4,
+            "kpSeq": 5,
+            "kpChars": 28,
+            "identicalToBothClients": true,
+            "persisted": true
+          },
+          {
+            "turn": 3,
+            "actor": "member",
+            "playerSeq": 6,
+            "kpSeq": 7,
+            "kpChars": 28,
+            "identicalToBothClients": true,
+            "persisted": true
+          },
+          {
+            "turn": 4,
+            "actor": "owner",
+            "playerSeq": 8,
+            "kpSeq": 9,
+            "kpChars": 28,
+            "identicalToBothClients": true,
+            "persisted": true
+          },
+          {
+            "turn": 5,
+            "actor": "member",
+            "playerSeq": 10,
+            "kpSeq": 11,
+            "kpChars": 28,
+            "identicalToBothClients": true,
+            "persisted": true
+          }
+        ],
+        "openingSeq": 1,
+        "finalPhase": "playing",
+        "finalState": {
+          "seq": 11,
+          "phase": "playing",
+          "storyId": "奈落之蛹_20220810.pdf",
+          "messages": [
+            {
+              "id": "kp_1790621733178_qh0y51",
+              "timestamp": 1790621733178,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621733217_c929b8",
+              "timestamp": 1790621733217,
+              "role": "player",
+              "playerName": "live_eval_member_1790621688170",
+              "content": "我先向古科附中校方和家长了解祝可、李嘉冉的失踪经过，核对书包里的勒索信、时间和交接要求。"
+            },
+            {
+              "id": "kp_1790621742218_pxxzh3",
+              "timestamp": 1790621742218,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621742282_tl1doz",
+              "timestamp": 1790621742282,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "我调查古科附中校长室和教学楼，核对史建林、两名学生最近的行踪、校方记录和可能被遗漏的证词。"
+            },
+            {
+              "id": "kp_1790621749935_4n1mq8",
+              "timestamp": 1790621749935,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621749957_kqjgf1",
+              "timestamp": 1790621749957,
+              "role": "player",
+              "playerName": "live_eval_member_1790621688170",
+              "content": "我搜查教学楼地下工具间附近，确认被旧桌椅堵住的入口是否有人为遮挡，并寻找里面传出的动静或异样痕迹。"
+            },
+            {
+              "id": "kp_1790621757802_wccaae",
+              "timestamp": 1790621757802,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621757865_ersi27",
+              "timestamp": 1790621757865,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "我结合警方记录与校内线索，查清勒索信是否在转移注意力，并确认失踪学生可能被带往何处及时间期限。"
+            },
+            {
+              "id": "kp_1790621767174_gvhufd",
+              "timestamp": 1790621767174,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621767217_cve4o3",
+              "timestamp": 1790621767217,
+              "role": "player",
+              "playerName": "live_eval_member_1790621688170",
+              "content": "在晚上九点的最后期限前，我和同伴进入地下工具间，优先救出祝可和李嘉冉、阻止蛹中的生物孵化，并协作应对夏盖妖虫。"
+            },
+            {
+              "id": "kp_1790621775011_i1bleo",
+              "timestamp": 1790621775011,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            }
+          ],
+          "characters": {
+            "char_de241e2e": {
+              "occupationId": "investigator",
+              "occupationName": "调查员",
+              "playerName": "调查员A",
+              "attributes": {
+                "str": 50,
+                "con": 55,
+                "siz": 55,
+                "dex": 60,
+                "app": 50,
+                "int": 65,
+                "pow": 60,
+                "edu": 65,
+                "luck": 55
+              },
+              "skills": {
+                "侦查": 70,
+                "聆听": 60,
+                "图书馆使用": 65,
+                "心理学": 60,
+                "话术": 55,
+                "法律": 50,
+                "潜行": 45,
+                "急救": 45,
+                "格斗": 40,
+                "母语": 70
+              },
+              "occupationSkillKeys": [
+                "侦查",
+                "聆听",
+                "图书馆使用",
+                "心理学",
+                "话术",
+                "法律",
+                "潜行",
+                "急救",
+                "格斗",
+                "母语"
+              ],
+              "personalInterestKeys": [
+                "侦查",
+                "图书馆使用",
+                "潜行",
+                "心理学"
+              ],
+              "derived": {
+                "hp": 11,
+                "hpMax": 11,
+                "mp": 12,
+                "mpMax": 12,
+                "san": 60,
+                "sanMax": 60
+              },
+              "damageBonus": "0",
+              "build": 0,
+              "mov": 8,
+              "armor": 0
+            },
+            "char_cb602096": {
+              "occupationId": "investigator",
+              "occupationName": "调查员",
+              "playerName": "调查员B",
+              "attributes": {
+                "str": 50,
+                "con": 55,
+                "siz": 55,
+                "dex": 60,
+                "app": 50,
+                "int": 65,
+                "pow": 60,
+                "edu": 65,
+                "luck": 55
+              },
+              "skills": {
+                "侦查": 70,
+                "聆听": 60,
+                "图书馆使用": 65,
+                "心理学": 60,
+                "话术": 55,
+                "法律": 50,
+                "潜行": 45,
+                "急救": 45,
+                "格斗": 40,
+                "母语": 70
+              },
+              "occupationSkillKeys": [
+                "侦查",
+                "聆听",
+                "图书馆使用",
+                "心理学",
+                "话术",
+                "法律",
+                "潜行",
+                "急救",
+                "格斗",
+                "母语"
+              ],
+              "personalInterestKeys": [
+                "侦查",
+                "图书馆使用",
+                "潜行",
+                "心理学"
+              ],
+              "derived": {
+                "hp": 11,
+                "hpMax": 11,
+                "mp": 12,
+                "mpMax": 12,
+                "san": 60,
+                "sanMax": 60
+              },
+              "damageBonus": "0",
+              "build": 0,
+              "mov": 8,
+              "armor": 0
+            }
+          },
+          "clues": [],
+          "scene": null,
+          "ending": null,
+          "turnWindowMs": 5000,
+          "workflow": "rag",
+          "kpMemory": [
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…"
+          ],
+          "longTermSummary": "",
+          "contextBudgetChars": 12000,
+          "pendingTurnMessages": [],
+          "kpSetupRequired": false,
+          "updatedAt": 1790621775016
+        }
+      }
+    },
+    "ignorance-happiness": {
+      "solo": {
+        "roomId": "room_aba122af",
+        "startGateHttp": 200,
+        "phase": "playing",
+        "actions": [
+          {
+            "turn": 1,
+            "playerSeq": 2,
+            "kpSeq": 3,
+            "kpChars": 28,
+            "persisted": true
+          },
+          {
+            "turn": 2,
+            "playerSeq": 4,
+            "kpSeq": 5,
+            "kpChars": 28,
+            "persisted": true
+          },
+          {
+            "turn": 3,
+            "playerSeq": 6,
+            "kpSeq": 7,
+            "kpChars": 28,
+            "persisted": true
+          },
+          {
+            "turn": 4,
+            "playerSeq": 8,
+            "kpSeq": 9,
+            "kpChars": 28,
+            "persisted": true
+          },
+          {
+            "turn": 5,
+            "playerSeq": 10,
+            "kpSeq": 11,
+            "kpChars": 28,
+            "persisted": true
+          }
+        ],
+        "openingSeq": 1,
+        "finalPhase": "playing",
+        "finalState": {
+          "seq": 11,
+          "phase": "playing",
+          "storyId": "无知的幸福_20231101.pdf",
+          "messages": [
+            {
+              "id": "kp_1790621810614_o6j3y5",
+              "timestamp": 1790621810614,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621810635_i0jdsq",
+              "timestamp": 1790621810635,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "我先查看二千年桥附近新发现骸骨的河堤、修缮痕迹和流浪汉棚屋，寻找与受害者或记者有关的线索。"
+            },
+            {
+              "id": "kp_1790621813689_3hye76",
+              "timestamp": 1790621813689,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621813728_gk52j0",
+              "timestamp": 1790621813728,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "我去久留米警察署找时村警部，询问新明纱叶案的旧调查、记者西莲寺敬文失踪案，以及市长一家遇害案之间有没有关联。"
+            },
+            {
+              "id": "kp_1790621816551_v6gojd",
+              "timestamp": 1790621816552,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621816584_ak0xmb",
+              "timestamp": 1790621816584,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "我调查西莲寺敬文的公寓和新闻社工位，查看他失踪前留下的调查记录、录音和跟踪对象。"
+            },
+            {
+              "id": "kp_1790621819537_bv3yjn",
+              "timestamp": 1790621819537,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621819567_j7k76p",
+              "timestamp": 1790621819567,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "我沿着记者留下的线索调查天诚生物研究中心，核实“幸福计划”的真实用途和大楼不对外公开的地下结构。"
+            },
+            {
+              "id": "kp_1790621822502_l9064b",
+              "timestamp": 1790621822502,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621822529_i7q6xt",
+              "timestamp": 1790621822529,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "如果已经找到进入实验区的线索，我继续前往地下研究室寻找西莲寺和市长一家的证据，并优先保护幸存者、应对异常生物。"
+            },
+            {
+              "id": "kp_1790621825311_ykk780",
+              "timestamp": 1790621825311,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            }
+          ],
+          "characters": {
+            "char_88c04e4c": {
+              "occupationId": "investigator",
+              "occupationName": "调查员",
+              "playerName": "实测调查员单人",
+              "attributes": {
+                "str": 50,
+                "con": 55,
+                "siz": 55,
+                "dex": 60,
+                "app": 50,
+                "int": 65,
+                "pow": 60,
+                "edu": 65,
+                "luck": 55
+              },
+              "skills": {
+                "侦查": 70,
+                "聆听": 60,
+                "图书馆使用": 65,
+                "心理学": 60,
+                "话术": 55,
+                "法律": 50,
+                "潜行": 45,
+                "急救": 45,
+                "格斗": 40,
+                "母语": 70
+              },
+              "occupationSkillKeys": [
+                "侦查",
+                "聆听",
+                "图书馆使用",
+                "心理学",
+                "话术",
+                "法律",
+                "潜行",
+                "急救",
+                "格斗",
+                "母语"
+              ],
+              "personalInterestKeys": [
+                "侦查",
+                "图书馆使用",
+                "潜行",
+                "心理学"
+              ],
+              "derived": {
+                "hp": 11,
+                "hpMax": 11,
+                "mp": 12,
+                "mpMax": 12,
+                "san": 60,
+                "sanMax": 60
+              },
+              "damageBonus": "0",
+              "build": 0,
+              "mov": 8,
+              "armor": 0
+            }
+          },
+          "clues": [],
+          "scene": null,
+          "ending": null,
+          "turnWindowMs": 0,
+          "workflow": "rag",
+          "kpMemory": [
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…"
+          ],
+          "longTermSummary": "",
+          "contextBudgetChars": 12000,
+          "pendingTurnMessages": [],
+          "kpSetupRequired": false,
+          "updatedAt": 1790621825316
+        }
+      },
+      "multiplayer": {
+        "roomId": "room_92e3bd7c",
+        "memberCount": 2,
+        "startGateHttp": 200,
+        "actions": [
+          {
+            "turn": 1,
+            "actor": "member",
+            "playerSeq": 2,
+            "kpSeq": 3,
+            "kpChars": 28,
+            "identicalToBothClients": true,
+            "persisted": true
+          },
+          {
+            "turn": 2,
+            "actor": "owner",
+            "playerSeq": 4,
+            "kpSeq": 5,
+            "kpChars": 28,
+            "identicalToBothClients": true,
+            "persisted": true
+          },
+          {
+            "turn": 3,
+            "actor": "member",
+            "playerSeq": 6,
+            "kpSeq": 7,
+            "kpChars": 28,
+            "identicalToBothClients": true,
+            "persisted": true
+          },
+          {
+            "turn": 4,
+            "actor": "owner",
+            "playerSeq": 8,
+            "kpSeq": 9,
+            "kpChars": 28,
+            "identicalToBothClients": true,
+            "persisted": true
+          },
+          {
+            "turn": 5,
+            "actor": "member",
+            "playerSeq": 10,
+            "kpSeq": 11,
+            "kpChars": 28,
+            "identicalToBothClients": true,
+            "persisted": true
+          }
+        ],
+        "openingSeq": 1,
+        "finalPhase": "playing",
+        "finalState": {
+          "seq": 11,
+          "phase": "playing",
+          "storyId": "无知的幸福_20231101.pdf",
+          "messages": [
+            {
+              "id": "kp_1790621829688_eilz2l",
+              "timestamp": 1790621829688,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621829714_nl48lc",
+              "timestamp": 1790621829714,
+              "role": "player",
+              "playerName": "live_eval_member_1790621688170",
+              "content": "我先查看二千年桥附近新发现骸骨的河堤、修缮痕迹和流浪汉棚屋，寻找与受害者或记者有关的线索。"
+            },
+            {
+              "id": "kp_1790621837539_4ti5pw",
+              "timestamp": 1790621837539,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621837585_utsexk",
+              "timestamp": 1790621837585,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "我去久留米警察署找时村警部，询问新明纱叶案的旧调查、记者西莲寺敬文失踪案，以及市长一家遇害案之间有没有关联。"
+            },
+            {
+              "id": "kp_1790621845406_5so5xl",
+              "timestamp": 1790621845406,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621845451_unmj5a",
+              "timestamp": 1790621845451,
+              "role": "player",
+              "playerName": "live_eval_member_1790621688170",
+              "content": "我调查西莲寺敬文的公寓和新闻社工位，查看他失踪前留下的调查记录、录音和跟踪对象。"
+            },
+            {
+              "id": "kp_1790621853402_vkoqtj",
+              "timestamp": 1790621853402,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621853439_wlqy6i",
+              "timestamp": 1790621853439,
+              "role": "player",
+              "playerName": "live_eval_owner_1790621688170",
+              "content": "我沿着记者留下的线索调查天诚生物研究中心，核实“幸福计划”的真实用途和大楼不对外公开的地下结构。"
+            },
+            {
+              "id": "kp_1790621861411_glvlt5",
+              "timestamp": 1790621861411,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            },
+            {
+              "id": "msg_1790621861500_dbx5d0",
+              "timestamp": 1790621861500,
+              "role": "player",
+              "playerName": "live_eval_member_1790621688170",
+              "content": "如果已经找到进入实验区的线索，我继续前往地下研究室寻找西莲寺和市长一家的证据，并优先保护幸存者、应对异常生物。"
+            },
+            {
+              "id": "kp_1790621869372_b5o7pb",
+              "timestamp": 1790621869372,
+              "role": "kp",
+              "content": "守密人正在思考……请稍候再试，或换一种方式描述你的行动。"
+            }
+          ],
+          "characters": {
+            "char_66a8ea9e": {
+              "occupationId": "investigator",
+              "occupationName": "调查员",
+              "playerName": "调查员A",
+              "attributes": {
+                "str": 50,
+                "con": 55,
+                "siz": 55,
+                "dex": 60,
+                "app": 50,
+                "int": 65,
+                "pow": 60,
+                "edu": 65,
+                "luck": 55
+              },
+              "skills": {
+                "侦查": 70,
+                "聆听": 60,
+                "图书馆使用": 65,
+                "心理学": 60,
+                "话术": 55,
+                "法律": 50,
+                "潜行": 45,
+                "急救": 45,
+                "格斗": 40,
+                "母语": 70
+              },
+              "occupationSkillKeys": [
+                "侦查",
+                "聆听",
+                "图书馆使用",
+                "心理学",
+                "话术",
+                "法律",
+                "潜行",
+                "急救",
+                "格斗",
+                "母语"
+              ],
+              "personalInterestKeys": [
+                "侦查",
+                "图书馆使用",
+                "潜行",
+                "心理学"
+              ],
+              "derived": {
+                "hp": 11,
+                "hpMax": 11,
+                "mp": 12,
+                "mpMax": 12,
+                "san": 60,
+                "sanMax": 60
+              },
+              "damageBonus": "0",
+              "build": 0,
+              "mov": 8,
+              "armor": 0
+            },
+            "char_7274238d": {
+              "occupationId": "investigator",
+              "occupationName": "调查员",
+              "playerName": "调查员B",
+              "attributes": {
+                "str": 50,
+                "con": 55,
+                "siz": 55,
+                "dex": 60,
+                "app": 50,
+                "int": 65,
+                "pow": 60,
+                "edu": 65,
+                "luck": 55
+              },
+              "skills": {
+                "侦查": 70,
+                "聆听": 60,
+                "图书馆使用": 65,
+                "心理学": 60,
+                "话术": 55,
+                "法律": 50,
+                "潜行": 45,
+                "急救": 45,
+                "格斗": 40,
+                "母语": 70
+              },
+              "occupationSkillKeys": [
+                "侦查",
+                "聆听",
+                "图书馆使用",
+                "心理学",
+                "话术",
+                "法律",
+                "潜行",
+                "急救",
+                "格斗",
+                "母语"
+              ],
+              "personalInterestKeys": [
+                "侦查",
+                "图书馆使用",
+                "潜行",
+                "心理学"
+              ],
+              "derived": {
+                "hp": 11,
+                "hpMax": 11,
+                "mp": 12,
+                "mpMax": 12,
+                "san": 60,
+                "sanMax": 60
+              },
+              "damageBonus": "0",
+              "build": 0,
+              "mov": 8,
+              "armor": 0
+            }
+          },
+          "clues": [],
+          "scene": null,
+          "ending": null,
+          "turnWindowMs": 5000,
+          "workflow": "rag",
+          "kpMemory": [
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…",
+            "守密人正在思考……请稍候再试，或换一种方式描述你的行动。…"
+          ],
+          "longTermSummary": "",
+          "contextBudgetChars": 12000,
+          "pendingTurnMessages": [],
+          "kpSetupRequired": false,
+          "updatedAt": 1790621869377
+        }
+      }
+    }
+  },
+  "storySources": [
+    {
+      "key": "cocoon-of-abyss",
+      "title": "奈落之蛹",
+      "originalPdf": "AI-COC-KP Story Document\\stories\\奈落之蛹_20220810.pdf",
+      "sourceFactFile": "scripts\\eval\\ab-facts\\奈落之蛹_20220810.json",
+      "cachedDossier": "training\\eval\\dossier-cache\\1\\奈落之蛹_20220810_pdf.json",
+      "cachedGaps": "training\\eval\\dossier-cache\\1\\奈落之蛹_20220810_pdf.gaps.json",
+      "bytes": 2753623,
+      "storyId": "奈落之蛹_20220810.pdf",
+      "ragIndex": {
+        "ok": true,
+        "indexed": 35,
+        "warning": "rerank model prefetch failed: Could not load the \"sharp\" module using the win32-x64 runtime\nPossible solutions:\n- Ensure optional dependencies can be installed:\n    npm install --include=optional sharp\n- Ensure your package manager supports multi-platform installation:\n    See https://sharp.pixelplumbing.com/install#cross-platform\n- Add platform-specific dependencies:\n    npm install --os=win32 --cpu=x64 sharp\n- Consult the installation documentation:\n    See https://sharp.pixelplumbing.com/install"
+      },
+      "dossier": {
+        "provenance": "pre-existing source-derived dossier cache; current source-anchor sidecar recomputed from uploaded original PDF",
+        "freshGenerationThisRun": false,
+        "cachedGeneratedAt": 1788954743703,
+        "sceneCount": 20,
+        "clueCount": 38,
+        "truthCount": 2,
+        "legacyCachedGapsVersion": 2,
+        "currentGapsVersion": 3,
+        "sourceChars": 22676,
+        "refreshedCoveragePct": 33.5,
+        "matchedAnchors": 19,
+        "anchorCount": 20,
+        "spoilerMetadataFailureReason": null,
+        "degraded": false
+      }
+    },
+    {
+      "key": "ignorance-happiness",
+      "title": "无知的幸福",
+      "originalPdf": "AI-COC-KP Story Document\\stories\\无知的幸福_20231101.pdf",
+      "sourceFactFile": "scripts\\eval\\ab-facts\\无知的幸福_20231101.json",
+      "cachedDossier": "training\\eval\\dossier-cache\\1\\无知的幸福_20231101_pdf.json",
+      "cachedGaps": "training\\eval\\dossier-cache\\1\\无知的幸福_20231101_pdf.gaps.json",
+      "bytes": 3045131,
+      "storyId": "无知的幸福_20231101.pdf",
+      "ragIndex": {
+        "ok": true,
+        "indexed": 64,
+        "warning": "rerank model prefetch failed: Could not load the \"sharp\" module using the win32-x64 runtime\nPossible solutions:\n- Ensure optional dependencies can be installed:\n    npm install --include=optional sharp\n- Ensure your package manager supports multi-platform installation:\n    See https://sharp.pixelplumbing.com/install#cross-platform\n- Add platform-specific dependencies:\n    npm install --os=win32 --cpu=x64 sharp\n- Consult the installation documentation:\n    See https://sharp.pixelplumbing.com/install"
+      },
+      "dossier": {
+        "provenance": "pre-existing source-derived dossier cache; current source-anchor sidecar recomputed from uploaded original PDF",
+        "freshGenerationThisRun": false,
+        "cachedGeneratedAt": 1788957374000,
+        "sceneCount": 20,
+        "clueCount": 62,
+        "truthCount": 3,
+        "legacyCachedGapsVersion": 2,
+        "currentGapsVersion": 3,
+        "sourceChars": 41956,
+        "refreshedCoveragePct": 50.8,
+        "matchedAnchors": 16,
+        "anchorCount": 20,
+        "spoilerMetadataFailureReason": null,
+        "degraded": false
+      }
+    }
+  ],
+  "realProvider": true,
+  "users": {
+    "owner": "live_eval_owner_1790621688170",
+    "member": "live_eval_member_1790621688170"
+  },
+  "status": "passed",
+  "completedAt": "2026-09-28T18:57:49.422Z"
+}

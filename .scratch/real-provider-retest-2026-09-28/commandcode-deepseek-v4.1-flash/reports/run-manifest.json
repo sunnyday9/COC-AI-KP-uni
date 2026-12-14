@@ -1,0 +1,17 @@
+{
+  "date": "2026-09-28",
+  "provider": "Command Code",
+  "baseUrl": "https://api.commandcode.ai/provider/v1",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "apiKeyFoundInLocalSettings": true,
+  "apiKeyPersistedInArtifacts": false,
+  "results": {
+    "modelDiscovery": { "status": "passed", "httpStatus": 200, "modelsReturned": 82, "targetListed": true },
+    "directCompletion": { "status": "passed", "httpStatus": 200, "expandedBudgetReturnedMarker": true },
+    "byokApiSmoke": { "status": "passed", "checksPassed": 4, "checksTotal": 4, "modelsReturned": 82, "settingsReadbackContainsKey": false },
+    "playwrightByok": { "status": "passed", "connectionCheck": "Connection OK", "chatHttpStatus": 200 },
+    "goldenEval": { "status": "completed", "casesJudged": 57, "endpointErrors": 0, "formatPassed": 43, "behaviorPassed": 35, "behaviorFailures": { "no_tool_call": 8, "wrong_tool": 7, "bad_args": 7 }, "toolsRepresented": 24 },
+    "roomProtocol": { "status": "blocked", "stepsPassed": 2, "stepsFailed": 1, "roomCreateHttpStatus": 409, "reason": "Dossier missing usable source-matched spoiler anchors" },
+    "repositoryTestAll": { "status": "passed", "exitCode": 0, "serverPassed": 921, "serverSkipped": 2, "clientPassed": 115, "trainingPassed": 49, "trainingEvalPassed": 23, "totalPassed": 1108, "totalSkipped": 3 }
+  }
+}

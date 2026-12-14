@@ -1,0 +1,11 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Say \"OK\" in one word."
+    }
+  ],
+  "temperature": 0.7,
+  "maxTokens": 1024,
+  "stream": false
+}

@@ -1,0 +1,5 @@
+refactor(dossier): P25 渲染函数去掉未使用 tier 参数
+
+renderVerifyContent 的 tier 参数从未参与渲染（tier 走 meta 回报），去掉避免死参数。
+tsc 净、工具单测 26 绿。
+(experiment: dossier-workflow P25e)

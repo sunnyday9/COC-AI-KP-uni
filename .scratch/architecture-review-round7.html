@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>架构走查 · 第 7 轮复扫（收官判定）— AI-COC-KP</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
+  mermaid.initialize({ startOnLoad: true, theme: 'neutral', themeVariables: { fontSize: '13px' } });
+</script>
+<style>
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .badge { display:inline-block; padding:2px 10px; border-radius:9999px; font-size:12px; font-weight:600; letter-spacing:.02em; }
+  .strike { position:relative; }
+  .strike::after { content:''; position:absolute; left:0; right:0; top:50%; height:2px; background:#dc2626; transform:rotate(-4deg); }
+</style>
+</head>
+<body class="bg-slate-100 text-slate-800">
+<div class="max-w-5xl mx-auto px-6 py-10">
+
+  <!-- ═══════════ HEADER ═══════════ -->
+  <header class="mb-10">
+    <div class="flex items-baseline gap-3 flex-wrap">
+      <h1 class="text-3xl font-bold text-slate-900">架构走查 · 第 7 轮复扫</h1>
+      <span class="badge bg-indigo-100 text-indigo-700">收官判定轮</span>
+    </div>
+    <p class="mt-2 text-slate-600">仓库 <span class="mono">sunnyday9/COC-AI-KP-uni</span> @ main <span class="mono">e0b20cf</span> · 前 6 轮已修 33 票（#57–#89 全关，CI 绿）· 方法：improve-codebase-architecture SKILL 扫描法（fresh grep 死代码 / 孤儿导出 / 逐字副本 / 导入图 / 热点 + 上轮三项修复复核）</p>
+    <div class="mt-4 grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div class="bg-white rounded-lg border border-slate-200 p-3 text-center"><div class="text-2xl font-bold text-indigo-600">293</div><div class="text-xs text-slate-500">扫描源文件（含测试，含根外 server/test·training/test）</div></div>
+      <div class="text-center bg-white rounded-lg border border-slate-200 p-3"><div class="text-2xl font-bold text-emerald-600">0</div><div class="text-xs text-slate-500">死模块 / 死组件 / 死 barrel</div></div>
+      <div class="text-center bg-white rounded-lg border border-slate-200 p-3"><div class="text-2xl font-bold text-amber-600">1</div><div class="text-xs text-slate-500">Worth exploring（打包终扫）</div></div>
+      <div class="text-center bg-white rounded-lg border border-slate-200 p-3"><div class="text-2xl font-bold text-slate-500">0</div><div class="text-xs text-slate-500">Strong</div></div>
+    </div>
+  </header>
+
+  <!-- ═══════════ 复核结论 ═══════════ -->
+  <section class="mb-10 bg-white rounded-xl border border-slate-200 p-6">
+    <h2 class="text-lg font-semibold mb-4">上轮修复复核（三项全过）</h2>
+    <div class="grid md:grid-cols-3 gap-4 text-sm">
+      <div class="rounded-lg bg-emerald-50 border border-emerald-200 p-4">
+        <div class="font-semibold text-emerald-800 mb-1">#86 TTL reaper 接线</div>
+        <p class="text-slate-600"><span class="mono text-xs">app.ts:91</span> 启动 <span class="mono text-xs">startRoomReaper()</span>，reap 链带 catch，<span class="mono text-xs">roomReaper.spec.ts</span> 直测 fake-timers 周期与异常吞咽。链路闭合。</p>
+      </div>
+      <div class="rounded-lg bg-emerald-50 border border-emerald-200 p-4">
+        <div class="font-semibold text-emerald-800 mb-1">#87 ab-verify-runtime 收编</div>
+        <p class="text-slate-600"><span class="mono text-xs">ab-verify-runtime.mjs:26</span> 一行 import 五件套（parseJudgeJson/sleep/pdfText/loadFactsProbes/buildJudgePrompt），全 eval 脚本零私有副本（ab-compare 的 1 行 sleep 与 #82 裁定的本地 sleep 同类，保留）。</p>
+      </div>
+      <div class="rounded-lg bg-emerald-50 border border-emerald-200 p-4">
+        <div class="font-semibold text-emerald-800 mb-1">#89 platform/index</div>
+        <p class="text-slate-600">initBridge 已葬；10 个 re-export 中 8 个有真实外部消费方。<b>残留 2 行死 re-export（UploadResult / BridgeError）</b>，并入本轮终扫票。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ 候选 1 ═══════════ -->
+  <section class="mb-10">
+    <div class="flex items-center gap-3 mb-4">
+      <h2 class="text-xl font-bold">候选 1 · 残留死符号终扫（12 处 ≈ 100 行）</h2>
+      <span class="badge bg-amber-100 text-amber-800">Worth exploring</span>
+    </div>
+
+    <div class="bg-white rounded-xl border border-slate-200 p-6 mb-5">
+      <h3 class="font-semibold mb-2">Files</h3>
+      <ul class="text-sm mono space-y-1 text-slate-700">
+        <li>shared/coc/diceService.ts —— <b>7 导出死 6</b>：rollD20 / RuleSystem / dndResult 全仓零引用；rollD100 / cocResult / cocResultText 唯一消费方是自引用的 <b>server/test/coc/diceService.spec.ts</b>（生产零调用）。仅 rollD 被 rule-engine/toolContextFactory 消费</li>
+        <li>server/src/utils/pathSafety.ts —— assertRealPathInDir / assertParentRealPathInDir（realpath 加固面从未接线，连模块内部与测试都不用）</li>
+        <li>server/src/services/roomStorage.ts —— characterSheetJson（现役读面是 boundCharacterSheets）</li>
+        <li>server/src/rag/queryBuild.ts —— assertQueryBuildModel（「铁律 1 复述」包装零调用；现役守卫在 ：186 直接调 assertNonProModel）</li>
+        <li>server/src/rag/dossier/prompts.ts —— DOSSIER_MAX_CHARS_PER_CALL（P2 实验期遗物）</li>
+        <li>server/src/rag/dossier/prefetch.ts —— PREFETCH_TIMEOUT_MS（P27d 改内联 INLINE_TIMEOUT_MS 后残留）</li>
+        <li>server/src/utils/outboundUrl.ts —— isIpv4Literal（零引用，连模块内部都不用；兄弟函数 ipv4FromIpv6Suffix/unsafeIpv4Reason 为内部使用，仅导出面过宽，不立票）</li>
+        <li>training/src/distill/sample.ts —— skeletonSummary（「抽检包展示」设想未接线）</li>
+        <li>shared/types/character.ts —— GamePhase（旧单人 phase 机：story_selected/occupation_selected…，与 rooms.phase 无关）</li>
+        <li>shared/types/game.ts —— MessageRole</li>
+        <li>client/src/services/ai/types.ts —— AIAdapter（客户端 chat 是普通函数直调 bridge，无适配器对象承接，非结构化消费）</li>
+        <li>client/src/platform/index.ts —— UploadResult / BridgeError 两行死 re-export（符号本体在 bridge.ts 内部活，仅门面行死）</li>
+      </ul>
+    </div>
+
+    <div class="grid md:grid-cols-2 gap-5 mb-5">
+      <div class="bg-white rounded-xl border border-slate-200 p-6">
+        <h3 class="font-semibold mb-2">Problem</h3>
+        <p class="text-sm text-slate-600 mb-2">全部 12 处经「含测试语料（含根外 server/test、training/test）」的孤儿导出扫描 + 逐个 raw grep 双重确认为<b>生产链路零引用</b>（含 e2e/scripts/.vue/.mjs）。它们是历次演进（roomStorage 收口、P27d 内联化、fileNames 收编、#89 门面清理、旧单人 app 迁移）的断代残渣。</p>
+        <p class="text-sm text-slate-600 mb-2">diceService 集群最深：rollD100/cocResult/cocResultText 的唯一消费方是<b>自引用 spec</b>（A1 规则下沉时从 client 迁来，测的是不再被生产使用的函数）——测试在为死代码续命；其中 <span class="mono text-xs">cocResult</span> 的大失败判定是 <span class="mono text-xs">roll &ge; 96 → fumble</span>，而真源 <span class="mono text-xs">coc7Rules.ts</span> 是「skill&lt;50 时 96+，skill&ge;50 时仅 100」（cocResult 连 skill 参数都没有，无法实现规则书语义），spec 却把这版错误判定注释为「规则书大失败」并断言之。死代码里躺着一个<b>语义错误的 COC 判定影子 + 为它背书的测试</b>——将来谁误抓它用，就是静默错误规则。deletion test 在这里不但成立，删除还<b>消除误用风险</b>。</p>
+        <p class="text-sm text-slate-600">其余 11 处均为纯死重：删符号即完成，无测试牵连（pathSafety 两函数连测试都没碰过；platform/index 两行 re-export 删后 bridge.ts 内部使用不受影响）。</p>
+      </div>
+      <div class="bg-white rounded-xl border border-slate-200 p-6">
+        <h3 class="font-semibold mb-2">Solution</h3>
+        <p class="text-sm text-slate-600">单票打包清退：删 12 处符号与对应导出行；diceService 集群同步把 <span class="mono text-xs">server/test/coc/diceService.spec.ts</span> 收窄到 rollD 范围测试（删除 rollD100/cocResult/cocResultText 的 describe 块）。diceService 删后仅剩 <span class="mono text-xs">rollD</span>（骰子原语，rule-engine 唯一依赖）；pathSafety 删后剩 assertSafeId / isSubpath / assertPathInDir / resolveFileInDir 现役四件；platform/index 删两行 re-export。<b>生产行为零变更</b>——基线 server 833+1skip / client 113 / training 50 与 tsc×3 应全绿。</p>
+      </div>
+    </div>
+
+    <div class="bg-white rounded-xl border border-slate-200 p-6 mb-5">
+      <h3 class="font-semibold mb-3">Before / After（diceService 为例：死导出 + 错误语义影子 → 仅剩原语）</h3>
+      <div class="grid md:grid-cols-2 gap-4">
+        <div class="mermaid">
+flowchart LR
+  subgraph BEFORE["现状：1/7 存活"]
+    DS["diceService.ts<br/>7 个导出"]:::shallow
+    LIVE["rollD"]:::alive
+    DEAD1["rollD100 / rollD20<br/>RuleSystem"]:::dead
+    DEAD2["cocResult / cocResultText<br/>dndResult"]:::dead
+    RE["rule-engine<br/>toolContextFactory"]:::consumer
+    RULES["coc7Rules.ts<br/>COC 判定真源<br/>(语义正确)"]:::alive
+    DS --> LIVE --> RE
+    DS -.-> DEAD1
+    DS -.->|「roll≥96=大失败」<br/>错误语义影子| DEAD2
+  end
+  classDef shallow fill:#fee2e2,stroke:#dc2626,color:#7f1d1d
+  classDef dead fill:#fef3c7,stroke:#d97706,color:#78350f,stroke-dasharray: 5 5
+  classDef alive fill:#dcfce7,stroke:#16a34a,color:#14532d
+  classDef consumer fill:#e0e7ff,stroke:#4f46e5,color:#312e81
+        </div>
+        <div class="mermaid">
+flowchart LR
+  subgraph AFTER["终扫后：单原语深面"]
+    DS2["diceService.ts<br/>export rollD(sides)"]:::alive
+    RE2["rule-engine"]:::consumer
+    RULES2["coc7Rules.ts<br/>COC 判定唯一真源"]:::alive
+    DS2 --> RE2
+    RULES2 --> RE2
+  end
+  classDef alive fill:#dcfce7,stroke:#16a34a,color:#14532d
+  classDef consumer fill:#e0e7ff,stroke:#4f46e5,color:#312e81
+        </div>
+      </div>
+    </div>
+
+    <div class="bg-white rounded-xl border border-slate-200 p-6">
+      <h3 class="font-semibold mb-2">Benefits</h3>
+      <ul class="text-sm text-slate-600 list-disc pl-5 space-y-1">
+        <li><b>locality</b>：COC 判定语义回到 coc7Rules 唯一真源；骰子原语与判定规则不再同文件各留一份（且死的那份是错的）。</li>
+        <li><b>AI-navigability</b>：grep「cocResult / GamePhase / AIAdapter」不再命中看似可用实则断线的接缝；pathSafety 只剩真实安全面，安全审计面变小。</li>
+        <li><b>leverage</b>：一次性清零「self-1 死符号」类别——本扫描器在全库再无此类发现，之后新残渣可即时单点清退，无需再开轮。</li>
+      </ul>
+      <div class="mt-3 rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900">
+        ⚠ 与 tracked debt 的边界：PREFETCH_TIMEOUT_MS 与「预取隔离臂」相邻但独立——现役超时已由 <span class="mono">deps.timeoutMs ?? INLINE_TIMEOUT_MS</span> 参数化承接（prefetch.ts:141），隔离臂落地时自会带自己的超时常量。不撞桶。
+      </div>
+    </div>
+  </section>
+
+  <!-- ═══════════ 已封口 ═══════════ -->
+  <section class="mb-10">
+    <h2 class="text-xl font-bold mb-4">已核封口（挑刺后不立票）</h2>
+    <div class="bg-white rounded-xl border border-slate-200 overflow-hidden text-sm">
+      <table class="w-full text-left">
+        <thead class="bg-slate-50 text-slate-500 text-xs uppercase"><tr><th class="px-4 py-3">疑点</th><th class="px-4 py-3">复核证据</th><th class="px-4 py-3">裁定</th></tr></thead>
+        <tbody class="divide-y divide-slate-100 text-slate-600">
+          <tr><td class="px-4 py-3">死模块 / 孤儿文件</td><td class="px-4 py-3">导入图扫描 273 文件：零命中（仅 CLI 入口与测试文件假阳性）</td><td class="px-4 py-3"><span class="badge bg-slate-100 text-slate-600">封口</span></td></tr>
+          <tr><td class="px-4 py-3">逐字副本（12 行窗口）</td><td class="px-4 py-3">仅剩 Vue 模板闭合标签 / CSS 标题样式噪音；e2e journey 私有 helper 是 #64 文件头注记的「行为差异副本」；ab-* spawnServer 与 verify-shots 均为既往裁定</td><td class="px-4 py-3"><span class="badge bg-slate-100 text-slate-600">封口</span></td></tr>
+          <tr><td class="px-4 py-3">导出过宽（~60 处 self-refs&gt;1 类型/常量）</td><td class="px-4 py-3">kpGraph / dossier schema / startGate / DEFAULT_SETTINGS / MOCK_NARRATIVE / topScoreOf / roomStore 类型…全部有文件内真实使用，仅 un-export 级 lint churn，deletion test 不成立</td><td class="px-4 py-3"><span class="badge bg-slate-100 text-slate-600">封口</span></td></tr>
+          <tr><td class="px-4 py-3">ProtocolAdapter 类型别名（llm/types.ts）零消费</td><td class="px-4 py-3">ADR-0003 适配器签名的文档形态，4 行；dispatch switch 是真源，四个适配器结构化契合；删/接线皆纯 churn</td><td class="px-4 py-3"><span class="badge bg-slate-100 text-slate-600">封口</span></td></tr>
+          <tr><td class="px-4 py-3">ab-compare 私有 sleep</td><td class="px-4 py-3">1 行自包含 helper，与 #82 已裁定的 ab-fallback 本地 sleep 同类</td><td class="px-4 py-3"><span class="badge bg-slate-100 text-slate-600">封口</span></td></tr>
+          <tr><td class="px-4 py-3">客户端组件 / utils / middleware / barrel</td><td class="px-4 py-3">9 个 Vue 组件、3 个 utils、auth 中间件全有消费方；全仓无 export * barrel，无隐藏死面链</td><td class="px-4 py-3"><span class="badge bg-slate-100 text-slate-600">封口</span></td></tr>
+          <tr><td class="px-4 py-3">生产代码 TODO/FIXME</td><td class="px-4 py-3">server/client/shared/training 零命中</td><td class="px-4 py-3"><span class="badge bg-slate-100 text-slate-600">封口</span></td></tr>
+          <tr><td class="px-4 py-3">tracked debt 全部回避</td><td class="px-4 py-3">REST 退役桶（/api/saves* 等）/ 预取隔离臂 / ws flaky / api-contract 缺章 / importLegacyFile / roomSetTurnWindow seam 等未重复上报</td><td class="px-4 py-3"><span class="badge bg-slate-100 text-slate-600">回避</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ═══════════ TOP ═══════════ -->
+  <section class="mb-10 bg-gradient-to-r from-indigo-600 to-violet-600 rounded-xl p-6 text-white">
+    <h2 class="text-lg font-semibold mb-2">Top recommendation</h2>
+    <p class="text-sm text-indigo-100">候选 1（打包终扫）是本轮唯一立得住的票，也是可预见的最后一票：12 处全部零引用、零行为变更，diceService 的错误语义影子使删除从「减肥」升级为「消险」。修完即可判 <b>0 收敛</b>——死模块、逐字副本、死 barrel、死组件四类已实证清零，self-1 类别本票后清零，tracked debt 全部在册有主。</p>
+  </section>
+
+  <footer class="text-xs text-slate-400 text-center pb-6">AI-COC-KP · 架构走查第 7 轮 · 2026-09-13 · 扫描器：r7-orphan-exports.mjs / r7-dead-modules.mjs / dup-blocks-round6.mjs（.scratch/）</footer>
+</div>
+</body>
+</html>

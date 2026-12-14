@@ -1,0 +1,9 @@
+{
+  "startedAt": "2026-09-28T20:04:51.807Z",
+  "endpointHost": "api.commandcode.ai",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "loginAndSettingsSaved": true,
+  "status": 502,
+  "contentChars": null,
+  "error": "Connection error."
+}

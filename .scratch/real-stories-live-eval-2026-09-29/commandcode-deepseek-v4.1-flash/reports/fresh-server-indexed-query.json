@@ -1,0 +1,8 @@
+{
+  "endpointHost": "api.commandcode.ai",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "indexedStory": "奈落之蛹_20220810.pdf",
+  "status": 502,
+  "contentChars": null,
+  "error": "Connection error."
+}

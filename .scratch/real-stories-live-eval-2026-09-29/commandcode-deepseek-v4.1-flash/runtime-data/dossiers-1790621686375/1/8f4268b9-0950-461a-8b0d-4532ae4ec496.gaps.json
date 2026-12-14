@@ -1,0 +1,244 @@
+{
+  "storyChars": 41956,
+  "sceneTextChars": 20085,
+  "gapCount": 3,
+  "gapChars": 20658,
+  "gapPct": 49.2,
+  "spans": [
+    {
+      "start": 17,
+      "end": 8999,
+      "chars": 8982,
+      "preview": "本剧本是MasterNoah的原创作品。本作品中采用的文本、图片（除已标注引用内容外）均为作者原创。本作品采用知识共享署"
+    },
+    {
+      "start": 28844,
+      "end": 34966,
+      "chars": 6122,
+      "preview": "无知的幸福22打开这两个垃圾袋之后，调查员会发现其中各放着一套白灰色的衣服，看起来与天诚生物员工穿着的工服相差不多。调查"
+    },
+    {
+      "start": 36402,
+      "end": 41956,
+      "chars": 5554,
+      "preview": "使没有眼睛、眉毛、睫毛与头发，但它不断来回变化的两种样貌中，毫无疑问，那分别是西莲寺敬文与伊势户善一郎的脸。看过这些装着"
+    }
+  ],
+  "sceneAnchors": [
+    {
+      "id": "scene_1",
+      "name": "二千年桥",
+      "matched": true,
+      "starts": [
+        7001
+      ]
+    },
+    {
+      "id": "scene_1",
+      "name": "流浪汉棚屋",
+      "matched": true,
+      "starts": [
+        9032,
+        9157,
+        9285,
+        9414,
+        9539,
+        9666,
+        9793,
+        9922,
+        10211
+      ]
+    },
+    {
+      "id": "scene_2",
+      "name": "西莲寺敬文的公寓",
+      "matched": true,
+      "starts": [
+        10268,
+        10525,
+        10665,
+        10791,
+        11055,
+        11182,
+        11333,
+        11465
+      ]
+    },
+    {
+      "id": "scene_3",
+      "name": "每日新闻社久留米支局",
+      "matched": true,
+      "starts": [
+        11609,
+        11746,
+        11872,
+        12000,
+        12126
+      ]
+    },
+    {
+      "id": "scene_4",
+      "name": "久留米警察署",
+      "matched": true,
+      "starts": [
+        12251,
+        12522,
+        12674,
+        13064,
+        13190,
+        13324,
+        13454
+      ]
+    },
+    {
+      "id": "scene_5",
+      "name": "伊势户家及附近",
+      "matched": true,
+      "starts": [
+        13954,
+        14079,
+        14206,
+        14462,
+        14617,
+        14868,
+        14994
+      ]
+    },
+    {
+      "id": "scene_6",
+      "name": "邻居家",
+      "matched": true,
+      "starts": [
+        17660,
+        17790,
+        18050
+      ]
+    },
+    {
+      "id": "scene_7",
+      "name": "河旁的交番",
+      "matched": true,
+      "starts": [
+        18222,
+        18352,
+        18611,
+        18738
+      ]
+    },
+    {
+      "id": "scene_kyurume_city_hall",
+      "name": "久留米市政府",
+      "matched": true,
+      "starts": [
+        18860,
+        18985,
+        19113,
+        19239,
+        19365,
+        19491,
+        19874,
+        20015
+      ]
+    },
+    {
+      "id": "scene_new_ming_home",
+      "name": "新明家及附近",
+      "matched": true,
+      "starts": [
+        20145,
+        20353,
+        20481,
+        20736,
+        20862,
+        20989
+      ]
+    },
+    {
+      "id": "scene_kyurume_university_hospital",
+      "name": "久留米大学医院",
+      "matched": true,
+      "starts": [
+        25898,
+        26181,
+        26312,
+        26441,
+        26568,
+        26825
+      ]
+    },
+    {
+      "id": "scene_tensei_bio_center",
+      "name": "天诚生物基因科技研究中心",
+      "matched": true,
+      "starts": [
+        27073,
+        27202,
+        27328,
+        27480,
+        27607,
+        27865
+      ]
+    },
+    {
+      "id": "scene_office",
+      "name": "研究中心负责人办公室",
+      "matched": false,
+      "matchFailure": "no-exact-source-match"
+    },
+    {
+      "id": "scene_parking",
+      "name": "地下停车场",
+      "matched": true,
+      "starts": [
+        33951
+      ]
+    },
+    {
+      "id": "scene_storage",
+      "name": "储藏室",
+      "matched": false,
+      "matchFailure": "no-exact-source-match"
+    },
+    {
+      "id": "scene_cryogenic",
+      "name": "低温液氮储藏室",
+      "matched": true,
+      "starts": [
+        35049,
+        35310
+      ]
+    },
+    {
+      "id": "scene_lab4",
+      "name": "新明卓洋的实验室",
+      "matched": true,
+      "starts": [
+        35728
+      ]
+    },
+    {
+      "id": "scene_lab5",
+      "name": "PP细胞实验室",
+      "matched": true,
+      "starts": [
+        37685
+      ]
+    },
+    {
+      "id": "scene_shelter",
+      "name": "流浪汉收容区",
+      "matched": false,
+      "matchFailure": "no-exact-source-match"
+    },
+    {
+      "id": "scene_保安休息室",
+      "name": "保安休息室",
+      "matched": false,
+      "matchFailure": "no-exact-source-match"
+    }
+  ],
+  "scriptId": "无知的幸福_20231101.pdf",
+  "storyName": "无知的幸福_20231101.pdf",
+  "generatedAt": 1790621805818,
+  "gapsVersion": 3
+}

@@ -1,0 +1,1 @@
+{"at":"2026-09-28T20:08:06.710Z","processRole":"agent","request":{"method":"POST","url":"http://localhost:3217/api/auth/register","body":{"username":"same_server_contrast_1790626086665","password":"[REDACTED]"}},"response":{"status":400,"body":{"error":"username must be 3-32 characters"}}}

@@ -1,0 +1,21 @@
+feat(rag): M1-T2 本地 cross-encoder 重排器（可注入 + sigmoid 取分 + 降级）
+
+检索补充层的"top10 → 重排 → top3"环节（spec #44 / ADR-0007 决策 7）。
+
+- `rerank(query, passages, {scorer?, topN?})` → 降序 `{index, score}[]`，缺省 top3；
+  稳定排序（同分保持传入顺序）；`selectTop` 为调用方便捷入口（失败返回 null → 余弦兜底）。
+- **绕开 pipeline('text-classification') 的静默失效**：本模型 ONNX 输出 `[batch,1]` 单 logit，
+  该 pipeline 内部 softmax 会恒返回 1.0（排序全失效且不报错）——改为
+  `AutoModelForSequenceClassification` 取 logits 后 **sigmoid**；pair 输入走 tokenizer 层
+  （text/text_pair 等长数组）。代码与测试注释均钉住此约束。
+- 模型 `onnx-community/bge-reranker-base-ONNX`（dtype q8，279MB），单例惰性加载，
+  MODELS_DIR 沿用 embedding 的缓存约定。
+- 降级：模型不可用/打分抛错/分数长度不符 → `{ok:false}`，调用方退化纯余弦，绝不抛出；
+  `MOCK_AI=1` 完全跳过加载与下载（单测断言）。
+
+**真实模型验证**（279MB 下载 + 冷启 96.5s）：相关段 0.9981 vs 无关段 0.0034/0.0001，
+排序正确、分数非全等 —— sigmoid 路径确实生效。该验证固化为可跳过的冒烟测试
+（`RERANK_SMOKE=1` 手动启用，默认 skip 以免 CI 下载模型）。
+
+测试 10 例 + 1 冒烟；server 606 绿（1 skip）、tsc 净。
+(experiment: dossier-workflow M1-T2)

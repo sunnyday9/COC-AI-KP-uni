@@ -1,0 +1,41 @@
+refactor(rooms): 回合知识注入分派收敛为 deep module TurnKnowledge
+
+「KP 本回合看到什么知识」此前没有自己的 interface——以 6 个装配私有方法
+（fetchKnowledge / fetchRagContext / fetchDossierContext / fetchTurnSupplement /
+prefetchVerification / fetchStoryName）加查证工具执行器 buildStoryLookup 与
+两份复制的 trace JSONL helper 散在 RoomService 活跃实例里，flushTurn 与
+opening 两条回合入口各装配一遍、「同口径」的注入列拼装在两处重复，每处靠
+动态 import 扎进知识层；测「KP 本轮看到什么」要 mock 8-9 个深层模块
+（kpWireSampleRoom 8 个、dossierSceneMismatch 9 个 vi.mock）。
+
+新建 server/src/services/turnKnowledge.ts 为唯一入口：
+  assembleTurnKnowledge(input) → { ragContext, sceneBlock, verifyBlock,
+    supplement, sceneName, coverage, storyName, wireInjectionText }
+  buildStoryLookup(input) → dossier 查证工具执行器
+    （scene_list / scene_dossier / lexical_search / verify_original）
+收编：workflow 分派（rag=plain 情报块 / dossier=场景块含「未覆盖」分支 +
+supplement 补充层）、P27 预取触发、两份 trace helper 归一（JSONL 字段顺序
+{ at, roomId, storyId, ...e } 不变）、wire 注入列拼装
+（[sceneBlock, supplement].filter(nonEmpty).join('\n\n') || ragContext——
+该口径全仓唯一，ab-compare 报告按此格式统计注入量）。模块无状态：RoomService
+运行时状态以参数传入，不 import roomStorage；stage:'turn'|'opening' 承载两条
+回合路径的全部差异（rag query / 补充层 query / 预取触发）。flushTurn 与
+opening 各一行调用；RoomService 对知识层的动态 import 全部随迁且保持动态
+风格（Mimosa 门禁安全边界）；查证工具执行器以活值读取器传参——工具在回合
+执行中才被调用，场景切换/房主转让可能发生在同回合内，与原闭包语义逐点一致。
+
+行为零变化：注入文本逐字节一致、trace JSONL 字段不变、预取触发条件不变、
+错误吞掉降级为空串不变；既有 spec（kpWireSampleRoom / dossierSceneMismatch /
+roomTurnContext / roomEndedPhase / dossierRoom 等）全部原样绿。
+
+测试：新增 src/services/__tests__/turnKnowledge.spec.ts（15 测试）——桩知识层
+实现对唯一入口直测两 workflow 的知识块装配、注入列逐字口径、落空降级与
+trace 落盘。roomEndedPhase 的 mock 面由此 5→3（ragService / supplementService /
+settingsService 三桩换成 turnKnowledge 单桩，断言零改动）；其余 spec 的知识层
+mock 保留——它们验的正是穿过真实 TurnKnowledge 的装配语义（注入列格式、
+补充层开关、场景归属），换桩会破坏测试语义。
+
+数字：server vitest 76 文件 780 passed + 1 skipped（基线 765+1skip，全绿）；
+npx tsc --noEmit 净；e2e dossier journey 7/7（E2E_PORT=3462）。
+
+CONTEXT.md 增词条「回合知识装配（TurnKnowledge）」。

@@ -1,0 +1,49 @@
+设置
+AI COC Keeper
+CALL OF CTHULHU
+首页
+故事
+游戏
+设置
+Ph'nglui mglw'nafh Cthulhu R'lyeh wgah'nagl fhtagn
+设置
+AI 提供商、故事库与服务配置
+AI 提供商
+▾
+接入协议
+OpenAI Chat
+Chat Completions（GPT-4o 等）
+OpenAI Responses
+Responses API（GPT-5 等）
+Anthropic Messages
+Claude Messages API
+Gemini
+Google Gemini（遗留）
+选择 API 协议后，可自定义 Base URL（如中转站）与 API Key
+Base URL
+留空则使用默认值：https://api.openai.com/v1
+也可以粘贴以 /chat/completions 结尾的完整地址。
+API Key
+sk-...
+API Key 仅保存在服务端（AES-256 加密存储），不会回传到客户端
+模型
+刷新列表
+DeepSeek-V4-Flash-0731
+或手动输入模型名称
+应用
+当前模型：DeepSeek-V4-Flash-0731
+Temperature
+Max Tokens
+保存设置
+测试连接
+✓ 连接正常
+服务配置
+▸
+开发调试
+DEV ONLY
+快捷键：在游戏房间按 Ctrl+Shift+D 打开/关闭 Debug Panel（H5）
+RAG Inspector：H5 端访问 /#/pages/rag-inspector/index（检查 RAG 索引与搜索质量；小程序不包含此页）
+保存
+退出登录
+✓
+连接成功

@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>架构走查 · 第 8 轮（终判轮）— AI-COC-KP</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script type="module">
+  import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.esm.min.mjs';
+  mermaid.initialize({ startOnLoad: true, theme: 'dark', themeVariables: { fontFamily: 'ui-sans-serif' } });
+</script>
+<style>
+  body { background: #0b0f17; }
+  .card { background: #111827; border: 1px solid #1f2937; border-radius: 0.75rem; }
+  .badge { font-size: 0.72rem; padding: 0.15rem 0.6rem; border-radius: 9999px; font-weight: 600; letter-spacing: 0.02em; }
+  .badge-strong { background: #7f1d1d; color: #fecaca; }
+  .badge-explore { background: #78350f; color: #fde68a; }
+  .badge-noworth { background: #1f2937; color: #9ca3af; }
+  .badge-clean { background: #14532d; color: #bbf7d0; }
+  code { background: #1f2937; padding: 0.05rem 0.35rem; border-radius: 0.25rem; font-size: 0.85em; color: #e5e7eb; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+  pre.codebox { background:#0b0f17; border:1px solid #1f2937; border-radius:0.5rem; padding:0.75rem 1rem; font-size:0.78rem; overflow-x:auto; font-family: ui-monospace, monospace; color:#d1d5db; }
+</style>
+</head>
+<body class="text-gray-200 min-h-screen">
+<div class="max-w-5xl mx-auto px-6 py-10">
+
+  <header class="mb-10">
+    <div class="flex items-center gap-3 mb-2">
+      <h1 class="text-3xl font-bold text-white">架构走查 · 第 8 轮（终判轮）</h1>
+      <span class="badge badge-clean">验证扫描完成</span>
+    </div>
+    <p class="text-sm text-gray-400">
+      仓库 <span class="mono">sunnyday9/COC-AI-KP-uni</span> @ main <span class="mono">62ec0aa</span> ·
+      2026-09-13 · 方法：<span class="mono">improve-codebase-architecture</span> SKILL 扫描方法论 ·
+      前 7 轮已修 34 票（#57–#90，全部 CI 绿）
+    </p>
+  </header>
+
+  <!-- ═══════════ 收敛判定总览 ═══════════ -->
+  <section class="card p-6 mb-10">
+    <h2 class="text-xl font-semibold text-white mb-4">终判扫描覆盖面</h2>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
+      <div class="space-y-2">
+        <div class="flex gap-2"><span class="badge badge-clean mt-0.5 h-fit">清</span><div><b>未消费导出符号（脚本化全扫）</b><br><span class="text-gray-400">274 文件（含 server/test）逐符号引用计数：完全死符号仅剩 <code>ProtocolAdapter</code>（R7 已封口：形态保留）；其余 165 个均为「仅 export 关键字多余、文件内有消费」——R7 封口的导出过宽桶，不回锅。</span></div></div>
+        <div class="flex gap-2"><span class="badge badge-clean mt-0.5 h-fit">清</span><div><b>孤儿模块 / 导入图</b><br><span class="text-gray-400">手写 NodeNext 解析器（.js→.ts 映射）遍历全部 import/require/import()：22 个未被导入文件全部为合法 CLI / vitest setup / uni-app 页面入口，零孤儿模块。client 组件、composables、pages.json 注册逐一对账，全部活。</span></div></div>
+      </div>
+      <div class="space-y-2">
+        <div class="flex gap-2"><span class="badge badge-clean mt-0.5 h-fit">清</span><div><b>逐字副本（12 行归一化窗口）</b><br><span class="text-gray-400">109 组重复窗口中 <b>server↔server 为 0</b>；其余全部落在已封口桶：e2e journey 差异副本（#64 政策）、verify-shots（N3）、ab-* spawnServer/callLLM（#87 判定保留差异）、Vue 模板闭合标签噪音。</span></div></div>
+        <div class="flex gap-2"><span class="badge badge-clean mt-0.5 h-fit">清</span><div><b>死代码气味 & 热点</b><br><span class="text-gray-400">TODO/FIXME=0，@ts-ignore/as any=0，debugger=0；#86 TTL reaper 接线链完整（app.ts→startRoomReaper→reapStaleRooms→catch）；#90 收窄文件逐一复核（diceService 收敛到 rollD 单消费方、vectorStore/roomStorage/dossier/outboundUrl 无复活）。</span></div></div>
+      </div>
+    </div>
+    <div class="mt-5 p-4 rounded-lg bg-yellow-950/40 border border-yellow-900/60 text-sm">
+      <b class="text-yellow-300">判定：</b>7 轮修复后，经典死代码 / 逐字副本 / 孤儿模块三个类别已清空。唯一新事实是 1 条
+      <b>已跟踪决策桶的库存修正</b>（Bridge 死包装 ×3 应为 ×4），无 Strong 候选。<span class="text-gray-400">除此之外，本报告记录全部核验过的「不值得」残项，供封档。</span>
+    </div>
+  </section>
+
+  <!-- ═══════════ 候选 1 ═══════════ -->
+  <section class="card p-6 mb-10 border-l-4" style="border-left-color:#d97706">
+    <div class="flex items-center justify-between mb-3">
+      <h2 class="text-lg font-semibold text-white">1 · Bridge 死包装库存修正：<span class="mono">importScript</span> 是第 4 个，不是 3 个</h2>
+      <span class="badge badge-explore">Worth exploring</span>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm">
+      <div class="space-y-3">
+        <div><b class="text-gray-300">Files</b><br>
+          <code>client/src/platform/bridge.ts:280</code>（importScript）·
+          <code>client/src/platform/__tests__/bridge.test.ts:186-237</code> ·
+          <code>server/src/routes/scripts.routes.ts:70</code>（/api/scripts/upload）·
+          <code>docs/api-contract.md:138</code>
+        </div>
+        <div><b class="text-gray-300">Problem</b><br>
+          已跟踪的「bridge 死包装×3（characterDelete / characterDetail / listScripts）REST 退役待拍板」桶库存不完整。
+          <code>bridge.importScript</code>（POST /api/scripts/upload 的唯一客户端包装）与那 3 个方法状态完全相同：
+          <b>生产代码零调用方</b>，仅自身定义与 bridge.test.ts 的 4 个用例引用。客户端「剧本库」消费链整体已死——
+          剧本页上传走的是 <code>storyStore.importStory</code>（故事链），房间选剧本走 <code>ragListStories</code>（已索引故事）。
+        </div>
+        <div><b class="text-gray-300">Solution（方向）</b><br>
+          不新开决策：把 <code>importScript</code> 并入既有待拍板桶（#60/#85 同桶），使退役票的清单为
+          <b>×4 包装 + 各自测试面</b>（bridge.test.ts uploads describe 块 + scripts.routes.test.ts upload 用例）。
+          拍板时与 /api/scripts* REST 退役一次性收口。
+        </div>
+        <div><b class="text-gray-300">Benefits</b><br>
+          <span class="text-gray-400">locality：</span>脚本库退役决策落票时不再留半条死链（现在是「包装死、契约活」的文档与现实错位）。
+          <span class="text-gray-400">deletion test：</span>删 4 个包装 + upload 路由后，客户端与 /api/scripts 的接触面归零，api-contract §6 整章可退役。
+        </div>
+      </div>
+      <div>
+        <div class="text-xs text-gray-400 mb-1">Before — 死包装散布、库存少记一个</div>
+        <pre class="mermaid">
+flowchart LR
+  subgraph client["客户端（uni-app）"]
+    UI["pages/scripts<br/>导入按钮"] -->|importStory ✓| BS["bridge.importStory"]
+    X1["（无调用方）"] -.死.-> B1["bridge.importScript"]
+    X2["（无调用方）"] -.死.-> B2["listScripts"]
+    X3["（无调用方）"] -.死.-> B3["characterDetail"]
+    X4["（无调用方）"] -.死.-> B4["characterDelete"]
+  end
+  B1 & B2 --> REST["/api/scripts*<br/>（REST 活·仅测试消费）"]
+  B3 & B4 --> REST2["/api/characters*"]
+  style B1 fill:#7f1d1d,color:#fecaca
+  style B2 fill:#7f1d1d,color:#fecaca
+  style B3 fill:#7f1d1d,color:#fecaca
+  style B4 fill:#7f1d1d,color:#fecaca
+        </pre>
+        <div class="text-xs text-gray-400 mt-3 mb-1">After — 拍板退役后客户端只留活链</div>
+        <pre class="mermaid">
+flowchart LR
+  UI["pages/scripts<br/>导入按钮"] -->|importStory ✓| BS["bridge.importStory"]
+  ROOM["房间页选剧本"] -->|ragListStories ✓| RAG["/api/rag/stories"]
+  X["4 个死包装 + /api/scripts upload<br/>随退役票一并删除"]:::gone
+  classDef gone fill:#111827,stroke:#374151,color:#6b7280,stroke-dasharray: 5 5
+        </pre>
+        <div class="mt-3 text-xs text-gray-500">证据：<span class="mono">grep -rn "\.importScript(" client/src</span> → 仅 bridge.ts 定义与 bridge.test.ts；前 7 轮报告与 GitHub issues 均未提及该符号。</div>
+      </div>
+    </div>
+    <div class="mt-4 text-xs text-gray-400 bg-gray-900/60 rounded p-3">
+      为什么不是 Strong：退役决策本身已被跟踪且待拍板（#60/#85 同桶），本条不重开决策，只防止将来的退役票漏掉 importScript 与其测试面，造成「删 3 留 1」的二次断代。
+    </div>
+  </section>
+
+  <!-- ═══════════ Not worth it 残项封档 ═══════════ -->
+  <section class="card p-6 mb-10">
+    <h2 class="text-lg font-semibold text-white mb-4">核验过的不值得残项（封档，防回锅）</h2>
+    <div class="overflow-x-auto">
+      <table class="w-full text-sm text-left">
+        <thead class="text-gray-400 border-b border-gray-800">
+          <tr><th class="py-2 pr-4">残项</th><th class="py-2 pr-4">位置</th><th class="py-2 pr-4">事实</th><th class="py-2">归类</th></tr>
+        </thead>
+        <tbody class="divide-y divide-gray-800/60 text-gray-300">
+          <tr><td class="py-2 pr-4"><code>isSubpath</code> 仅 export 关键字多余</td><td class="py-2 pr-4 mono text-xs">server/src/utils/pathSafety.ts:24</td><td class="py-2 pr-4">#90 删 realpath 面后仅剩内部调用（assertPathInDir），export 无外部消费方</td><td class="py-2"><span class="badge badge-noworth">R7 导出过宽桶</span></td></tr>
+          <tr><td class="py-2 pr-4"><code>ProtocolAdapter</code> 全仓零引用</td><td class="py-2 pr-4 mono text-xs">server/src/services/llm/types.ts:62</td><td class="py-2 pr-4">唯一残留的完全死符号；R7 已裁「形态保留」</td><td class="py-2"><span class="badge badge-noworth">R7 封口</span></td></tr>
+          <tr><td class="py-2 pr-4">165 个 export-only 符号</td><td class="py-2 pr-4 mono text-xs">全仓分布</td><td class="py-2 pr-4">文件内有消费、无外部导入；TS 类型导出与内部默认值常量为主</td><td class="py-2"><span class="badge badge-noworth">R7 导出过宽桶（lint 级 churn）</span></td></tr>
+          <tr><td class="py-2 pr-4"><code>ab-vision-map.mjs</code> 本地 sleep</td><td class="py-2 pr-4 mono text-xs">scripts/eval/ab-vision-map.mjs:34</td><td class="py-2 pr-4">与 harness.sleep 逐字同形 1 行；其余 4 个 ab-* 已收编</td><td class="py-2"><span class="badge badge-noworth">ab-* 自包含（#82 政策）</span></td></tr>
+          <tr><td class="py-2 pr-4">aiService 绕过 llm/index 取类型</td><td class="py-2 pr-4 mono text-xs">server/src/services/aiService.ts:15</td><td class="py-2 pr-4">types 直接 import 与 index re-export 并存，微不一致</td><td class="py-2"><span class="badge badge-noworth">lint 级</span></td></tr>
+          <tr><td class="py-2 pr-4">e2e journey 小帮手副本</td><td class="py-2 pr-4 mono text-xs">dossier.journey ↔ multiroom.journey（registerAndLogin / uploadStory / makeSheet）</td><td class="py-2 pr-4">#64 已抽 harness（createApi/createStep）；剩余为行为差异副本政策范围</td><td class="py-2"><span class="badge badge-noworth">#64 政策</span></td></tr>
+          <tr><td class="py-2 pr-4">console.error 定向 trace</td><td class="py-2 pr-4 mono text-xs">turnKnowledge.ts / kpGraph.ts / dossierLookupTools.ts</td><td class="py-2 pr-4">KP_LLM_DEBUG 门控 + 带标签诊断输出，属运行时可观测面非遗留调试</td><td class="py-2"><span class="badge badge-noworth">有意为之</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ═══════════ 收敛判据 ═══════════ -->
+  <section class="card p-6">
+    <h2 class="text-lg font-semibold text-white mb-3">收敛判据（为什么可以判 0）</h2>
+    <ul class="list-disc list-inside text-sm text-gray-300 space-y-2">
+      <li><b>dead-symbol 类别清空</b>：全量符号引用计数后，「内外双零」的完全死符号仅剩 R7 封口的 ProtocolAdapter；#90 之后没有新增孤儿。</li>
+      <li><b>duplicate 类别清空</b>：server↔server 逐字副本为 0；跨包副本全部落在既有政策桶（#64 / #82 / #87 / N3）。</li>
+      <li><b>import graph 完整</b>：零孤儿模块；uni-app 页面注册与组件引用逐一对账通过。</li>
+      <li><b>热点平静</b>：最近 10 笔提交（#81–#90）触及的面全部复核，无新断链、无未接线承诺。</li>
+      <li><b>唯一新事实</b>是既有待拍板桶的库存修正（候选 1），不构成新的架构摩擦。</li>
+    </ul>
+    <p class="mt-4 text-sm text-gray-400">
+      Top recommendation：无需要立即动工的候选。若拍板 REST 退役（既有桶），把候选 1 一并收进票面即可。
+      建议本报告归档为收敛基线：后续新候选应来自新功能演进而非存量清理。
+    </p>
+  </section>
+
+  <footer class="mt-10 text-xs text-gray-500 mono">
+    round 8 · final verdict · scan coverage: server/src(153) server/test client/src(54) shared(14) training(20) scripts/eval(10) e2e(9) · 274 files · tools/ test-agent/ 域外（test-agent 已封口自包含）
+  </footer>
+</div>
+</body>
+</html>

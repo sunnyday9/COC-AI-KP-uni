@@ -1,0 +1,2 @@
+docs(eval): P25 报告补注 dossier 注入近似口径的低估来源（场景名精确匹配落空 3 回合）
+(experiment: dossier-workflow P25i)

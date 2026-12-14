@@ -1,0 +1,58 @@
+{
+  "startedAt": "2026-09-28T18:50:09.903Z",
+  "provider": "Command Code",
+  "model": "deepseek/deepseek-v4.1-flash",
+  "endpointHost": "api.commandcode.ai",
+  "mockAi": false,
+  "scope": "Two original PDF stories; five real-provider KP actions in solo and alternating two-player rooms. Reused pre-existing source-derived story dossiers; rebuilt only the source-anchor gap sidecars from each uploaded original PDF with the current production algorithm. No fresh dossier generation in this gameplay run.",
+  "journeys": {},
+  "storySources": [
+    {
+      "key": "cocoon-of-abyss",
+      "title": "奈落之蛹",
+      "originalPdf": "AI-COC-KP Story Document\\stories\\奈落之蛹_20220810.pdf",
+      "sourceFactFile": "scripts\\eval\\ab-facts\\奈落之蛹_20220810.json",
+      "cachedDossier": "training\\eval\\dossier-cache\\1\\奈落之蛹_20220810_pdf.json",
+      "cachedGaps": "training\\eval\\dossier-cache\\1\\奈落之蛹_20220810_pdf.gaps.json",
+      "bytes": 2753623,
+      "storyId": "奈落之蛹_20220810.pdf",
+      "ragIndex": {
+        "ok": true,
+        "indexed": 35,
+        "warning": "rerank model prefetch failed: Could not load the \"sharp\" module using the win32-x64 runtime\nPossible solutions:\n- Ensure optional dependencies can be installed:\n    npm install --include=optional sharp\n- Ensure your package manager supports multi-platform installation:\n    See https://sharp.pixelplumbing.com/install#cross-platform\n- Add platform-specific dependencies:\n    npm install --os=win32 --cpu=x64 sharp\n- Consult the installation documentation:\n    See https://sharp.pixelplumbing.com/install"
+      }
+    },
+    {
+      "key": "ignorance-happiness",
+      "title": "无知的幸福",
+      "originalPdf": "AI-COC-KP Story Document\\stories\\无知的幸福_20231101.pdf",
+      "sourceFactFile": "scripts\\eval\\ab-facts\\无知的幸福_20231101.json",
+      "cachedDossier": "training\\eval\\dossier-cache\\1\\无知的幸福_20231101_pdf.json",
+      "cachedGaps": "training\\eval\\dossier-cache\\1\\无知的幸福_20231101_pdf.gaps.json",
+      "bytes": 3045131,
+      "storyId": "无知的幸福_20231101.pdf",
+      "ragIndex": {
+        "ok": true,
+        "indexed": 64,
+        "warning": "rerank model prefetch failed: Could not load the \"sharp\" module using the win32-x64 runtime\nPossible solutions:\n- Ensure optional dependencies can be installed:\n    npm install --include=optional sharp\n- Ensure your package manager supports multi-platform installation:\n    See https://sharp.pixelplumbing.com/install#cross-platform\n- Add platform-specific dependencies:\n    npm install --os=win32 --cpu=x64 sharp\n- Consult the installation documentation:\n    See https://sharp.pixelplumbing.com/install"
+      }
+    }
+  ],
+  "realProvider": true,
+  "users": {
+    "owner": "live_eval_owner_1790621422200",
+    "member": "live_eval_member_1790621422200"
+  },
+  "status": "partial",
+  "storyErrors": [
+    {
+      "story": "cocoon-of-abyss",
+      "message": "spoilerMetadataFailureReason is not defined"
+    },
+    {
+      "story": "ignorance-happiness",
+      "message": "spoilerMetadataFailureReason is not defined"
+    }
+  ],
+  "completedAt": "2026-09-28T18:51:46.919Z"
+}
