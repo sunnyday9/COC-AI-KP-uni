@@ -15,6 +15,8 @@ const admissionMask = 15
 const partitionLimit = 32
 const commandBytes = 128 * 1024
 const pollMs = 50
+/** Renew a live claim at a third of the worker lease so a slow execute keeps its row. */
+const claimRenewMs = Math.max(250, Math.floor(ROOM_WORKER_LEASE_MS / 3))
 /** Committed results survive this long so stage-two pollers can still read them. */
 export const ROOM_RESULT_RETENTION_MS = 10_000
 const unclaimedOrSettledClause =
@@ -348,6 +350,33 @@ export async function sendRoomCommand(
   }
 }
 
+/**
+ * Hold a claimed row live while `execute` runs. Renewal stops before the caller
+ * settles the claim, so a released row cannot be resurrected by a late timer.
+ */
+async function keepClaimAlive<T>(
+  pool: ReturnType<typeof getPostgresPool>, workerId: string, requestId: string, execute: () => Promise<T>,
+): Promise<T> {
+  let executing = true
+  let inFlightRenewal: Promise<unknown> | undefined
+  const heartbeat = setInterval(() => {
+    if (!executing || inFlightRenewal) return
+    inFlightRenewal = pool.query(
+      "UPDATE room_commands SET claim_expires_at = clock_timestamp() + $3 * interval '1 millisecond'" +
+      ' WHERE request_id = $1 AND claimed_by = $2 AND result IS NULL AND claim_expires_at > clock_timestamp()',
+      [requestId, workerId, ROOM_WORKER_LEASE_MS],
+    ).catch(() => {}).finally(() => { inFlightRenewal = undefined })
+  }, claimRenewMs)
+  heartbeat.unref?.()
+  try {
+    return await execute()
+  } finally {
+    executing = false
+    clearInterval(heartbeat)
+    await inFlightRenewal
+  }
+}
+
 async function executeClaim(
   workerId: string, row: ClaimedRoomCommand, execute: (roomId: string, userId: number, command: unknown) => Promise<unknown>,
 ): Promise<void> {
@@ -359,7 +388,12 @@ async function executeClaim(
   if (!live.rowCount) return
   let result: CommandResult
   try {
-    result = { ok: true, value: await execute(row.room_id, row.user_id, row.command) }
+    // The claim must outlive the execute call: the 2.5s sweep deletes rows whose
+    // original expiry passed, and a slow turn would lose its result.
+    result = {
+      ok: true,
+      value: await keepClaimAlive(pool, workerId, row.request_id, () => execute(row.room_id, row.user_id, row.command)),
+    }
   } catch (error) {
     logger.warn('Relayed room command failed', { error: postgresError(error).message })
     if (row.presence_loss) return // A worker can reclaim the durable intent.

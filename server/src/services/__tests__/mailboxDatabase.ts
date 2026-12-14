@@ -176,6 +176,7 @@ export class MailboxDatabase {
       return { rows: live ? [{ '?column?': 1 }] : [], rowCount: live ? 1 : 0 }
     }
     if (sql.startsWith('UPDATE room_commands SET result = $3')) return this.writeResult(params)
+    if (sql.startsWith('UPDATE room_commands SET claim_expires_at = clock_timestamp() +')) return this.renewClaim(params)
     if (sql.startsWith('UPDATE room_commands SET claimed_by = NULL, claim_expires_at = NULL')) {
       const row = this.rows.find((entry) => entry.request_id === params[0] && entry.claimed_by === params[1] && entry.result === null)
       if (!row) return { rows: [], rowCount: 0 }
@@ -260,6 +261,15 @@ export class MailboxDatabase {
       ))
       .map((row) => ({ request_id: row.request_id, result: row.result }))
     return { rows, rowCount: rows.length }
+  }
+
+  /** Only a still-live claim is extended; a released slot is never resurrected. */
+  private renewClaim(params: unknown[]): QueryResult {
+    const row = this.rows.find((entry) => entry.request_id === params[0] && entry.claimed_by === params[1] &&
+      entry.result === null && entry.claim_expires_at !== null && entry.claim_expires_at > this.now)
+    if (!row) return { rows: [], rowCount: 0 }
+    row.claim_expires_at = this.now + Number(params[2])
+    return { rows: [], rowCount: 1 }
   }
 
   private writeResult(params: unknown[]): QueryResult {
