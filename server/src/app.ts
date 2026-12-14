@@ -9,7 +9,7 @@ import { DEPLOYMENT_MODE, ROOM_RUNTIME, ROOM_WORKER_FAILOVER_ENABLED, SHARED_ROO
 import { logger } from './utils/logging.js'
 import { CapacityError, sendError } from './utils/errors.js'
 import { getDb } from './db/index.js'
-import { getPostgresPool, initializePostgres } from './db/postgres.js'
+import { closePostgresPool, getPostgresPool, initializePostgres } from './db/postgres.js'
 import { initializePostgresRooms, releasePostgresRoomGuard } from './db/postgresRoomsSchema.js'
 import { keeperPressureMetrics } from './services/kpAdmission.js'
 import { releaseIdleRoomLeases, runPendingRoomRecovery, startRoomReaper } from './services/roomService.js'
@@ -198,7 +198,7 @@ async function startServer(): Promise<void> {
       process.off('SIGINT', drain)
       metrics?.close()
       releasePostgresRoomGuard()
-      await getPostgresPool().end().catch(() => {})
+      await closePostgresPool()
     }
     return
   }

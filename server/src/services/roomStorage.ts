@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { SQLInputValue } from 'node:sqlite'
 import { types, type PoolClient } from 'pg'
 import { getDb } from '../db/index.js'
-import { getPostgresPool, inPostgresTransaction, postgresError } from '../db/postgres.js'
+import { getPostgresPool, inPostgresTransaction, postgresError, queryPostgresWithSignal } from '../db/postgres.js'
 import { ROOM_WORKER_FAILOVER_ENABLED, ROOM_WORKER_LEASE_MS, SHARED_ROOMS_ENABLED } from '../config.js'
 import { CapacityError } from '../utils/errors.js'
 import { parseRoomState } from './roomStateCodec.js'
@@ -39,17 +39,24 @@ function pgQuery(command: Statement) {
 
 type Row = Record<string, unknown>
 
-async function readAll<T extends Row>(sql: string, ...values: SQLInputValue[]): Promise<T[]> {
-  if (!SHARED_ROOMS_ENABLED) return getDb().prepare(sql).all(...values) as unknown as T[]
+async function runRead<T extends Row>(sql: string, values: SQLInputValue[], signal?: AbortSignal): Promise<T[]> {
+  if (!SHARED_ROOMS_ENABLED) {
+    if (signal?.aborted) throw postgresError(new Error('PostgreSQL query aborted'))
+    return getDb().prepare(sql).all(...values) as unknown as T[]
+  }
   try {
-    return (await getPostgresPool().query<T>(pgQuery(statement(sql, ...values)))).rows
+    return (await queryPostgresWithSignal<T>(pgQuery(statement(sql, ...values)), signal)).rows
   } catch (error) {
     throw postgresError(error)
   }
 }
 
+async function readAll<T extends Row>(sql: string, ...values: SQLInputValue[]): Promise<T[]> {
+  return await runRead<T>(sql, values)
+}
+
 async function readOne<T extends Row>(sql: string, ...values: SQLInputValue[]): Promise<T | undefined> {
-  return (await readAll<T>(sql, ...values))[0]
+  return (await runRead<T>(sql, values))[0]
 }
 
 async function executeRoomStatements(client: Pick<PoolClient, 'query'>, commands: Statement[]): Promise<void> {
@@ -194,24 +201,34 @@ export class RoomWorkerBusyError extends CapacityError {
 }
 
 /** Every activation claims a new epoch. Renewal of an existing epoch is separate. */
-export async function claimRoomLease(roomId: string, recoveryOwnerId?: number): Promise<RoomWorkerLease | undefined> {
-  return readOne<RoomWorkerLease>(
+export async function claimRoomLease(
+  roomId: string,
+  recoveryOwnerId?: number,
+  signal?: AbortSignal,
+): Promise<RoomWorkerLease | undefined> {
+  return (await runRead<RoomWorkerLease>(
     `UPDATE rooms
      SET worker_id = ?::uuid, worker_expires_at = clock_timestamp() + ? * interval '1 millisecond',
          worker_epoch = worker_epoch + 1
      WHERE room_id = ? AND (worker_id = ?::uuid OR worker_expires_at <= clock_timestamp() OR worker_id IS NULL)
      AND (?::bigint IS NULL OR (owner_id = ?::bigint AND turn_pending AND phase = 'playing'))
      RETURNING worker_epoch::text AS epoch`,
-    workerId, ROOM_WORKER_LEASE_MS, roomId, workerId, recoveryOwnerId ?? null, recoveryOwnerId ?? null,
-  )
+    [workerId, ROOM_WORKER_LEASE_MS, roomId, workerId, recoveryOwnerId ?? null, recoveryOwnerId ?? null],
+    signal,
+  ))[0]
 }
 
-export async function listPendingRoomRecoveries(limit: number): Promise<{ room_id: string; owner_id: number }[]> {
-  return readAll<{ room_id: string; owner_id: string }>(
+export async function listPendingRoomRecoveries(
+  limit: number,
+  signal?: AbortSignal,
+): Promise<{ room_id: string; owner_id: number }[]> {
+  return runRead<{ room_id: string; owner_id: string }>(
     `SELECT room_id, owner_id FROM rooms
      WHERE turn_pending AND phase = 'playing'
        AND (worker_expires_at IS NULL OR worker_expires_at <= now())
-     ORDER BY worker_expires_at NULLS FIRST, room_id LIMIT ?`, limit,
+     ORDER BY worker_expires_at NULLS FIRST, room_id LIMIT ?`,
+    [limit],
+    signal,
   ).then((rows) => rows.map((row) => ({ ...row, owner_id: Number(row.owner_id) })))
 }
 

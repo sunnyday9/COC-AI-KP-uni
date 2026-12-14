@@ -1,4 +1,5 @@
-import { Pool, type PoolClient } from 'pg'
+import { setTimeout as delay } from 'node:timers/promises'
+import { Client, Pool, type PoolClient, type QueryConfig, type QueryResult, type QueryResultRow } from 'pg'
 import { PG_POOL_MAX } from '../config.js'
 import { logger } from '../utils/logging.js'
 import { IncompatiblePostgresAccountSchemaError, initializePostgresAccounts } from './postgresAccountsSchema.js'
@@ -7,6 +8,8 @@ import { initializePostgresStories } from './postgresStoriesSchema.js'
 import { initializePostgresStoryPreparation } from './postgresStoryPreparationSchema.js'
 
 let pool: Pool | undefined
+let poolClosing: Promise<void> | undefined
+const activeClients = new Set<PoolClient>()
 
 export class PostgresOperationError extends Error {}
 
@@ -19,6 +22,7 @@ export function postgresError(error: unknown): PostgresOperationError {
 
 export function getPostgresPool(): Pool {
   if (!pool) {
+    poolClosing = undefined
     pool = new Pool({
       connectionString: process.env.DATABASE_URL,
       max: PG_POOL_MAX,
@@ -26,9 +30,132 @@ export function getPostgresPool(): Pool {
       statement_timeout: 10_000,
       allowExitOnIdle: true,
     })
+    pool.on('acquire', (client) => activeClients.add(client))
+    pool.on('release', (_err, client) => activeClients.delete(client))
+    pool.on('remove', (client) => activeClients.delete(client))
     pool.on('error', (error) => logger.warn(postgresError(error).message))
   }
   return pool
+}
+
+async function waitForTimeout(target: Promise<void>, timeoutMs: number): Promise<boolean> {
+  const timer = new AbortController()
+  try {
+    return await Promise.race([
+      target.then(() => true),
+      delay(timeoutMs, false, { signal: timer.signal }).catch(() => false),
+    ])
+  } finally {
+    timer.abort()
+  }
+}
+
+async function cancelBackendPids(current: Pool, pids: readonly number[], timeoutMs: number): Promise<void> {
+  const connectionString = current.options.connectionString ?? process.env.DATABASE_URL
+  if (pids.length === 0 || !connectionString) return
+  const boundedMs = Math.max(timeoutMs, 500)
+  const cancel = new Client({
+    connectionString,
+    ssl: current.options.ssl,
+    connectionTimeoutMillis: boundedMs,
+    statement_timeout: boundedMs,
+  })
+  try {
+    await cancel.connect()
+    await cancel.query('SELECT pg_cancel_backend(pid) FROM unnest($1::int[]) AS pid', [pids])
+  } catch {
+    // Callers bound shutdown waits or destroy hung client streams directly.
+  } finally {
+    await cancel.end().catch(() => {})
+  }
+}
+
+async function connectWithSignal(current: Pool, signal: AbortSignal): Promise<PoolClient> {
+  if (signal.aborted) throw new PostgresOperationError('PostgreSQL query aborted')
+  const connecting = current.connect()
+  let aborted = false
+  return await new Promise<PoolClient>((resolve, reject) => {
+    const onAbort = () => {
+      aborted = true
+      signal.removeEventListener('abort', onAbort)
+      // Release once the pending checkout resolves so shutdown does not leak a live client.
+      void connecting.then((client) => client.release(), () => {})
+      reject(new PostgresOperationError('PostgreSQL query aborted'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    connecting.then(
+      (client) => {
+        signal.removeEventListener('abort', onAbort)
+        if (!aborted) resolve(client)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        if (!aborted) reject(error)
+      },
+    )
+  })
+}
+
+/** Run a query on the shared pool, cancelling its backend PID on AbortSignal instead of stranding a blocked lock wait. */
+export async function queryPostgresWithSignal<T extends QueryResultRow = QueryResultRow>(
+  config: string | QueryConfig,
+  signal?: AbortSignal,
+): Promise<QueryResult<T>> {
+  const current = getPostgresPool()
+  if (!signal) return await current.query<T>(config)
+  const client = await connectWithSignal(current, signal)
+  let discard = false
+  let finished = false
+  const onAbort = () => {
+    if (finished) return
+    // Discard the physical session even if the query resolves before cancel arrives, so the same backend PID is never reused across requests.
+    discard = true
+    const pid = (client as { processID?: number | null }).processID
+    if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) {
+      void cancelBackendPids(current, [pid], 500)
+    }
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
+  try {
+    return await client.query<T>(config)
+  } finally {
+    finished = true
+    signal.removeEventListener('abort', onAbort)
+    client.release(discard)
+  }
+}
+
+/** Close the pool cleanly, cancelling or tearing down any abandoned queries stuck past graceMs. */
+export async function closePostgresPool(graceMs = 250): Promise<void> {
+  const current = pool
+  if (!current) return
+  if (poolClosing) return await poolClosing
+  poolClosing = (async () => {
+    const ending = current.ending || current.ended ? Promise.resolve() : current.end().catch(() => {})
+    if (await waitForTimeout(ending, graceMs)) {
+      activeClients.clear()
+      return
+    }
+    const pids = [...activeClients]
+      .map((client) => (client as { processID?: number | null }).processID)
+      .filter((pid): pid is number => typeof pid === 'number' && Number.isInteger(pid) && pid > 0)
+    if (pids.length > 0) await cancelBackendPids(current, pids, graceMs)
+    if (await waitForTimeout(ending, graceMs)) {
+      activeClients.clear()
+      return
+    }
+    for (const client of [...activeClients]) {
+      try {
+        (client as { connection?: { stream?: { destroy(error?: Error): void } } })
+          .connection?.stream?.destroy(new Error('PostgreSQL pool shutdown timeout'))
+      } catch {
+        // Best-effort socket teardown; final bounded race avoids hanging process exit.
+      }
+    }
+    await waitForTimeout(ending, graceMs)
+    activeClients.clear()
+  })()
+  await poolClosing
 }
 
 /** The caller owns (and must dispose of) a supplied session client. */
