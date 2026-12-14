@@ -10,6 +10,19 @@ import { initializePostgresStoryPreparation } from './postgresStoryPreparationSc
 let pool: Pool | undefined
 let poolClosing: Promise<void> | undefined
 const activeClients = new Set<PoolClient>()
+const clientErrorGuards = new WeakMap<PoolClient, () => void>()
+
+/**
+ * pg-pool detaches its idle client 'error' listener on checkout, and standalone
+ * cancel clients have none, so tearing a socket down would crash with an
+ * unhandled 'error' event. Keep a persistent no-op listener across checkout/teardown.
+ */
+function guardClientError(client: Pick<Client, 'on' | 'off'>): () => void {
+  if (typeof client.on !== 'function' || typeof client.off !== 'function') return () => {}
+  const ignore = () => {}
+  client.on('error', ignore)
+  return () => client.off('error', ignore)
+}
 
 export class PostgresOperationError extends Error {}
 
@@ -30,9 +43,17 @@ export function getPostgresPool(): Pool {
       statement_timeout: 10_000,
       allowExitOnIdle: true,
     })
-    pool.on('acquire', (client) => activeClients.add(client))
-    pool.on('release', (_err, client) => activeClients.delete(client))
-    pool.on('remove', (client) => activeClients.delete(client))
+    const untrackClient = (client: PoolClient) => {
+      activeClients.delete(client)
+      clientErrorGuards.get(client)?.()
+      clientErrorGuards.delete(client)
+    }
+    pool.on('acquire', (client) => {
+      activeClients.add(client)
+      if (!clientErrorGuards.has(client)) clientErrorGuards.set(client, guardClientError(client))
+    })
+    pool.on('release', (_err, client) => untrackClient(client))
+    pool.on('remove', untrackClient)
     pool.on('error', (error) => logger.warn(postgresError(error).message))
   }
   return pool
@@ -60,6 +81,8 @@ async function cancelBackendPids(current: Pool, pids: readonly number[], timeout
     connectionTimeoutMillis: boundedMs,
     statement_timeout: boundedMs,
   })
+  // Keep a persistent listener on this disposable client so mid-query or post-end socket drops never crash.
+  guardClientError(cancel)
   try {
     await cancel.connect()
     await cancel.query('SELECT pg_cancel_backend(pid) FROM unnest($1::int[]) AS pid', [pids])
@@ -103,17 +126,6 @@ async function connectWithSignal(current: Pool, signal: AbortSignal): Promise<Po
   })
 }
 
-/**
- * pg-pool detaches its idle client 'error' listener on checkout, so tearing a
- * checked-out client's socket down would surface an unhandled 'error' event.
- * Keep a no-op listener for the client's lifetime and return its removal.
- */
-function guardClientError(client: PoolClient): () => void {
-  const ignore = () => {}
-  client.on('error', ignore)
-  return () => client.off('error', ignore)
-}
-
 /** Run a query on the shared pool, cancelling its backend PID on AbortSignal instead of stranding a blocked lock wait. */
 export async function queryPostgresWithSignal<T extends QueryResultRow = QueryResultRow>(
   config: string | QueryConfig,
@@ -128,7 +140,7 @@ export async function queryPostgresWithSignal<T extends QueryResultRow = QueryRe
     client.release()
     throw new PostgresOperationError('PostgreSQL query aborted')
   }
-  const unguardError = guardClientError(client)
+  const unguardError = clientErrorGuards.has(client) ? undefined : guardClientError(client)
   let discard = false
   let finished = false
   const onAbort = () => {
@@ -146,7 +158,7 @@ export async function queryPostgresWithSignal<T extends QueryResultRow = QueryRe
   } finally {
     finished = true
     signal.removeEventListener('abort', onAbort)
-    unguardError()
+    unguardError?.()
     client.release(discard)
   }
 }
@@ -171,8 +183,8 @@ export async function closePostgresPool(graceMs = 250): Promise<void> {
       return
     }
     for (const client of [...activeClients]) {
-      // Keep forced teardown from emitting an unhandled 'error' event on clients whose pool idle listener was detached at checkout.
-      if (client.listenerCount('error') === 0) client.once('error', () => {})
+      // Forced stream teardown emits multiple 'error' events before socket close; keep a persistent guard in place.
+      if (!clientErrorGuards.has(client)) clientErrorGuards.set(client, guardClientError(client))
       try {
         (client as { connection?: { stream?: { destroy(error?: Error): void } } })
           .connection?.stream?.destroy(new Error('PostgreSQL pool shutdown timeout'))
@@ -189,7 +201,7 @@ export async function closePostgresPool(graceMs = 250): Promise<void> {
 /** The caller owns (and must dispose of) a supplied session client. */
 export async function inPostgresTransaction<T>(run: (client: PoolClient) => Promise<T>, session?: PoolClient): Promise<T> {
   const client = session ?? await getPostgresPool().connect()
-  const unguardError = guardClientError(client)
+  const unguardError = clientErrorGuards.has(client) ? undefined : guardClientError(client)
   let discard = false
   try {
     await client.query('BEGIN')
@@ -204,7 +216,7 @@ export async function inPostgresTransaction<T>(run: (client: PoolClient) => Prom
     }
     throw error
   } finally {
-    unguardError()
+    unguardError?.()
     if (!session) client.release(discard)
   }
 }
