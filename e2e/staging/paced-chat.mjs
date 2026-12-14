@@ -13,6 +13,8 @@ const POLL_ACK_EXPIRED = Symbol('pollAckExpired')
 let handingOffPollAck = false
 /** Reply index and count of the latest generic reconnect resend per action. */
 const latestGenericResends = new WeakMap()
+/** Active delivery-window predicate per action while driven by runPacedChat. */
+const withinDeliveryWindows = new WeakMap()
 
 export async function waitForPacedResponse(read, deadlineAt, {
   now = () => performance.now(),
@@ -42,6 +44,8 @@ function confirmed(action) {
 
 export function canResendPacedChat(action) {
   const lastStatus = action.replies.at(-1)?.status
+  const withinWindow = withinDeliveryWindows.get(action)
+  if (withinWindow && !withinWindow()) return false
   return action.firstDispatchAt !== undefined && !confirmed(action) && !action.exhausted
     && lastStatus !== 'rejected' && lastStatus !== 'busy'
 }
@@ -160,6 +164,7 @@ export async function runPacedChat(action, {
   const connected = () => isConnected() !== false
   const stoppedByDeadline = () => stopAt !== undefined && now() >= stopAt
   const effectiveCeiling = (target) => (stopAt === undefined ? target : Math.min(target, stopAt))
+  withinDeliveryWindows.set(action, () => now() < effectiveCeiling(delivery.windowEndsAt))
 
   const apply = (event) => {
     const step = transitionChatDelivery(delivery, event, policy)
