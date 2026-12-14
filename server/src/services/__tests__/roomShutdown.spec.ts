@@ -554,4 +554,43 @@ try {
       executeRoomCommand('room_retire_story', 15, { name: 'chat', args: ['inspect secret door', 'act-retire-story'] }),
     ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
   })
+
+  it('rejects chat and snapshot with RoomWorkerBusyError instead of room_busy or not_member when worker capacity is contended or full', async () => {
+    vi.stubEnv('ROOM_ACTIVE_INSTANCES', '1')
+    vi.spyOn(roomStorage, 'claimRoomLease').mockResolvedValue({ epoch: '16' })
+    vi.spyOn(roomStorage, 'releaseRoomLease').mockResolvedValue(undefined)
+    vi.spyOn(roomStorage, 'renewRoomLease').mockResolvedValue(true)
+
+    seedRoomRow('room_cap_holder', 16, 'CAPH1', { hasNarrative: true, turnWindowMs: 0 })
+    const origIsMember = roomStorage.isRoomMember.bind(roomStorage)
+    let raceMemberCalls = 0
+    const enteredRace = deferred()
+    const releaseRace = deferred()
+    vi.spyOn(roomStorage, 'isRoomMember').mockImplementation(async (roomId, userId) => {
+      if (roomId === 'room_cap_race') {
+        raceMemberCalls += 1
+        if (raceMemberCalls === 2) {
+          enteredRace.resolve()
+          await releaseRace.promise
+        }
+        return true
+      }
+      if (roomId === 'room_cap_full') return true
+      return origIsMember(roomId, userId)
+    })
+
+    const raceChat = executeRoomCommand('room_cap_race', 16, { name: 'chat', args: ['race cap', 'act-cap-race'] })
+    await enteredRace.promise
+
+    await joinRoom('room_cap_holder', 16, 'kate')
+    releaseRace.resolve()
+
+    await expect(raceChat).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+    await expect(
+      executeRoomCommand('room_cap_full', 16, { name: 'chat', args: ['full cap', 'act-cap-full'] }),
+    ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+    await expect(
+      executeRoomCommand('room_cap_full', 16, { name: 'snapshot', args: [] }),
+    ).rejects.toBeInstanceOf(roomStorage.RoomWorkerBusyError)
+  })
 })
