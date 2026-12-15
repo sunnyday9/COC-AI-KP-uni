@@ -115,11 +115,13 @@ describe('WSService', () => {
       socket.emitMessage({ type: 'room:event', roomId: 'r1', seq: 1, eventType: 'room_meta', payload: {} })
       socket.emitMessage({ type: 'room:sync:done', roomId: 'r1', seq: 2 })
       socket.emitMessage({ type: 'room:error', roomId: 'r1', error: 'boom' })
-      expect(frames).toHaveLength(4)
+      socket.emitMessage({ type: 'room:action:queued', roomId: 'r1', actionId: 'a1', expiresAt: 1 })
+      socket.emitMessage({ type: 'room:action:result', roomId: 'r1', actionId: 'a1', status: 'pending', messageId: 'm1' })
+      expect(frames).toHaveLength(6)
 
       off()
       socket.emitMessage({ type: 'room:event', roomId: 'r1', seq: 3, eventType: 'room_meta', payload: {} })
-      expect(frames).toHaveLength(4)
+      expect(frames).toHaveLength(6)
     })
 
     it('a handler failure never breaks the message loop', async () => {

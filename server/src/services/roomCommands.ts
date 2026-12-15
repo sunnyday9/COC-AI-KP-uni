@@ -1,15 +1,29 @@
-import { ROOM_RUNTIME } from '../config.js'
+import { ROOM_RUNTIME, ROOM_WORKER_FAILOVER_ENABLED } from '../config.js'
 import type { RoomActionResult } from '../../../shared/types/room.js'
-import { RoomRelayUnavailable, sendRoomCommand, withRoomRelayDeadline } from './roomMailbox.js'
 import {
-  bindRoomCharacter, deleteRoomAsOwner, endRoom, handleOwnerWsDisconnect, hasRoomCapacity, isRoomMember, joinRoom,
-  joinRoomByInviteCode, kickRoomMember, leaveRoomAsMember, resolveRoomInvite,
-  setMemberReady, setRoomTurnWindow, startRoom, transferOwnership,
+  enqueueDurableRoomChat, RoomRelayUnavailable, ROOM_RELAY_WAIT_MS, sendRoomCommand,
+  type PendingRoomCommand, type RoomCommandReply, withRoomRelayDeadline,
+} from './roomMailbox.js'
+import {
+  bindRoomCharacter, deleteRoomAsOwner, endRoom, handleOwnerWsDisconnect, hasRoomCapacity, isRoomMember,
+  isWorkerShutdownDraining, joinRoom, joinRoomByInviteCode, kickRoomMember, leaveRoomAsMember, resolveRoomInvite,
+  RoomWorkerBusyError, setMemberReady, setRoomTurnWindow, startRoom, transferOwnership,
 } from './roomService.js'
 
 const missing = { ok: false, reason: 'not-found', message: 'room not found' } as const
 const notMember = { status: 'rejected', code: 'not_member', error: '你已不在该房间内。' } as const
 const busy = { status: 'busy', code: 'room_busy', error: '房间待处理的操作已满，请稍后重试。' } as const
+
+function assertWorkerNotDraining(): void {
+  if (isWorkerShutdownDraining()) throw new RoomWorkerBusyError()
+}
+
+async function isMemberWhileActive(userId: number, roomId: string): Promise<boolean> {
+  assertWorkerNotDraining()
+  const member = await isRoomMember(roomId, userId)
+  assertWorkerNotDraining()
+  return member
+}
 
 const commandHandlers = {
   async invite(userId: number, _roomId: string, code: string) {
@@ -29,26 +43,49 @@ const commandHandlers = {
   settings: setRoomTurnWindow,
   delete: deleteRoomAsOwner,
   async snapshot(userId: number, roomId: string) {
-    if (!await isRoomMember(roomId, userId)) return null
-    if (!hasRoomCapacity(roomId)) throw new RoomRelayUnavailable()
+    if (!await isMemberWhileActive(userId, roomId)) return null
+    if (!hasRoomCapacity(roomId)) {
+      throw ROOM_WORKER_FAILOVER_ENABLED ? new RoomWorkerBusyError() : new RoomRelayUnavailable()
+    }
     const room = await joinRoom(roomId, userId, 'user_' + userId)
     if (!room) return null
+    room.assertWorkerOwnsRoom()
     const snapshot = room.snapshot()
     const kpTurnPending = snapshot.phase === 'playing' && !snapshot.kpSetupRequired && !snapshot.kpPauseReason &&
       (snapshot.pendingTurnMessages?.length ?? 0) > 0
     return { snapshot, seq: snapshot.seq, members: room.getMembers(), kpTurnPending }
   },
   async chat(userId: number, roomId: string, content: string, actionId?: string): Promise<RoomActionResult> {
-    if (!await isRoomMember(roomId, userId)) return notMember
-    if (!hasRoomCapacity(roomId)) return busy
+    if (!await isMemberWhileActive(userId, roomId)) return notMember
+    if (!hasRoomCapacity(roomId)) {
+      if (ROOM_WORKER_FAILOVER_ENABLED) throw new RoomWorkerBusyError()
+      return busy
+    }
     const room = await joinRoom(roomId, userId, 'user_' + userId)
-    if (!room) return notMember
+    if (!room) return ROOM_WORKER_FAILOVER_ENABLED ? notMember : (hasRoomCapacity(roomId) ? notMember : busy)
+    room.assertWorkerOwnsRoom()
     return await room.queuePlayerChat(userId, content, actionId) ?? busy
   },
-  async retry(userId: number, roomId: string) {
-    if (!await isRoomMember(roomId, userId)) return false
+  async retry(userId: number, roomId: string): Promise<boolean | 'busy'> {
+    if (!await isMemberWhileActive(userId, roomId)) return false
     const room = await joinRoom(roomId, userId, 'user_' + userId)
-    return room ? await room.enqueueClientAction(() => room.retryKpTurn(userId)) ?? false : false
+    if (!room) return false
+    room.assertWorkerOwnsRoom()
+    const pending = room.enqueueClientAction(() => {
+      if (isWorkerShutdownDraining()) throw new RoomWorkerBusyError()
+      room.assertWorkerOwnsRoom()
+      return room.retryKpTurn(userId)
+    })
+    if (pending) return await pending
+    // Null means the per-room queue is full, or the room began draining or
+    // disposed between the ownership check and the enqueue. A saturated owner
+    // must answer busy: releasing the claim lets the same healthy worker
+    // reclaim it until the gateway relay deadline. Only a worker that is
+    // actually going away releases the row for another worker to pick up.
+    if (isWorkerShutdownDraining() || room.isShuttingDown() || room.isDisposed()) {
+      throw new RoomWorkerBusyError()
+    }
+    return 'busy'
   },
 }
 
@@ -72,11 +109,19 @@ function call<K extends RoomCommandName>(
 
 async function relay<K extends RoomCommandName>(
   name: K, userId: number, roomId: string, args: CommandArgs<K>, signal: AbortSignal, expiresAt: number,
-  onEnqueued?: () => void,
-): Promise<CommandResult<K>> {
+  onEnqueued?: (expiresAt: number) => void, durableActionId?: string, disarmDeadline?: () => void,
+): Promise<RoomCommandReply> {
   // Mailbox rows are written by authenticated server processes only. The worker
   // rechecks room membership and invokes the same domain handlers as direct mode.
-  return await sendRoomCommand(roomId, userId, { name, args }, signal, expiresAt, onEnqueued) as CommandResult<K>
+  const command = { name, args }
+  if (durableActionId !== undefined) {
+    return await enqueueDurableRoomChat(roomId, userId, durableActionId, command, signal, expiresAt, onEnqueued, disarmDeadline)
+  }
+  return await sendRoomCommand(roomId, userId, command, signal, expiresAt, onEnqueued)
+}
+
+function settled<T>(reply: RoomCommandReply): T | PendingRoomCommand {
+  return reply.pending ? reply.command : reply.value as T
 }
 
 export async function routeRoomMutation<K extends RestCommand>(
@@ -85,7 +130,9 @@ export async function routeRoomMutation<K extends RestCommand>(
   if (ROOM_RUNTIME !== 'gateway') return call(name, userId, roomId, args)
   return withRoomRelayDeadline<CommandResult<K> | typeof missing>(signal, async (pending, expiresAt) => {
     if (!await isRoomMember(roomId, userId)) return missing
-    return await relay(name, userId, roomId, args, pending, expiresAt)
+    const reply = await relay(name, userId, roomId, args, pending, expiresAt)
+    if (reply.pending) throw new RoomRelayUnavailable()
+    return reply.value as CommandResult<K>
   })
 }
 
@@ -93,17 +140,27 @@ export async function routeRoomInvite(userId: number, code: string, signal?: Abo
   if (ROOM_RUNTIME !== 'gateway') return joinRoomByInviteCode(userId, code)
   return withRoomRelayDeadline(signal, async (pending, expiresAt) => {
     const roomId = await resolveRoomInvite(code)
-    return roomId ? relay('invite', userId, roomId, [code], pending, expiresAt) : missing
+    if (!roomId) return missing
+    const reply = await relay('invite', userId, roomId, [code], pending, expiresAt)
+    if (reply.pending) throw new RoomRelayUnavailable()
+    return reply.value as CommandResult<'invite'>
   })
 }
 
+/**
+ * Socket commands keep the typed chat durable: a mailbox commit outlives the
+ * gateway wait and resolves as a `PendingRoomCommand` for stage-two delivery.
+ */
 export async function routeSocketCommand<K extends SocketCommand>(
-  name: K, userId: number, roomId: string, args: CommandArgs<K>, signal?: AbortSignal, onEnqueued?: () => void,
-): Promise<CommandResult<K> | null> {
-  return withRoomRelayDeadline<CommandResult<K> | null>(signal, async (pending, expiresAt) => {
+  name: K, userId: number, roomId: string, args: CommandArgs<K>, signal?: AbortSignal,
+  onEnqueued?: (expiresAt: number) => void, durableActionId?: string,
+): Promise<CommandResult<K> | PendingRoomCommand | null> {
+  const durable = durableActionId !== undefined
+  return withRoomRelayDeadline<CommandResult<K> | PendingRoomCommand | null>(signal, async (pending, expiresAt, disarm) => {
     if (!await isRoomMember(roomId, userId)) return null
-    return await relay(name, userId, roomId, args, pending, expiresAt, onEnqueued)
-  })
+    const reply = await relay(name, userId, roomId, args, pending, expiresAt, onEnqueued, durableActionId, durable ? disarm : undefined)
+    return settled<CommandResult<K>>(reply)
+  }, ROOM_RELAY_WAIT_MS)
 }
 
 export async function executeRoomCommand(roomId: string, userId: number, raw: unknown): Promise<unknown> {

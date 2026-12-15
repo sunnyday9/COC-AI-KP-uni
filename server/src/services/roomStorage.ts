@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { SQLInputValue } from 'node:sqlite'
 import { types, type PoolClient } from 'pg'
 import { getDb } from '../db/index.js'
-import { getPostgresPool, inPostgresTransaction, postgresError } from '../db/postgres.js'
+import { getPostgresPool, inPostgresTransaction, postgresError, queryPostgresWithSignal } from '../db/postgres.js'
 import { ROOM_WORKER_FAILOVER_ENABLED, ROOM_WORKER_LEASE_MS, SHARED_ROOMS_ENABLED } from '../config.js'
 import { CapacityError } from '../utils/errors.js'
 import { parseRoomState } from './roomStateCodec.js'
@@ -39,17 +39,24 @@ function pgQuery(command: Statement) {
 
 type Row = Record<string, unknown>
 
-async function readAll<T extends Row>(sql: string, ...values: SQLInputValue[]): Promise<T[]> {
-  if (!SHARED_ROOMS_ENABLED) return getDb().prepare(sql).all(...values) as unknown as T[]
+async function runRead<T extends Row>(sql: string, values: SQLInputValue[], signal?: AbortSignal): Promise<T[]> {
+  if (!SHARED_ROOMS_ENABLED) {
+    if (signal?.aborted) throw postgresError(new Error('PostgreSQL query aborted'))
+    return getDb().prepare(sql).all(...values) as unknown as T[]
+  }
   try {
-    return (await getPostgresPool().query<T>(pgQuery(statement(sql, ...values)))).rows
+    return (await queryPostgresWithSignal<T>(pgQuery(statement(sql, ...values)), signal)).rows
   } catch (error) {
     throw postgresError(error)
   }
 }
 
+async function readAll<T extends Row>(sql: string, ...values: SQLInputValue[]): Promise<T[]> {
+  return await runRead<T>(sql, values)
+}
+
 async function readOne<T extends Row>(sql: string, ...values: SQLInputValue[]): Promise<T | undefined> {
-  return (await readAll<T>(sql, ...values))[0]
+  return (await runRead<T>(sql, values))[0]
 }
 
 async function executeRoomStatements(client: Pick<PoolClient, 'query'>, commands: Statement[]): Promise<void> {
@@ -109,23 +116,80 @@ export type RoomWorkerLease = { epoch: string }
 const workerId = randomUUID()
 export { workerId as roomWorkerId }
 
-export type ClaimedRoomCommand = { request_id: string; room_id: string; user_id: number; command: unknown; presence_loss: boolean }
+export type ClaimedRoomCommand = {
+  request_id: string; room_id: string; user_id: number; action_id: string | null; command: unknown; presence_loss: boolean
+}
 
-/** Do not claim a later command while this room has an unexpired in-flight command. */
+class PredecessorLockedError extends Error {
+  constructor(readonly roomId: string) { super('Room predecessor command locked') }
+}
+
+/** Do not claim a later command while this room has an unexpired, claimed, or uncommitted predecessor command. */
 export async function claimNextRoomCommand(worker: string, active: ReadonlySet<string>): Promise<ClaimedRoomCommand | undefined> {
-  return readOne<ClaimedRoomCommand>(
-    'WITH command AS (' +
-    ' SELECT c.sequence FROM room_commands c LEFT JOIN rooms r USING (room_id)' +
-    ' WHERE (c.claimed_by IS NULL OR (c.presence_loss AND c.claim_expires_at <= clock_timestamp()))' +
-    ' AND c.expires_at > clock_timestamp() AND c.request_id != ALL(?::uuid[])' +
-    ' AND (r.worker_id = ? OR r.worker_expires_at IS NULL OR r.worker_expires_at <= clock_timestamp())' +
-    ' AND NOT EXISTS (SELECT 1 FROM room_commands earlier WHERE earlier.room_id = c.room_id' +
-    '   AND earlier.sequence < c.sequence AND earlier.result IS NULL AND earlier.expires_at > clock_timestamp())' +
-    ' ORDER BY c.sequence LIMIT 1 FOR UPDATE OF c SKIP LOCKED' +
-    ") UPDATE room_commands c SET claimed_by = ?, claim_expires_at = clock_timestamp() + interval '5 seconds'" +
-    ' FROM command WHERE c.sequence = command.sequence' +
-    ' RETURNING c.request_id, c.room_id, c.user_id, c.command, c.presence_loss', '{' + [...active].join(',') + '}', worker, worker,
-  )
+  const blockedRooms: string[] = []
+  const activeParam = '{' + [...active].join(',') + '}'
+  try {
+    for (let pass = 0; pass < 64; pass++) {
+      try {
+        return await inPostgresTransaction(async (client) => {
+          const probe = await client.query<{ sequence: number | string; room_id: string }>({
+            text:
+              'SELECT c.sequence, c.room_id FROM room_commands c LEFT JOIN rooms r USING (room_id)' +
+              ' WHERE (c.claimed_by IS NULL OR (c.result IS NULL AND (c.presence_loss OR c.action_id IS NOT NULL)' +
+              ' AND c.claim_expires_at <= clock_timestamp()))' +
+              ' AND c.expires_at > clock_timestamp() AND c.request_id != ALL($1::uuid[])' +
+              ' AND c.room_id != ALL($2::text[])' +
+              ' AND (r.worker_id = $3 OR r.worker_expires_at IS NULL OR r.worker_expires_at <= clock_timestamp())' +
+              ' AND NOT EXISTS (SELECT 1 FROM room_commands earlier WHERE earlier.room_id = c.room_id' +
+              '   AND earlier.sequence < c.sequence AND earlier.result IS NULL' +
+              '   AND (earlier.expires_at > clock_timestamp() OR (earlier.claimed_by IS NOT NULL AND earlier.claim_expires_at > clock_timestamp())))' +
+              ' ORDER BY c.sequence LIMIT 1 FOR UPDATE OF c SKIP LOCKED',
+            values: [activeParam, blockedRooms, worker],
+            types: roomTypes,
+          })
+          const target = probe.rows[0]
+          if (!target) return undefined
+          let predecessors: { rows: { live: boolean }[] }
+          try {
+            // FOR SHARE NOWAIT conflicts with both FOR UPDATE and FOR NO KEY UPDATE on uncommitted predecessors.
+            predecessors = await client.query<{ live: boolean }>({
+              text:
+                'SELECT (earlier.expires_at > clock_timestamp()' +
+                ' OR (earlier.claimed_by IS NOT NULL AND earlier.claim_expires_at > clock_timestamp())) AS live' +
+                ' FROM room_commands earlier' +
+                ' WHERE earlier.room_id = $1 AND earlier.sequence < $2 AND earlier.result IS NULL' +
+                ' FOR SHARE OF earlier NOWAIT',
+              values: [target.room_id, target.sequence],
+              types: roomTypes,
+            })
+          } catch (error) {
+            if ((error as { code?: unknown } | null)?.code === '55P03') throw new PredecessorLockedError(target.room_id)
+            throw error
+          }
+          if (predecessors.rows.some((row) => row.live)) throw new PredecessorLockedError(target.room_id)
+          const updated = await client.query<ClaimedRoomCommand>({
+            text:
+              'WITH command AS (SELECT $1::bigint AS sequence)' +
+              " UPDATE room_commands c SET claimed_by = $2, claim_expires_at = clock_timestamp() + $3 * interval '1 millisecond'" +
+              ' FROM command WHERE c.sequence = command.sequence' +
+              ' RETURNING c.request_id, c.room_id, c.user_id, c.action_id, c.command, c.presence_loss',
+            values: [target.sequence, worker, ROOM_WORKER_LEASE_MS],
+            types: roomTypes,
+          })
+          return updated.rows[0]
+        })
+      } catch (error) {
+        if (error instanceof PredecessorLockedError) {
+          blockedRooms.push(error.roomId)
+          continue
+        }
+        throw error
+      }
+    }
+    return undefined
+  } catch (error) {
+    throw postgresError(error)
+  }
 }
 
 export class RoomLeaseLostError extends CapacityError {
@@ -137,24 +201,34 @@ export class RoomWorkerBusyError extends CapacityError {
 }
 
 /** Every activation claims a new epoch. Renewal of an existing epoch is separate. */
-export async function claimRoomLease(roomId: string, recoveryOwnerId?: number): Promise<RoomWorkerLease | undefined> {
-  return readOne<RoomWorkerLease>(
+export async function claimRoomLease(
+  roomId: string,
+  recoveryOwnerId?: number,
+  signal?: AbortSignal,
+): Promise<RoomWorkerLease | undefined> {
+  return (await runRead<RoomWorkerLease>(
     `UPDATE rooms
      SET worker_id = ?::uuid, worker_expires_at = clock_timestamp() + ? * interval '1 millisecond',
          worker_epoch = worker_epoch + 1
      WHERE room_id = ? AND (worker_id = ?::uuid OR worker_expires_at <= clock_timestamp() OR worker_id IS NULL)
      AND (?::bigint IS NULL OR (owner_id = ?::bigint AND turn_pending AND phase = 'playing'))
      RETURNING worker_epoch::text AS epoch`,
-    workerId, ROOM_WORKER_LEASE_MS, roomId, workerId, recoveryOwnerId ?? null, recoveryOwnerId ?? null,
-  )
+    [workerId, ROOM_WORKER_LEASE_MS, roomId, workerId, recoveryOwnerId ?? null, recoveryOwnerId ?? null],
+    signal,
+  ))[0]
 }
 
-export async function listPendingRoomRecoveries(limit: number): Promise<{ room_id: string; owner_id: number }[]> {
-  return readAll<{ room_id: string; owner_id: string }>(
+export async function listPendingRoomRecoveries(
+  limit: number,
+  signal?: AbortSignal,
+): Promise<{ room_id: string; owner_id: number }[]> {
+  return runRead<{ room_id: string; owner_id: string }>(
     `SELECT room_id, owner_id FROM rooms
      WHERE turn_pending AND phase = 'playing'
        AND (worker_expires_at IS NULL OR worker_expires_at <= now())
-     ORDER BY worker_expires_at NULLS FIRST, room_id LIMIT ?`, limit,
+     ORDER BY worker_expires_at NULLS FIRST, room_id LIMIT ?`,
+    [limit],
+    signal,
   ).then((rows) => rows.map((row) => ({ ...row, owner_id: Number(row.owner_id) })))
 }
 

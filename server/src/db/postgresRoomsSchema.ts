@@ -2,18 +2,33 @@ import type { PoolClient } from 'pg'
 import { ROOM_ACTIONS_SCHEMA } from './roomActionsSchema.js'
 import { getPostgresPool, inPostgresTransaction, postgresError } from './postgres.js'
 
+let roomGuard: { client: PoolClient; lost: () => never } | undefined
+
+/** Drop the startup advisory lock connection cleanly during graceful shutdown. */
+export function releasePostgresRoomGuard(): void {
+  const active = roomGuard
+  if (!active) return
+  roomGuard = undefined
+  active.client.off('error', active.lost)
+  active.client.off('end', active.lost)
+  active.client.release(true)
+}
+
 // The pilot holds the exclusive lock. Fenced workers share the same lock so
 // even an older pilot cannot start against their database.
 export async function initializePostgresRooms(failover: boolean, catalogEnabled = false): Promise<void> {
   try {
+    releasePostgresRoomGuard()
     const client = await getPostgresPool().connect()
     try {
       await claimPostgresRoomGuard(client, failover)
       await inPostgresTransaction((migration) => installPostgresRoomSchema(migration, failover, catalogEnabled))
       // Losing the startup guard ends the gameplay process. A worker could
       // otherwise resume alongside an exclusive single-process pilot.
-      client.on('error', () => process.exit(1))
-      client.on('end', () => process.exit(1))
+      const lost = () => process.exit(1)
+      roomGuard = { client, lost }
+      client.on('error', lost)
+      client.on('end', lost)
     } catch (error) {
       // Destroying the connection also releases any acquired session lock.
       client.release(true)

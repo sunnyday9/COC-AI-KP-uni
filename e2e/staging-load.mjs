@@ -11,8 +11,11 @@ import path from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as wait } from 'node:timers/promises'
-import { isAcknowledgedActionStatus, observeActionResult } from './staging/action-results.mjs'
-import { runPacedChat, waitForPacedResponse } from './staging/paced-chat.mjs'
+import { isAcknowledgedActionStatus, observeActionQueued, observeActionResult } from './staging/action-results.mjs'
+import {
+  bindReconnectResumeHook, canResendPacedChat, resendPacedChatsAfterReconnect, runPacedChat, waitForPacedResponse,
+} from './staging/paced-chat.mjs'
+import { durableChatWindowMs } from '../shared/constants/chatRetryMachine.ts'
 import { observePacedActions, PACED_OBSERVATION_GRACE_MS, recordActionDelivery } from './staging/paced-observation.mjs'
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
 import { selectWorkerFaultTarget } from './staging/worker-fault-target.mjs'
@@ -313,7 +316,7 @@ async function checkImports(rows, timeoutMs) {
 
 function client(id, room, gateway) {
   return {
-    id, room, gateway, seq: 0, events: new Map(), status: new Map(), regressions: 0,
+    id, room, gateway, seq: 0, events: new Map(), status: new Map(), pendingPacedChats: new Set(), regressions: 0,
     inconsistentReplayFrames: 0, transportDrops: 0,
   }
 }
@@ -323,8 +326,15 @@ function applyFrame(person, frame, gateway) {
     if (frame.seq < person.seq) person.regressions++
     person.seq = Math.max(person.seq, frame.seq)
   }
+  if (frame.type === 'room:action:queued') {
+    const action = actions.get(frame.actionId)
+    observeActionQueued(person, action, frame, gateway, performance.now())
+    return
+  }
   if (frame.type === 'room:action:result') {
-    observeActionResult(person, actions.get(frame.actionId), frame, gateway, performance.now())
+    const action = actions.get(frame.actionId)
+    observeActionResult(person, action, frame, gateway, performance.now())
+    if (person.pendingPacedChats.has(action) && !canResendPacedChat(action)) person.pendingPacedChats.delete(action)
     return
   }
   if (frame.type !== 'room:event') return
@@ -344,6 +354,7 @@ function applyFrame(person, frame, gateway) {
       const action = actions.get(id)
       if (!action || action.room !== person.room || person.id !== action.userId) continue
       recordActionDelivery(action, message.role, person.replaying, performance.now())
+      person.pendingPacedChats.delete(action)
     }
   }
   if (frame.eventType === 'state_patch' && frame.payload?.path === 'kpPauseReason') {
@@ -448,6 +459,11 @@ async function performReconnect(person, gateway, phase, started, cursor) {
     const arrived = record.arrivedAt ?? performance.now()
     record.ms = arrived - started
     record.attemptMs = arrived - attemptStarted
+    if (person.socket.roomVerified && person.pendingPacedChats.size) {
+      record.pacedResends = resendPacedChatsAfterReconnect(person.pendingPacedChats, {
+        phase, gateway, send: (action) => send(person, action),
+      })
+    }
   } catch (error) {
     record.failure = errorTag(error)
   }
@@ -500,25 +516,35 @@ async function admit(person, action, budgetMs, retry = true) {
 }
 
 function admitPacedClientChat(person, action) {
-  const socket = person.socket
-  const isConnected = () => person.socket === socket && socket?.readyState === WebSocket.OPEN
-    && performance.now() <= pacedObservationDeadline
+  // Track the active verified session socket, not the socket this action started on.
+  const isConnected = () => person.socket?.readyState === WebSocket.OPEN
+    && person.socket.roomVerified === true
   return runPacedChat(action, {
+    durable: true,
+    retryWindowMs: durableChatWindowMs(config.leaseMs),
+    stopAt: pacedObservationDeadline,
     send() {
       const dispatchAt = send(person, action)
       if (dispatchAt === undefined) return
       action.attempts++
       action.sent = true
+      person.pendingPacedChats.add(action)
       return dispatchAt
     },
     waitForResponse: (read, deadline) => waitForPacedResponse(
-      () => isConnected() ? read() : { status: 'disconnected' },
+      read,
       deadline,
       { now: () => performance.now(), pause: delay },
     ),
     pause: delay,
     isConnected,
-  })
+    onAwaitReconnect: bindReconnectResumeHook(action),
+  }).then((delivery) => {
+    if (delivery.state === 'settled' || delivery.state === 'exhausted') {
+      person.pendingPacedChats.delete(action)
+    }
+    return delivery
+  }).finally(() => { delete action.resume })
 }
 
 function schedule(count, durationMs, run, first = performance.now()) {
@@ -579,7 +605,7 @@ async function sampleDatabase() {
         (SELECT count(*) FROM room_commands WHERE result IS NULL) AS pending_commands,
         (SELECT count(*) FROM rooms WHERE turn_pending) AS pending_rooms,
         (SELECT extract(epoch FROM clock_timestamp() - min(expires_at) + interval '2500 milliseconds') * 1000
-          FROM room_commands WHERE result IS NULL AND NOT presence_loss) AS oldest_regular_command_ms,
+          FROM room_commands WHERE result IS NULL AND NOT presence_loss AND action_id IS NULL) AS oldest_regular_command_ms,
         (SELECT count(*) FROM story_preparation_jobs WHERE state IN ('queued', 'running')) AS pending_imports,
         (SELECT extract(epoch FROM clock_timestamp() - min(deadline_at) + interval '30 minutes') * 1000
           FROM story_preparation_jobs WHERE state IN ('queued', 'running')) AS oldest_import_ms,
@@ -799,6 +825,7 @@ async function reconcile() {
 function summarizePacedClientDelivery(rows) {
   const dispatched = rows.filter((row) => row.firstDispatchAt !== undefined)
   const retried = dispatched.filter((row) => row.firstRetryDispatchAt !== undefined)
+  const reconnectResent = dispatched.filter((row) => row.reconnectResends?.length)
   const fromFirstSend = (field) => percentile(dispatched.map((row) =>
     row[field] === undefined ? undefined : row.started + row[field] - row.firstDispatchAt))
   return {
@@ -810,6 +837,13 @@ function summarizePacedClientDelivery(rows) {
     retriedLiveCompleted: retried.filter((row) => row.turn !== undefined).length,
     replayedCompletions: dispatched.filter((row) => row.replayTurn !== undefined && row.turn === undefined).length,
     durableCompletedWithoutLive: dispatched.filter((row) => row.durableStatus === 'completed' && row.turn === undefined).length,
+    reconnectResend: {
+      actions: reconnectResent.length,
+      sends: reconnectResent.reduce((total, row) => total + row.reconnectResends.length, 0),
+      liveKeeperAfterResend: reconnectResent.filter((row) =>
+        row.turn !== undefined && row.started + row.turn >= row.reconnectResends[0].dispatchAt).length,
+      durableCompleted: reconnectResent.filter((row) => row.durableStatus === 'completed').length,
+    },
     fromFirstSend: {
       receipt: fromFirstSend('ack'), echo: fromFirstSend('echo'), keeper: fromFirstSend('turn'),
     },

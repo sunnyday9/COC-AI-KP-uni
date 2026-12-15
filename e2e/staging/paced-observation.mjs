@@ -6,6 +6,7 @@ export function observePacedActions(rows, deadline) {
     return {
       ...row,
       ack: observed(row.ack),
+      queueAck: observed(row.queueAck),
       echo: observed(row.echo),
       turn: observed(row.turn),
       replayEcho: observed(row.replayEcho),

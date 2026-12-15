@@ -20,7 +20,11 @@ import { computed, ref, shallowReactive } from 'vue'
 import type { KpPauseReason, RoomPhase, RoomMemberInfo, RoomServerFrame, RoomSnapshot, RoomEventType, RoomEventPayloadMap, RoomMessageAppendedPayload, RoomStatePatchPayload, RoomMetaPayload, RoomRemovedReason } from '../../../shared/types/room'
 import type { Message, DiceMessage } from '../../../shared/types/game'
 import type { COCCharacterSheet } from '../../../shared/types/character'
-import { CHAT_CONFIRMATION_TIMEOUT_MS, isStorageUnavailable, STORAGE_RETRY_DELAYS_MS } from '../../../shared/constants/roomChatRetry'
+import { CHAT_CONFIRMATION_TIMEOUT_MS, STORAGE_RETRY_DELAYS_MS } from '../../../shared/constants/roomChatRetry'
+import {
+  CHAT_DURABLE_WINDOW_MS, initialChatDelivery, transitionChatDelivery, unreconciledChatWindowMs,
+  type ChatDeliveryEvent, type ChatDeliverySnapshot, type ChatRetryCause, type ChatRetryPolicy,
+} from '../../../shared/constants/chatRetryMachine'
 import { getBridge } from '../platform'
 
 export type RoomConnectionState = 'idle' | 'joining' | 'joined' | 'error'
@@ -55,15 +59,14 @@ export interface RoomMessageRecord {
   result?: DiceMessage['result']
 }
 
-type ChatRetryCause = 'busy' | 'uncertain' | 'storage_unavailable'
-
 interface PendingChat {
   message: RoomMessageRecord
   cause?: ChatRetryCause
-  storageRetries?: number
   /** A server snapshot can already contain the accepted message under its server ID. */
   outsideTranscript?: boolean
   timer?: ReturnType<typeof setTimeout>
+  /** Single owner of this action id's delivery budget. */
+  delivery: ChatDeliverySnapshot
 }
 
 function toMessage(m: RoomMessageRecord): Message {
@@ -102,6 +105,8 @@ export const useRoomStore = defineStore('room', () => {
   const historyError = ref('')
   let transcriptGeneration = 0
   let actionReceipts = false
+  /** Server acknowledges durable queue commits (`room:action:queued`). */
+  let actionQueueAcks = false
   let leavingRoom: { roomId: string } | null = null
   const pendingChats = shallowReactive(new Map<string, PendingChat>())
   const chatRetryNotices = computed(() => [...pendingChats.values()].flatMap(({ message, outsideTranscript }) =>
@@ -323,9 +328,8 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
     connectionState.value = 'joined'
     errorMessage.value = ''
     if (!retryChats || !actionReceipts || leavingRoom?.roomId === roomId.value) return
-    for (const [actionId, pending] of pendingChats) {
-      if (pending.cause !== 'busy') sendPendingChat(actionId)
-    }
+    const at = Date.now()
+    for (const actionId of pendingChats.keys()) advanceChat(actionId, { type: 'resume', at })
   }
 
   /** 分发服务端帧（roomStore 唯一入口）。 */
@@ -337,6 +341,7 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
         const joining = connectionState.value === 'joining'
         isSyncing.value = false
         acceptActionReceipts(frame.actionReceipts === true)
+        actionQueueAcks = frame.actionQueueAcks === true
         applySnapshot(frame.snapshot)
         if (Array.isArray(frame.members)) applyRoomMembers(frame.members)
         // A pending receipt may trigger a snapshot that already includes the Keeper reply.
@@ -354,23 +359,36 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
       case 'room:sync:done': {
         if (frame.roomId !== roomId.value) return
         isSyncing.value = false
+        actionQueueAcks = frame.actionQueueAcks === true
         if (connectionState.value === 'joining') {
           acceptActionReceipts(frame.actionReceipts === true)
           finishJoin(true)
         }
         break
       }
+      case 'room:action:queued': {
+        if (frame.roomId !== roomId.value || !pendingChats.has(frame.actionId)) return
+        const at = Date.now()
+        // The server's absolute clock may be behind or ahead; only the relative
+        // hold is safe to compare against this client's timers.
+        const ttlMs = typeof frame.ttlMs === 'number' ? frame.ttlMs : Math.max(0, frame.expiresAt - at)
+        advanceChat(frame.actionId, { type: 'queued', at, expiresAt: at + ttlMs })
+        break
+      }
       case 'room:action:result': {
         if (frame.roomId !== roomId.value || !pendingChats.has(frame.actionId)) return
-        if (frame.status === 'busy' || frame.status === 'retry') {
-          const storageUnavailable = isStorageUnavailable(frame)
-          markChatForRetry(frame.actionId, frame.error,
-            frame.status === 'busy' ? 'busy' : storageUnavailable ? 'storage_unavailable' : 'uncertain')
-        } else if (frame.status === 'rejected') {
+        if (frame.status === 'rejected') {
           clearPendingChat(frame.actionId)
           awaitingKp.value = false
           chatError.value = frame.error
-        } else if ('messageId' in frame) {
+          break
+        }
+        advanceChat(frame.actionId, {
+          type: 'result', at: Date.now(), status: frame.status,
+          code: 'code' in frame ? frame.code : undefined,
+          error: 'error' in frame ? frame.error : undefined,
+        })
+        if ('messageId' in frame) {
           const pending = clearPendingChat(frame.actionId)
           if (pending && !messages.value.some((message) => message.id === frame.messageId)) {
             // A receipt can arrive when the echo was missed. Sync the authoritative transcript.
@@ -437,6 +455,9 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
       reconnectOff = getBridge().onReconnect(() => {
         const rid2 = roomId.value
         if (!rid2 || leavingRoom?.roomId === rid2 || (connectionState.value !== 'joined' && connectionState.value !== 'joining')) return
+        // Timers do not burn attempts while the verified replacement socket is being established.
+        const at = Date.now()
+        for (const actionId of pendingChats.keys()) advanceChat(actionId, { type: 'ws_disconnected', at })
         connectionState.value = 'joining'
         isSyncing.value = true
         try {
@@ -552,84 +573,88 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
     return true
   }
 
-  function markChatForRetry(actionId: string, reason: string, cause: ChatRetryCause): void {
-    const pending = pendingChats.get(actionId)
-    if (!pending) return
-    if (cause === 'storage_unavailable') {
-      if (pending.cause === 'storage_unavailable' && pending.timer !== undefined) return
-      const retries = pending.storageRetries ?? 0
-      const delay = STORAGE_RETRY_DELAYS_MS[retries]
-      if (delay !== undefined && roomId.value && leavingRoom?.roomId !== roomId.value && connectionState.value === 'joined' && removedReason.value === null) {
-        clearTimeout(pending.timer)
-        const roomAtSchedule = roomId.value
-        const message = { ...pending.message, sendError: undefined }
-        const timer = setTimeout(() => {
-          const current = pendingChats.get(actionId)
-          if (!current || current.timer !== timer) return
-          if (roomId.value !== roomAtSchedule) {
-            pendingChats.set(actionId, { ...current, timer: undefined })
-            return
-          }
-          if (connectionState.value !== 'joined' || removedReason.value !== null || leavingRoom?.roomId === roomAtSchedule) {
-            if (connectionState.value === 'error' || connectionState.value === 'joining') {
-              markChatForRetry(actionId, reason, 'uncertain')
-            } else {
-              pendingChats.set(actionId, { ...current, timer: undefined })
-            }
-            return
-          }
-          pendingChats.set(actionId, { ...current, storageRetries: retries + 1, timer: undefined })
-          awaitingKp.value = phase.value === 'playing' && !kpSetupRequired.value && !kpPauseReason.value
-          sendPendingChat(actionId)
-        }, delay)
-        pendingChats.set(actionId, { ...pending, cause, message, timer })
-        if (!pending.outsideTranscript) {
-          const idx = messages.value.findIndex((entry) => entry.id === actionId)
-          if (idx >= 0) messages.value[idx] = message
-        }
-        awaitingKp.value = false
-        return
-      }
-      cause = 'uncertain'
+  function chatPolicy(): ChatRetryPolicy {
+    return {
+      confirmationMs: CHAT_CONFIRMATION_TIMEOUT_MS,
+      retryDelaysMs: STORAGE_RETRY_DELAYS_MS,
+      durable: actionQueueAcks,
     }
-    clearTimeout(pending.timer)
-    const message = { ...pending.message, sendError: reason }
-    pendingChats.set(actionId, { ...pending, cause, message, timer: undefined })
-    if (!pending.outsideTranscript) {
-      const idx = messages.value.findIndex((entry) => entry.id === actionId)
-      if (idx >= 0) messages.value[idx] = message
-    }
-    awaitingKp.value = false
   }
 
-  function sendPendingChat(actionId: string): void {
-    const rid = roomId.value
-    let pending = pendingChats.get(actionId)
-    if (!rid || !pending) return
-    clearTimeout(pending.timer)
-    if (pending.cause) {
-      const message = { ...pending.message, sendError: undefined }
-      pending = { ...pending, cause: undefined, message }
-      pendingChats.set(actionId, pending)
-      const idx = messages.value.findIndex((entry) => entry.id === actionId)
-      if (idx >= 0) messages.value[idx] = message
+  function chatWindowMs(): number {
+    return actionQueueAcks ? CHAT_DURABLE_WINDOW_MS : unreconciledChatWindowMs(STORAGE_RETRY_DELAYS_MS)
+  }
+
+  /** Arm the ambiguity or backoff timer; a stale timer never advances a newer state. */
+  function armChatTimer(actionId: string, at: number): ReturnType<typeof setTimeout> {
+    const timer = setTimeout(() => {
+      const current = pendingChats.get(actionId)
+      if (!current || current.timer !== timer) return
+      pendingChats.set(actionId, { ...current, timer: undefined })
+      // A room error or an in-flight leave keeps the chat manual until the room returns.
+      if (connectionState.value !== 'joined' || leavingRoom?.roomId === roomId.value || removedReason.value !== null) {
+        advanceChat(actionId, { type: 'result', at: Date.now(), status: 'retry', code: 'connection_unavailable' })
+        return
+      }
+      advanceChat(actionId, { type: 'timer', at: Date.now() })
+    }, Math.max(0, at - Date.now()))
+    return timer
+  }
+
+  /**
+   * Apply one delivery event and perform its single effect: send, retry timer,
+   * manual notice, or settlement. Every path for one action id goes through here.
+   */
+  function advanceChat(actionId: string, event: ChatDeliveryEvent): void {
+    const pending = pendingChats.get(actionId)
+    if (!pending) return
+    const step = transitionChatDelivery(pending.delivery, event, chatPolicy())
+    if (
+      step.state === pending.delivery
+      && !step.dispatch
+      && step.timerAt === undefined
+      && step.manualReason === undefined
+    ) {
+      return
     }
-    const needsRetry = () => markChatForRetry(actionId, '暂未确认送达，可以重试这条消息。', 'uncertain')
+    clearTimeout(pending.timer)
+    const next: PendingChat = {
+      ...pending,
+      delivery: step.state,
+      cause: step.state.state === 'exhausted' ? step.state.cause : undefined,
+      timer: undefined,
+    }
+    const notice = step.manualReason
+    if (notice !== undefined) next.message = { ...pending.message, sendError: notice }
+    else if (step.state.state !== pending.delivery.state) next.message = { ...pending.message, sendError: undefined }
+    if (step.timerAt !== undefined) next.timer = armChatTimer(actionId, step.timerAt)
+    pendingChats.set(actionId, next)
+    if (!pending.outsideTranscript && next.message !== pending.message) {
+      const idx = messages.value.findIndex((entry) => entry.id === actionId)
+      if (idx >= 0) messages.value[idx] = next.message
+    }
+    if (step.manualReason !== undefined) awaitingKp.value = false
+    if (step.dispatch) sendChatFrame(actionId, next.message.content)
+  }
+
+  function sendChatFrame(actionId: string, content: string): void {
+    const rid = roomId.value
+    if (!rid) return
     try {
       getBridge().sendRoomFrame('room:action', {
-        roomId: rid, actionId, action: { type: 'chat', payload: { content: pending.message.content } },
+        roomId: rid, actionId, action: { type: 'chat', payload: { content } },
       })
-      pending.timer = setTimeout(needsRetry, CHAT_CONFIRMATION_TIMEOUT_MS)
     } catch {
-      needsRetry()
+      advanceChat(actionId, { type: 'result', at: Date.now(), status: 'retry', code: 'send_failed' })
     }
   }
 
   function retryPendingChat(actionId: string): void {
     const pending = pendingChats.get(actionId)
-    if (!actionReceipts || leavingRoom?.roomId === roomId.value || connectionState.value !== 'joined' || !pending?.cause || !pending.message.sendError) return
+    if (!actionReceipts || leavingRoom?.roomId === roomId.value || connectionState.value !== 'joined' ||
+        pending?.delivery.state !== 'exhausted' || !pending.message.sendError) return
     awaitingKp.value = phase.value === 'playing' && !kpSetupRequired.value && !kpPauseReason.value
-    sendPendingChat(actionId)
+    advanceChat(actionId, { type: 'dispatch', at: Date.now(), budgetMs: chatWindowMs() })
   }
 
   /** 发送聊天消息：本地乐观追加，收到送达回执或服务端回显后对齐。 */
@@ -647,8 +672,8 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
     messages.value.push(draft)
     awaitingKp.value = !actionReceipts || (phase.value === 'playing' && !kpSetupRequired.value && !kpPauseReason.value)
     if (actionReceipts) {
-      pendingChats.set(id, { message: draft })
-      sendPendingChat(id)
+      pendingChats.set(id, { message: draft, delivery: initialChatDelivery(Date.now(), chatWindowMs()) })
+      advanceChat(id, { type: 'dispatch', at: Date.now() })
       return
     }
     try {

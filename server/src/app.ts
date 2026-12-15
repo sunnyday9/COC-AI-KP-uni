@@ -9,10 +9,10 @@ import { DEPLOYMENT_MODE, ROOM_RUNTIME, ROOM_WORKER_FAILOVER_ENABLED, SHARED_ROO
 import { logger } from './utils/logging.js'
 import { CapacityError, sendError } from './utils/errors.js'
 import { getDb } from './db/index.js'
-import { getPostgresPool, initializePostgres } from './db/postgres.js'
-import { initializePostgresRooms } from './db/postgresRoomsSchema.js'
+import { closePostgresPool, getPostgresPool, initializePostgres } from './db/postgres.js'
+import { initializePostgresRooms, releasePostgresRoomGuard } from './db/postgresRoomsSchema.js'
 import { keeperPressureMetrics } from './services/kpAdmission.js'
-import { runPendingRoomRecovery, startRoomReaper } from './services/roomService.js'
+import { releaseIdleRoomLeases, runPendingRoomRecovery, startRoomReaper } from './services/roomService.js'
 import { roomWorkerId } from './services/roomStorage.js'
 import { executeRoomCommand } from './services/roomCommands.js'
 import { initializeRoomMailbox, runRoomMailbox } from './services/roomMailbox.js'
@@ -179,11 +179,27 @@ async function startServer(): Promise<void> {
   }
   if (ROOM_RUNTIME === 'worker') {
     const metrics = await listenForWorkerMetrics()
-    startRoomReaper()
-    void runPendingRoomRecovery()
+    const reaper = startRoomReaper()
+    const shutdown = new AbortController()
+    const recovery = runPendingRoomRecovery(shutdown.signal)
+    const drain = () => shutdown.abort()
+    process.once('SIGTERM', drain)
+    process.once('SIGINT', drain)
     logger.info('Room worker ready')
-    try { await runRoomMailbox(roomWorkerId, executeRoomCommand) }
-    finally { metrics?.close() }
+    try {
+      // Stop claiming, finish in-flight commands briefly, then hand idle leases back.
+      await runRoomMailbox(roomWorkerId, executeRoomCommand, { signal: shutdown.signal, drainMs: 3_000 })
+      await recovery
+      const released = await releaseIdleRoomLeases(5_000)
+      if (released) logger.info('Room worker released idle leases', { released })
+    } finally {
+      clearInterval(reaper)
+      process.off('SIGTERM', drain)
+      process.off('SIGINT', drain)
+      metrics?.close()
+      releasePostgresRoomGuard()
+      await closePostgresPool()
+    }
     return
   }
   const httpServer = createApp().listen(PORT, () => {

@@ -535,6 +535,8 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     }
   }
   const isKpMessage = (frame: Frame) => frame.eventType === 'message_appended' && frame.payload?.message?.role === 'kp'
+  const isActionResult = (actionId: string) => (frame: Frame) =>
+    frame.type === 'room:action:result' && frame.actionId === actionId
   const chat = (roomId: string, content: string) => ({ type: 'room:action', roomId, action: { type: 'chat', payload: { content } } })
   const bind = (roomId: string, token: string, characterId: string, expected = 200) =>
     request(`/api/rooms/${roomId}/character`, { method: 'POST', token, expected, body: { characterId } })
@@ -619,7 +621,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     const actionId = randomUUID()
     const action = { ...chat(roomId, 'Recover the damaged ledger'), actionId }
     socketA.send(action)
-    const receipt = await socketA.waitFor((frame) => frame.actionId === actionId)
+    const receipt = await socketA.waitFor(isActionResult(actionId))
     expect(receipt).toMatchObject({ status: 'pending', messageId: expect.any(String) })
     const recovered = (frame: Frame) => isKpMessage(frame) && frame.payload?.message?.content === 'The ledger was recovered.'
     const [firstEnd, secondEnd] = await Promise.all([socketA.waitFor(recovered), socketB.waitFor(recovered)])
@@ -641,7 +643,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     duplicate.send(joinFrame)
     expect(await duplicate.waitFor((frame) => frame.type === 'room:state')).toMatchObject({ kpTurnPending: false })
     duplicate.send(action)
-    expect(await duplicate.waitFor((frame) => frame.actionId === actionId)).toMatchObject({
+    expect(await duplicate.waitFor(isActionResult(actionId))).toMatchObject({
       status: 'completed', messageId: receipt.messageId,
     })
     expect(socketA.frames.filter((frame) => frame.payload?.message?.content === 'Recover the damaged ledger')).toHaveLength(1)
@@ -649,24 +651,27 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     await stop(worker)
     socketB.send({ type: 'room:sync', roomId })
     expect(await socketB.waitFor((frame) => frame.type === 'room:error')).toMatchObject({ error: 'room operation unavailable' })
-    const unavailable = randomUUID()
-    socketB.send({ ...chat(roomId, 'I cannot reach the worker'), actionId: unavailable })
-    expect(await socketB.waitFor((frame) => frame.actionId === unavailable)).toMatchObject({ status: 'retry' })
+    const queuedOutageId = randomUUID()
+    const queuedOutageContent = 'Queued while the worker is restarting'
+    socketB.send({ ...chat(roomId, queuedOutageContent), actionId: queuedOutageId })
+    expect(await socketB.waitFor((frame) => frame.type === 'room:action:queued' && frame.actionId === queuedOutageId)).toMatchObject({
+      roomId,
+      ttlMs: expect.any(Number),
+      expiresAt: expect.any(Number),
+    })
     await request('/api/rooms/' + roomId + '/ready', {
       method: 'POST', token: visitor.token, body: { ready: true }, expected: 503,
     })
     const disconnected = await connect(visitor.token)
-    const abandonedAction = randomUUID()
     const abandonedContent = 'This disconnected command must expire'
     const mailbox = new Pool({ connectionString: databaseUrl })
     const stillQueued = async () => (await mailbox.query(
-      "SELECT 1 FROM room_commands WHERE room_id = $1 AND command->'args'->>1 = $2",
-      [roomId, abandonedAction],
+      "SELECT 1 FROM room_commands WHERE room_id = $1 AND NOT presence_loss AND command->'args'->>0 = $2",
+      [roomId, abandonedContent],
     )).rowCount
     try {
-      disconnected.send({ ...chat(roomId, abandonedContent), actionId: abandonedAction })
-      // Observe admission before severing the client connection. With no worker,
-      // early removal is attributable to cancellation, not receipt consumption.
+      disconnected.send(chat(roomId, abandonedContent))
+      // Non-durable gateway commands cancel immediately when their socket closes.
       await expect.poll(stillQueued, { timeout: 1_000 }).toBe(1)
       disconnected.close()
       await expect.poll(stillQueued, { timeout: 1_000 }).toBe(0)
@@ -677,6 +682,12 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     const gatewayBase = base
     const replacement = await launch({ runtime: 'worker', pauseAfterTool: false })
     await expect.poll(() => readyWorkers.has(replacement), { timeout: 12_000 }).toBe(true)
+    expect(await socketB.waitFor(isActionResult(queuedOutageId))).toMatchObject({
+      status: 'pending',
+      messageId: expect.any(String),
+    })
+    await socketB.waitFor((frame) => frame.payload?.message?.content === queuedOutageContent)
+    await socketB.waitFor((frame) => isKpMessage(frame) && frame.seq! > firstEnd.seq!)
     base = gatewayBase
     await stop(first)
     const restartedGateway = await launch({ runtime: 'gateway', duplicateOutbox: true })
@@ -688,7 +699,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     expect(committedTurn(replay.frames)).toEqual(turn)
     expect(replay.frames.some((frame) => frame.type === 'room:state')).toBe(false)
     replay.send(action)
-    expect(await replay.waitFor((frame) => frame.actionId === actionId)).toMatchObject({
+    expect(await replay.waitFor(isActionResult(actionId))).toMatchObject({
       status: 'completed', messageId: receipt.messageId,
     })
     await settings(125)
@@ -701,9 +712,9 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     const resumedState = await resumed.waitFor((frame) => frame.type === 'room:state')
     expect(resumedState.snapshot?.messages).toEqual(expect.arrayContaining([
       expect.objectContaining({ content: 'The ledger was recovered.' }),
+      expect.objectContaining({ content: queuedOutageContent }),
     ]))
-    const discarded = new Set(['I cannot reach the worker', abandonedContent])
-    expect(resumedState.snapshot?.messages?.filter(({ content }) => discarded.has(content))).toEqual([])
+    expect(resumedState.snapshot?.messages?.filter(({ content }) => content === abandonedContent)).toEqual([])
   }
 
   async function runOversizedCheckpoint(): Promise<void> {
@@ -746,7 +757,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
       socket.disconnected().then((code) => { throw new Error(`Gateway disconnected during oversized checkpoint delivery (${code})`) }),
     ])
     first.send(action)
-    const accepted = await first.waitFor((frame) => frame.actionId === actionId)
+    const accepted = await first.waitFor(isActionResult(actionId))
     expect(accepted.status).toBe('pending')
     const [firstState, secondState] = await Promise.all([finalSnapshot(first), finalSnapshot(second)])
     expect(secondState.seq).toBe(firstState.seq)
@@ -760,7 +771,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     expect(firstState.snapshot?.messages?.filter((message) => message.content === content)).toHaveLength(1)
 
     first.send(action)
-    expect(await first.waitFor((frame) => frame.actionId === actionId && frame.status === 'completed')).toMatchObject({
+    expect(await first.waitFor((frame) => isActionResult(actionId)(frame) && frame.status === 'completed')).toMatchObject({
       messageId: accepted.messageId,
     })
     const db = new Pool({ connectionString: databaseUrl })
@@ -828,7 +839,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
       const actionId = randomUUID()
       const action = { ...chat(roomId, 'Recover the damaged ledger'), actionId }
       socket.send(action)
-      const accepted = await socket.waitFor((frame) => frame.actionId === actionId)
+      const accepted = await socket.waitFor(isActionResult(actionId))
       expect(accepted).toMatchObject({ status: 'pending', messageId: expect.any(String) })
       await expect.poll(() => pausedKeepers.has(worker), { timeout: 7_000 }).toBe(true)
       return { actionId, action, accepted }
@@ -889,7 +900,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     await successorSocket.waitFor((frame) => frame.payload?.path === 'ending')
     await writeFile(release, '')
     successorSocket.send(ending.action)
-    await expect.poll(() => successorSocket.frames.findLast((frame) => frame.actionId === ending.actionId)).toMatchObject({
+    await expect.poll(() => successorSocket.frames.findLast(isActionResult(ending.actionId))).toMatchObject({
       status: 'cancelled', messageId: ending.accepted.messageId,
     })
     const ended = await detail(roomId, successor.token)
@@ -1022,7 +1033,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
       await lastDevice.waitFor((frame) => frame.payload?.message?.content === 'The archive is quiet. Keeper: cooling-fixture')
       const pendingAction = { ...chat(workerOutage.roomId, 'Recover the damaged ledger'), actionId: randomUUID() }
       lastDevice.send(pendingAction)
-      const pendingReceipt = await lastDevice.waitFor((frame) => frame.actionId === pendingAction.actionId)
+      const pendingReceipt = await lastDevice.waitFor(isActionResult(pendingAction.actionId))
       expect(pendingReceipt.status).toBe('pending')
       const pressureCursor = await retainedSuccessor.waitFor((frame) => frame.payload?.path === 'kpPauseReason' && frame.payload.value === 'timeout')
 
@@ -1289,7 +1300,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
       expect(replay.frames.some((frame) => frame.type === 'room:state')).toBe(false)
 
       expect((await database.query(
-        'SELECT turn_pending, worker_expires_at > clock_timestamp() AS lease_live FROM rooms WHERE room_id = $1', [paused.roomId],
+        'SELECT turn_pending, COALESCE(worker_expires_at > clock_timestamp(), false) AS lease_live FROM rooms WHERE room_id = $1', [paused.roomId],
       )).rows).toEqual([{ turn_pending: false, lease_live: false }])
       expect(pausedSocket.frames.some(isKpMessage)).toBe(false)
       await post(paused.roomId, 'transfer', pausedOwner.token, { userId: successor.user.id })
@@ -1346,7 +1357,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     const actionId = randomUUID()
     const content = 'Recover the damaged ledger'
     first.send({ ...chat(roomId, content), actionId })
-    const accepted = await first.waitFor((frame) => frame.actionId === actionId)
+    const accepted = await first.waitFor(isActionResult(actionId))
     expect(accepted).toMatchObject({ status: 'pending', messageId: expect.any(String) })
     await expect.poll(() => pausedKeepers.has(worker), { timeout: 7_000 }).toBe(true)
     await stop(worker)
@@ -1443,7 +1454,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     const write = async (writer: Awaited<ReturnType<typeof connect>>, content: string) => {
       const actionId = randomUUID()
       writer.send({ ...chat(roomId, content), actionId })
-      const receipt = await writer.waitFor((frame) => frame.actionId === actionId)
+      const receipt = await writer.waitFor(isActionResult(actionId))
       expect(receipt).toMatchObject({ status: 'completed', messageId: expect.any(String) })
       return receipt.messageId!
     }
@@ -1990,7 +2001,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
       const actionId = randomUUID()
       const frame = { ...chat(target.room.roomId, content), actionId }
       target.socket.send(frame)
-      expect(await target.socket.waitFor((entry) => entry.actionId === actionId)).toMatchObject({ status: 'pending' })
+      expect(await target.socket.waitFor(isActionResult(actionId))).toMatchObject({ status: 'pending' })
       return { actionId, frame }
     }
     const pending = await sendAction(slow, 'Hold the slow provider')
@@ -2019,7 +2030,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     for (let count = 1; count < 32; count++) await sendAction(overflow, 'Another accepted action')
     const refused = randomUUID()
     overflow.socket.send({ ...chat(overflow.room.roomId, 'Unaccepted overflow action'), actionId: refused })
-    expect(await overflow.socket.waitFor((entry) => entry.actionId === refused)).toMatchObject({ status: 'busy', code: 'room_busy' })
+    expect(await overflow.socket.waitFor(isActionResult(refused))).toMatchObject({ status: 'busy', code: 'room_busy' })
     const fullRoom = (await detail(overflow.room.roomId, overflow.token)).state
     expect(fullRoom.pendingTurnMessages).toHaveLength(32)
     expect(fullRoom.messages.some((message: { content: string }) => message.content === 'Unaccepted overflow action')).toBe(false)
@@ -2041,8 +2052,8 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     expect(recovered.characters[slow.room.characterId].derived.hp).toBe(8)
     expect(recovered.messages.filter((message: { content: string }) => message.content === 'Hold the slow provider')).toHaveLength(1)
     slow.socket.send(pending.frame)
-    await expect.poll(() => slow.socket.frames.filter((frame) => frame.actionId === pending.actionId).length).toBe(2)
-    expect(slow.socket.frames.filter((frame) => frame.actionId === pending.actionId).at(-1)).toMatchObject({ status: 'completed' })
+    await expect.poll(() => slow.socket.frames.filter(isActionResult(pending.actionId)).length).toBe(2)
+    expect(slow.socket.frames.filter(isActionResult(pending.actionId)).at(-1)).toMatchObject({ status: 'completed' })
 
     const limited = await sendAction(slow, 'Rate-limit this turn')
     await expect.poll(() => existsSync(join(root, 'rate-attempts'))).toBe(true)
@@ -2097,8 +2108,8 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     expect(afterTransfer.kpRetryAt).toBeUndefined()
     expect(afterTransfer.pendingTurnMessages).toEqual([])
     socket.send(accepted.frame)
-    await expect.poll(() => socket.frames.filter((frame) => frame.actionId === accepted.actionId).length).toBe(2)
-    expect(socket.frames.filter((frame) => frame.actionId === accepted.actionId).at(-1)?.status).toBe('completed')
+    await expect.poll(() => socket.frames.filter(isActionResult(accepted.actionId)).length).toBe(2)
+    expect(socket.frames.filter(isActionResult(accepted.actionId)).at(-1)?.status).toBe('completed')
   }
 
   try {
@@ -2509,7 +2520,193 @@ it.skipIf(!databaseUrl)('renews matching live epochs in a batch without waiting 
   } finally {
     vi.unstubAllEnvs()
     await getPostgresPool().end()
+    vi.resetModules()
     await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
     await database.end()
   }
 })
+
+it.skipIf(!databaseUrl)('preserves a live claim across expiry sweep lock contention and holds later FIFO commands', async () => {
+  const schema = 'mbox_' + randomBytes(6).toString('hex')
+  const database = new Pool({ connectionString: databaseUrl })
+  const isolatedUrl = new URL(databaseUrl!)
+  isolatedUrl.searchParams.set('options', `-c search_path=${schema}`)
+  vi.resetModules()
+  vi.stubEnv('DATABASE_URL', isolatedUrl.toString())
+  vi.stubEnv('DEPLOYMENT_MODE', 'shared-accounts')
+  vi.stubEnv('ENABLE_SHARED_ROOMS', '1')
+  const { getPostgresPool } = await import('../db/postgres.js')
+  const { initializeRoomMailbox, runRoomMailbox } = await import('../services/roomMailbox.js')
+  const { claimNextRoomCommand, roomWorkerId } = await import('../services/roomStorage.js')
+  try {
+    await database.query(`CREATE SCHEMA "${schema}"`)
+    await database.query(`CREATE TABLE "${schema}".rooms (room_id TEXT PRIMARY KEY, worker_id UUID, worker_expires_at TIMESTAMPTZ)`)
+    await initializeRoomMailbox()
+    await database.query(`
+      INSERT INTO "${schema}".room_commands(request_id, room_id, user_id, command, action_id, expires_at)
+      VALUES (gen_random_uuid(), 'race', 1, '{}', 'race-act', clock_timestamp() + interval '400 ms')
+    `)
+
+    const tx1 = await database.connect()
+    let txReleased = false
+    try {
+      await tx1.query('BEGIN')
+      const claimed = await tx1.query<{ request_id: string }>(`
+        WITH command AS (
+          SELECT sequence FROM "${schema}".room_commands c
+          WHERE result IS NULL AND expires_at > clock_timestamp()
+          ORDER BY sequence LIMIT 1 FOR UPDATE OF c SKIP LOCKED
+        )
+        UPDATE "${schema}".room_commands c
+        SET claimed_by = $1, claim_expires_at = clock_timestamp() + interval '15 seconds'
+        FROM command WHERE c.sequence = command.sequence
+        RETURNING c.request_id
+      `, [roomWorkerId])
+      const raceId = claimed.rows[0]!.request_id
+
+      await delay(500)
+      const stop = new AbortController()
+      const executed: string[] = []
+      const worker = runRoomMailbox(randomUUID(), async (roomId) => {
+        executed.push(roomId)
+        return { ok: true }
+      }, { signal: stop.signal })
+      await delay(150)
+      await tx1.query('COMMIT')
+      txReleased = true
+      tx1.release()
+      await delay(150)
+      stop.abort()
+      await worker
+
+      expect(executed).toEqual([])
+      expect((await database.query(`SELECT 1 FROM "${schema}".room_commands WHERE request_id = $1`, [raceId])).rowCount).toBe(1)
+    } finally {
+      if (!txReleased) tx1.release(true)
+    }
+
+    await database.query(`
+      INSERT INTO "${schema}".room_commands(request_id, room_id, user_id, command, action_id, expires_at)
+      VALUES (gen_random_uuid(), 'next', 1, '{}', 'next-act', clock_timestamp() + interval '30 seconds')
+    `)
+    const pool = getPostgresPool()
+    const origQuery = pool.query.bind(pool)
+    const abortOnSweep = new AbortController()
+    const abortExecuted: string[] = []
+    let sweepSeen = false
+    vi.spyOn(pool, 'query').mockImplementation((async (sql: unknown, params?: unknown) => {
+      const res = await origQuery(sql as never, params as never)
+      if (!sweepSeen && typeof sql === 'string' && sql.includes('DELETE FROM room_commands WHERE sequence IN')) {
+        sweepSeen = true
+        abortOnSweep.abort()
+      }
+      return res
+    }) as typeof pool.query)
+    try {
+      await runRoomMailbox(randomUUID(), async (roomId) => {
+        abortExecuted.push(roomId)
+        return { ok: true }
+      }, { signal: abortOnSweep.signal, drainMs: 50 })
+    } finally {
+      vi.restoreAllMocks()
+    }
+    expect(sweepSeen).toBe(true)
+    expect(abortExecuted).toEqual([])
+
+    await database.query(`DELETE FROM "${schema}".room_commands`)
+    await database.query(`
+      INSERT INTO "${schema}".room_commands(request_id, room_id, user_id, command, action_id, expires_at)
+      VALUES (gen_random_uuid(), 'fifo', 1, '{}', 'fifo-1', clock_timestamp() + interval '400 ms'),
+             (gen_random_uuid(), 'fifo', 1, '{}', 'fifo-2', clock_timestamp() + interval '30 seconds')
+    `)
+    const fifoTx = await database.connect()
+    let fifoReleased = false
+    try {
+      await fifoTx.query('BEGIN')
+      const uncommitted = await fifoTx.query<{ action_id: string }>(`
+        WITH command AS (
+          SELECT sequence FROM "${schema}".room_commands c
+          WHERE room_id = 'fifo' AND action_id = 'fifo-1'
+          FOR UPDATE OF c
+        )
+        UPDATE "${schema}".room_commands c
+        SET claimed_by = $1, claim_expires_at = clock_timestamp() + interval '15 seconds'
+        FROM command WHERE c.sequence = command.sequence
+        RETURNING c.action_id
+      `, [roomWorkerId])
+      expect(uncommitted.rows[0]?.action_id).toBe('fifo-1')
+      // Hold uncommitted claim past original 400ms expiry; successor fifo-2 must stay blocked.
+      await delay(500)
+      expect(await claimNextRoomCommand(randomUUID(), new Set())).toBeUndefined()
+      await fifoTx.query('COMMIT')
+      fifoReleased = true
+      fifoTx.release()
+    } finally {
+      if (!fifoReleased) fifoTx.release(true)
+    }
+    expect(await claimNextRoomCommand(randomUUID(), new Set())).toBeUndefined()
+  } finally {
+    vi.unstubAllEnvs()
+    await getPostgresPool().end()
+    vi.resetModules()
+    await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
+    await database.end()
+  }
+})
+
+it.skipIf(!databaseUrl)('renews an in-flight mailbox claim so a slow execute still publishes its result', async () => {
+  const schema = 'mbox_renew_' + randomBytes(6).toString('hex')
+  const database = new Pool({ connectionString: databaseUrl })
+  const isolatedUrl = new URL(databaseUrl!)
+  isolatedUrl.searchParams.set('options', `-c search_path=${schema}`)
+  vi.resetModules()
+  vi.stubEnv('DATABASE_URL', isolatedUrl.toString())
+  vi.stubEnv('DEPLOYMENT_MODE', 'shared-accounts')
+  vi.stubEnv('ENABLE_SHARED_ROOMS', '1')
+  const { getPostgresPool } = await import('../db/postgres.js')
+  const { initializeRoomMailbox, runRoomMailbox } = await import('../services/roomMailbox.js')
+  const requestId = randomUUID()
+  const stop = new AbortController()
+  let claimOnStart: Date | null = null
+  let claimAfterRenewal: Date | null = null
+  try {
+    await database.query(`CREATE SCHEMA "${schema}"`)
+    await database.query(`CREATE TABLE "${schema}".rooms (room_id TEXT PRIMARY KEY, worker_id UUID, worker_expires_at TIMESTAMPTZ)`)
+    await initializeRoomMailbox()
+    await database.query(`
+      INSERT INTO "${schema}".room_commands(request_id, room_id, user_id, command, action_id, expires_at)
+      VALUES ($1, 'renew', 1, $2, 'renew-act', clock_timestamp() + interval '30 seconds')
+    `, [requestId, JSON.stringify({ name: 'chat', args: ['慢速调查', 'renew-act'] })])
+
+    const worker = runRoomMailbox(randomUUID(), async () => {
+      const claimed = await database.query<{ claim_expires_at: Date }>(
+        `SELECT claim_expires_at FROM "${schema}".room_commands WHERE request_id = $1`, [requestId])
+      claimOnStart = claimed.rows[0]?.claim_expires_at ?? null
+      // Outlive one renewal interval (ROOM_WORKER_LEASE_MS / 3 = 5s).
+      await delay(5_500)
+      const renewed = await database.query<{ claim_expires_at: Date }>(
+        `SELECT claim_expires_at FROM "${schema}".room_commands WHERE request_id = $1`, [requestId])
+      claimAfterRenewal = renewed.rows[0]?.claim_expires_at ?? null
+      return { status: 'pending', messageId: 'm_renew' }
+    }, { signal: stop.signal, drainMs: 500 })
+    let committed: unknown = null
+    for (let attempt = 0; attempt < 100 && committed === null; attempt++) {
+      await delay(100)
+      committed = (await database.query(
+        `SELECT result FROM "${schema}".room_commands WHERE request_id = $1`, [requestId],
+      )).rows[0]?.result ?? null
+    }
+    stop.abort()
+    await worker
+
+    expect(claimOnStart).toBeInstanceOf(Date)
+    expect(claimAfterRenewal!.getTime()).toBeGreaterThan(claimOnStart!.getTime())
+    expect(committed).toEqual({ ok: true, value: { status: 'pending', messageId: 'm_renew' } })
+  } finally {
+    vi.unstubAllEnvs()
+    await getPostgresPool().end()
+    vi.resetModules()
+    await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
+    await database.end()
+  }
+}, 20_000)

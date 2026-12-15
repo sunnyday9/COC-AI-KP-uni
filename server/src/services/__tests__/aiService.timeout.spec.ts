@@ -36,4 +36,10 @@ describe('aiService withRequestTimeout (perf A3)', () => {
   it('rejects fast when the underlying promise rejects', async () => {
     await expect(withRequestTimeout(Promise.reject(new Error('upstream boom')), 'test')).rejects.toThrow('upstream boom')
   })
+
+  it('clears the timeout timer once the request settles instead of leaking an active handle', async () => {
+    vi.useFakeTimers()
+    await withRequestTimeout(Promise.resolve('ok'), 'settled')
+    expect(vi.getTimerCount()).toBe(0)
+  })
 })

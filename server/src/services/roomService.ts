@@ -204,6 +204,19 @@ export type RoomStoryContext = {
 /**
  * 房间实例。所有状态变更必须经 enqueue（串行），事件按 seq 全序广播。
  */
+async function waitWithTimeout(work: Promise<unknown>, ms: number): Promise<void> {
+  if (ms <= 0) return
+  const ac = new AbortController()
+  try {
+    await Promise.race([
+      work,
+      delay(ms, undefined, { signal: ac.signal, ref: false }).catch(() => undefined),
+    ])
+  } finally {
+    ac.abort()
+  }
+}
+
 export class RoomService {
   readonly roomId: string
   readonly workerLease?: roomStorage.RoomWorkerLease
@@ -269,6 +282,9 @@ export class RoomService {
   private activeTurnBatch: PendingTurnMessage[] = []
   private turnTimer: NodeJS.Timeout | null = null
   private turnFlushing = false
+  private shuttingDown = false
+  private flushPromise: Promise<void> | null = null
+  private openingPromise: Promise<void> | null = null
 
   constructor(private readonly opts: RoomOptions) {
     this.roomId = opts.roomId
@@ -380,8 +396,69 @@ export class RoomService {
   getClues(): readonly { id: string; description: string }[] { return this.clues }
   getEnding(): unknown { return this.ending }
   isStale(): boolean {
-    return !this.turnFlushing && !this.openingInFlight && this.queuedClientActions === 0 &&
-      Date.now() - this.lastActivityAt > ROOM_TTL_MS
+    return this.isIdle() && Date.now() - this.lastActivityAt > ROOM_TTL_MS
+  }
+
+  isShuttingDown(): boolean { return this.shuttingDown }
+
+  isDisposed(): boolean { return this.disposed }
+
+  /** Ensure a leased worker still owns this room before running or accepting a client command. */
+  assertWorkerOwnsRoom(): void {
+    if (this.shuttingDown || (this.workerLease && (this.disposed || getRoom(this.roomId) !== this))) {
+      throw new roomStorage.RoomWorkerBusyError()
+    }
+  }
+
+  /** No turn or client action is in flight, so a worker can hand the room back cleanly. */
+  isIdle(): boolean {
+    return !this.turnFlushing && !this.openingInFlight && this.queuedClientActions === 0 && this.turnTimer === null
+  }
+
+  prepareShutdownDrain(): void {
+    this.shuttingDown = true
+    if (this.turnTimer) {
+      clearTimeout(this.turnTimer)
+      this.turnTimer = null
+    }
+  }
+
+  /** Wait briefly for active turns, cancel idle turn windows, and release the room lease cleanly. */
+  async drainWorkerOnShutdown(deadlineAt: number): Promise<boolean> {
+    this.prepareShutdownDrain()
+    if (this.disposed) {
+      if (getRoom(this.roomId) === this) roomRegistry.delete(this.roomId)
+      return false
+    }
+    const lease = this.workerLease
+
+    const activeWork = () => [
+      this.flushPromise,
+      this.openingPromise,
+      this.queuedClientActions > 0 ? this.queue : null,
+    ].filter((pending): pending is Promise<unknown> => pending !== null)
+
+    for (;;) {
+      const pending = activeWork()
+      if (pending.length === 0) break
+      const remainingMs = deadlineAt - Date.now()
+      if (remainingMs <= 0) break
+      await waitWithTimeout(Promise.allSettled(pending), remainingMs)
+    }
+
+    const overdue = activeWork()
+    if (overdue.length > 0) {
+      this.retireWorker()
+      await waitWithTimeout(Promise.allSettled(overdue), 500)
+    } else if (!this.disposed) {
+      this.retireWorker()
+    }
+
+    if (!lease) return false
+    await roomStorage.releaseRoomLease(this.roomId, lease).catch((error) => {
+      logger.warn('room lease release on shutdown failed', { roomId: this.roomId, error: String(error) })
+    })
+    return true
   }
 
   /** 序列化快照（落库/重连全量）。 */
@@ -433,7 +510,7 @@ export class RoomService {
   }
 
   enqueueClientAction<T>(task: () => Promise<T>): Promise<T> | null {
-    if (this.disposed || this.queuedClientActions >= MAX_PENDING_PLAYER_ACTIONS) return null
+    if (this.disposed || this.shuttingDown || this.queuedClientActions >= MAX_PENDING_PLAYER_ACTIONS) return null
     this.queuedClientActions++
     return this.enqueue(task).finally(() => { this.queuedClientActions-- })
   }
@@ -728,51 +805,61 @@ export class RoomService {
 
   /** Check membership and persist the receipt in the same room command slot. */
   queuePlayerChat(userId: number, content: string, clientActionId?: string): Promise<RoomActionResult> | null {
+    if (this.shuttingDown || (this.workerLease && (this.disposed || getRoom(this.roomId) !== this))) {
+      return Promise.reject(new roomStorage.RoomWorkerBusyError())
+    }
     // Legacy frames have no replay key. Keep their echoes and give each submission a server-side identity.
     const actionId = clientActionId ?? 'legacy:' + crypto.randomUUID()
     return this.enqueueClientAction(() => withRoomCommand(this.roomId, async () => {
-      if (this.disposed || getRoom(this.roomId) !== this) {
-        return { status: 'retry', code: 'room_inactive', error: '房间尚未连接，请重新进入后重试。' }
-      }
-      const member = await roomStorage.getRoomMember(this.roomId, userId)
-      if (!member) return { status: 'rejected', code: 'not_member', error: '你已不在该房间内。' }
-      const payloadHash = crypto.createHash('sha256').update(JSON.stringify(['chat', content])).digest('hex')
-      const existing = await roomStorage.getRoomAction(this.roomId, userId, actionId)
-      if (existing) {
-        return existing.payload_hash === payloadHash
-          ? { status: existing.status, messageId: existing.message_id }
-          : { status: 'rejected', code: 'action_conflict', error: '此行动编号已用于另一条消息。' }
-      }
-      if (this.phase === 'playing' && this.turnBuffer.length + this.activeTurnBatch.length >= MAX_PENDING_PLAYER_ACTIONS) {
-        return { status: 'busy', code: 'room_busy', error: '房间待处理的操作已满，请稍后重试。' }
-      }
-
-      if (this.phase === 'playing') {
-        try {
-          await this.loadTurnStory()
-        } catch (error) {
-          if (!(error instanceof RoomStoryUnavailableError)) throw error
-          return { status: 'retry', code: 'story_unavailable', error: error.message }
+      try {
+        this.assertWorkerOwnsRoom()
+        if (this.disposed || getRoom(this.roomId) !== this) {
+          return { status: 'retry', code: 'room_inactive', error: '房间尚未连接，请重新进入后重试。' }
         }
-      }
+        const member = await roomStorage.getRoomMember(this.roomId, userId)
+        if (!member) return { status: 'rejected', code: 'not_member', error: '你已不在该房间内。' }
+        const payloadHash = crypto.createHash('sha256').update(JSON.stringify(['chat', content])).digest('hex')
+        const existing = await roomStorage.getRoomAction(this.roomId, userId, actionId)
+        if (existing) {
+          return existing.payload_hash === payloadHash
+            ? { status: existing.status, messageId: existing.message_id }
+            : { status: 'rejected', code: 'action_conflict', error: '此行动编号已用于另一条消息。' }
+        }
+        if (this.phase === 'playing' && this.turnBuffer.length + this.activeTurnBatch.length >= MAX_PENDING_PLAYER_ACTIONS) {
+          return { status: 'busy', code: 'room_busy', error: '房间待处理的操作已满，请稍后重试。' }
+        }
 
-      const message: Message = {
-        id: `msg_${crypto.randomUUID()}`, timestamp: Date.now(), role: 'player', playerName: member.username, content,
+        if (this.phase === 'playing') {
+          try {
+            await this.loadTurnStory()
+          } catch (error) {
+            if (!(error instanceof RoomStoryUnavailableError)) throw error
+            this.assertWorkerOwnsRoom()
+            return { status: 'retry', code: 'story_unavailable', error: error.message }
+          }
+        }
+
+        const message: Message = {
+          id: `msg_${crypto.randomUUID()}`, timestamp: Date.now(), role: 'player', playerName: member.username, content,
+        }
+        const pending = this.phase === 'playing'
+          ? { username: member.username, content, characterId: member.character_id, authorUserId: userId, actionId, messageId: message.id }
+          : null
+        const status = pending ? 'pending' : 'completed'
+        const snapshot = this.snapshot()
+        snapshot.messages = [...snapshot.messages, message]
+        if (pending) snapshot.pendingTurnMessages = [...(snapshot.pendingTurnMessages ?? []), pending]
+        const author = { userId, roleName: member.username }
+        await this.commitCheckpoint(snapshot, [{ type: 'message_appended', payload: { message, author, actionId: clientActionId } }], () => {
+          this.messages = snapshot.messages
+          if (pending) this.turnBuffer.push(pending)
+        }, [{ userId, actionId, payloadHash, messageId: message.id, status }])
+        if (pending) this.scheduleBufferedTurn()
+        return { status, messageId: message.id }
+      } catch (error) {
+        if (!(error instanceof roomStorage.RoomLeaseLostError)) this.assertWorkerOwnsRoom()
+        throw error
       }
-      const pending = this.phase === 'playing'
-        ? { username: member.username, content, characterId: member.character_id, authorUserId: userId, actionId, messageId: message.id }
-        : null
-      const status = pending ? 'pending' : 'completed'
-      const snapshot = this.snapshot()
-      snapshot.messages = [...snapshot.messages, message]
-      if (pending) snapshot.pendingTurnMessages = [...(snapshot.pendingTurnMessages ?? []), pending]
-      const author = { userId, roleName: member.username }
-      await this.commitCheckpoint(snapshot, [{ type: 'message_appended', payload: { message, author, actionId: clientActionId } }], () => {
-        this.messages = snapshot.messages
-        if (pending) this.turnBuffer.push(pending)
-      }, [{ userId, actionId, payloadHash, messageId: message.id, status }])
-      if (pending) this.scheduleBufferedTurn()
-      return { status, messageId: message.id }
     }))
   }
 
@@ -783,6 +870,7 @@ export class RoomService {
   }
 
   private scheduleBufferedTurn(): void {
+    if (this.disposed || this.shuttingDown) return
     if (this.turnWindowMs <= 0) {
       this.startBufferedTurn()
       return
@@ -797,6 +885,7 @@ export class RoomService {
   }
 
   private startBufferedTurn(): void {
+    if (this.disposed || this.shuttingDown) return
     void this.flushTurn().catch((error: unknown) => {
       logger.warn('room turn interrupted', { roomId: this.roomId, error: String(error) })
     })
@@ -926,7 +1015,7 @@ export class RoomService {
 
   /** 合并缓冲内玩家消息 → 一次 KP 回合（窗口超时/严格排队时调用）。 */
   async flushTurn(): Promise<void> {
-    if (this.turnFlushing || this.openingInFlight || this.disposed || this.kpPauseReason) return
+    if (this.turnFlushing || this.openingInFlight || this.disposed || this.shuttingDown || this.kpPauseReason) return
     // 结束态是终态（#54）：end_game 之后不再消费任何缓冲消息。
     if (this.isEnded()) {
       this.turnBuffer = []
@@ -935,6 +1024,14 @@ export class RoomService {
     if (this.turnBuffer.length === 0) return
 
     this.turnFlushing = true
+    const run = this.executeFlushTurn().finally(() => {
+      if (this.flushPromise === run) this.flushPromise = null
+    })
+    this.flushPromise = run
+    return run
+  }
+
+  private async executeFlushTurn(): Promise<void> {
     let release: (() => void) | null = null
     let interrupted = false
     let blockedOnStory = false
@@ -1032,11 +1129,13 @@ export class RoomService {
       if (!this.disposed && this.activeTurnBatch.length > 0) {
         this.turnBuffer = [...this.activeTurnBatch, ...this.turnBuffer]
         this.activeTurnBatch = []
-        void this.persistSnapshot().catch((error) => logger.warn('room interrupted turn recovery persistence failed', { roomId: this.roomId, error: String(error) }))
+        const rollback = this.persistSnapshot().catch((error) => logger.warn('room interrupted turn recovery persistence failed', { roomId: this.roomId, error: String(error) }))
+        if (this.shuttingDown) await rollback
+        else void rollback
       }
       if (this.disposed || this.isEnded()) {
         this.turnBuffer = []
-      } else if (!blockedOnStory && !this.kpPauseReason && !this.kpSetupRequired && this.turnBuffer.length > 0) {
+      } else if (!this.shuttingDown && !blockedOnStory && !this.kpPauseReason && !this.kpSetupRequired && this.turnBuffer.length > 0) {
         // Messages arriving while a healthy turn is running are flushed next.
         if (!interrupted && this.turnWindowMs <= 0) {
           this.startBufferedTurn()
@@ -1528,26 +1627,44 @@ export class RoomService {
 
   /** Current owner can resume the preserved opening or queued player actions after setup. */
   async retryKpTurn(userId: number): Promise<boolean> {
-    if (!await roomStorage.isRoomMember(this.roomId, userId) || userId !== this.ownerId || this.phase !== 'playing') return false
-    const ownershipVersion = this.ownershipVersion
-    if (!(await this.refreshOwnerAiSetupStatus())) return true
-    if (this.kpPauseReason) {
-      if (Date.now() < this.kpRetryAt) return true
-      await this.setKpPressure(null, ownershipVersion)
+    const assertActive = () => {
+      if (workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+      this.assertWorkerOwnsRoom()
     }
-    if (this.ownershipVersion !== ownershipVersion) return false
-    if (this.workerLease || this.turnBuffer.length === 0) this.beginOpeningIfPending()
-    if (this.turnBuffer.length > 0) this.startBufferedTurn()
-    return true
+    assertActive()
+    try {
+      const isMember = await roomStorage.isRoomMember(this.roomId, userId)
+      assertActive()
+      if (!isMember || userId !== this.ownerId || this.phase !== 'playing') return false
+      const ownershipVersion = this.ownershipVersion
+      const setupOk = await this.refreshOwnerAiSetupStatus()
+      assertActive()
+      if (!setupOk) return true
+      if (this.kpPauseReason) {
+        if (Date.now() < this.kpRetryAt) return true
+        await this.setKpPressure(null, ownershipVersion)
+        assertActive()
+      }
+      if (this.ownershipVersion !== ownershipVersion) return false
+      if (this.workerLease || this.turnBuffer.length === 0) this.beginOpeningIfPending()
+      if (this.turnBuffer.length > 0) this.startBufferedTurn()
+      return true
+    } catch (error) {
+      if (!(error instanceof roomStorage.RoomLeaseLostError)) assertActive()
+      throw error
+    }
   }
 
   /** opening（ADR-0002）：startRoom / 首次 join 时触发一次，失败不阻塞进入。 */
   beginOpeningIfPending(): void {
-    if (this.disposed || this.kpPauseReason || this.openingStarted || this.openingCheckpointed || this.openingInFlight || this.turnFlushing || this.phase !== 'playing' ||
+    if (this.disposed || this.shuttingDown || this.kpPauseReason || this.openingStarted || this.openingCheckpointed || this.openingInFlight || this.turnFlushing || this.phase !== 'playing' ||
         (!this.openingRequired && (this.hasNarrative || this.messages.some(isNarrative)))) return
     this.openingStarted = true
     this.openingInFlight = true
-    void this.runOpeningTurn()
+    const run = this.runOpeningTurn().finally(() => {
+      if (this.openingPromise === run) this.openingPromise = null
+    })
+    this.openingPromise = run
   }
 
   /**
@@ -1643,8 +1760,8 @@ export class RoomService {
     } finally {
       release?.()
       this.openingInFlight = false
-      if (retryOpening && !this.kpSetupRequired) this.beginOpeningIfPending()
-      if (this.turnBuffer.length > 0 && !this.kpPauseReason && !this.kpSetupRequired && !this.turnTimer) {
+      if (retryOpening && !this.kpSetupRequired && !this.shuttingDown) this.beginOpeningIfPending()
+      if (!this.shuttingDown && this.turnBuffer.length > 0 && !this.kpPauseReason && !this.kpSetupRequired && !this.turnTimer) {
         this.startBufferedTurn()
       }
     }
@@ -1672,7 +1789,9 @@ export class RoomService {
     snapshot.seq = this.seq + events.length
     const stagedEvents = events.map((event, index) => ({ seq: this.seq + index + 1, event }))
     if (!await this.writeSnapshot(snapshot, actions, stagedEvents, turn, mutation)) {
-      throw new Error('Room was disposed before its checkpoint could commit')
+      throw this.workerLease
+        ? new roomStorage.RoomLeaseLostError()
+        : new Error('Room was disposed before its checkpoint could commit')
     }
     install()
     for (const event of events) this.emit(event)
@@ -1742,6 +1861,8 @@ export class RoomService {
 
 const roomRegistry = new Map<string, RoomService>()
 const roomsActivating = new Set<string>()
+const inFlightActivations = new Set<Promise<unknown>>()
+let workerShutdownDraining = false
 const roomCommands = new Map<string | symbol, Promise<unknown>>()
 const roomCreationSlot = Symbol('room creation')
 
@@ -1861,11 +1982,19 @@ async function materializeRoom(
   ownerName: string,
   storyId?: string | null,
   recover = false,
+  signal?: AbortSignal,
 ): Promise<RoomService> {
   let room = roomRegistry.get(roomId)
   if (!room) {
-    const workerLease = ROOM_WORKER_FAILOVER_ENABLED ? await roomStorage.claimRoomLease(roomId, recover ? ownerId : undefined) : undefined
+    if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+    const workerLease = ROOM_WORKER_FAILOVER_ENABLED
+      ? await roomStorage.claimRoomLease(roomId, recover ? ownerId : undefined, signal)
+      : undefined
     if (ROOM_WORKER_FAILOVER_ENABLED && !workerLease) throw new roomStorage.RoomWorkerBusyError()
+    if (workerLease && (signal?.aborted || workerShutdownDraining)) {
+      await roomStorage.releaseRoomLease(roomId, workerLease).catch(() => {})
+      throw new roomStorage.RoomWorkerBusyError()
+    }
     // DB 权威：列（story_id/phase）优先于 state 快照（审查修复 #1：
     // REST start 只更新列，实例 restore 必须拿到最新 storyId/phase）
     const r = await roomStorage.getRoomRow(roomId)
@@ -1916,6 +2045,11 @@ async function materializeRoom(
       room.dispose()
       if (workerLease) await roomStorage.releaseRoomLease(roomId, workerLease).catch(() => {})
       throw error
+    }
+    if (signal?.aborted || workerShutdownDraining || (workerLease && room.isDisposed())) {
+      room.dispose()
+      if (workerLease) await roomStorage.releaseRoomLease(roomId, workerLease).catch(() => {})
+      throw new roomStorage.RoomWorkerBusyError()
     }
     roomRegistry.set(roomId, room)
   }
@@ -2607,50 +2741,116 @@ export async function joinRoom(roomId: string, userId: number, username: string)
 }
 
 function activateRoomForMember(
-  roomId: string, userId: number, username: string, recover = false,
+  roomId: string, userId: number, username: string, recover = false, signal?: AbortSignal,
 ): Promise<RoomService | null> {
-  return withRoomCommand(roomId, async () => {
+  if (signal?.aborted || workerShutdownDraining) return Promise.reject(new roomStorage.RoomWorkerBusyError())
+  const activation = withRoomCommand(roomId, async () => {
+    if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     if (!await roomStorage.isRoomMember(roomId, userId)) return null
+    if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
     const active = getRoom(roomId)
     if (active && (!active.workerLease || await active.renewWorkerLease())) {
+      if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+      active.assertWorkerOwnsRoom()
       if (!recover) active.beginOpeningIfPending()
       return active
     }
-    if (!hasRoomCapacity(roomId)) return null
+    if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+    if (!hasRoomCapacity(roomId)) {
+      if (ROOM_WORKER_FAILOVER_ENABLED) throw new roomStorage.RoomWorkerBusyError()
+      return null
+    }
     roomsActivating.add(roomId)
     try {
-      const room = await materializeRoom(roomId, userId, username, undefined, recover)
+      const room = await materializeRoom(roomId, userId, username, undefined, recover, signal)
       // A member may have been removed while this process waited for a lease.
       if (room.workerLease && !await roomStorage.isRoomMember(roomId, userId)) return null
+      if (signal?.aborted || workerShutdownDraining) throw new roomStorage.RoomWorkerBusyError()
+      room.assertWorkerOwnsRoom()
       if (!recover || !room.getKpSetupRequired()) room.beginOpeningIfPending()
       return room
     } finally {
       roomsActivating.delete(roomId)
     }
+  }).finally(() => { inFlightActivations.delete(activation) })
+  inFlightActivations.add(activation)
+  return activation
+}
+
+export function isWorkerShutdownDraining(): boolean {
+  return workerShutdownDraining
+}
+
+/** Worker shutdown: drain active turns briefly, cancel buffered timers, and hand leases back immediately. */
+export async function releaseIdleRoomLeases(drainMs = 2_000): Promise<number> {
+  workerShutdownDraining = true
+  const deadlineAt = Date.now() + drainMs
+  let released = 0
+  let finalPass = false
+  const activeRooms = () => [...roomRegistry.entries()]
+    .filter(([roomId, room]) => getRoom(roomId) === room)
+    .map(([, room]) => room)
+  for (;;) {
+    const activations = [...inFlightActivations]
+    const rooms = activeRooms()
+    if (rooms.length === 0 && activations.length === 0) break
+    for (const room of rooms) room.prepareShutdownDrain()
+    const [outcomes] = await Promise.all([
+      Promise.all(rooms.map((room) => room.drainWorkerOnShutdown(deadlineAt))),
+      activations.length > 0
+        ? waitWithTimeout(Promise.allSettled(activations), Math.max(0, deadlineAt - Date.now()))
+        : Promise.resolve(),
+    ])
+    released += outcomes.filter(Boolean).length
+    const remainingRooms = activeRooms()
+    if (remainingRooms.length === 0 && (inFlightActivations.size === 0 || Date.now() >= deadlineAt)) break
+    if (Date.now() >= deadlineAt) {
+      if (remainingRooms.length === 0 || finalPass) break
+      finalPass = true
+    }
+  }
+  return released
+}
+
+async function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | undefined> {
+  if (!signal) return await promise
+  if (signal.aborted) return undefined
+  return await new Promise<T | undefined>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(undefined)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => { signal.removeEventListener('abort', onAbort); resolve(value) },
+      (error: unknown) => { signal.removeEventListener('abort', onAbort); reject(error) },
+    )
   })
 }
 
 /** Recover committed openings and player turns even when every gateway replays directly. */
-export async function runPendingRoomRecovery(): Promise<never> {
-  for (;;) {
+export async function runPendingRoomRecovery(signal?: AbortSignal): Promise<void> {
+  while (!signal?.aborted) {
     try {
       if (hasRoomCapacity('')) {
-        const rooms = await roomStorage.listPendingRoomRecoveries(8)
-        await Promise.all(rooms.map(async ({ room_id: roomId, owner_id: ownerId }) => {
-          if (!hasRoomCapacity(roomId)) return
+        const rooms = await raceAbort(roomStorage.listPendingRoomRecoveries(8, signal), signal)
+        if (signal?.aborted || !rooms) break
+        await raceAbort(Promise.all(rooms.map(async ({ room_id: roomId, owner_id: ownerId }) => {
+          if (signal?.aborted || !hasRoomCapacity(roomId)) return
           try {
-            await activateRoomForMember(roomId, ownerId, 'user_' + ownerId, true)
+            await activateRoomForMember(roomId, ownerId, 'user_' + ownerId, true, signal)
           } catch (error) {
-            if (!(error instanceof roomStorage.RoomWorkerBusyError)) {
+            if (!signal?.aborted && !(error instanceof roomStorage.RoomWorkerBusyError)) {
               logger.warn('Pending room recovery failed', { roomId, error: String(error) })
             }
           }
-        }))
+        })), signal)
+        if (signal?.aborted) break
       }
     } catch (error) {
       logger.warn('Pending room recovery scan failed', { error: String(error) })
     }
-    await delay(500)
+    await delay(500, undefined, { signal }).catch(() => {})
   }
 }
 
@@ -2695,6 +2895,8 @@ export function startRoomReaper(intervalMs = 60_000, canEvict?: (roomId: string)
 
 /** 供测试：清空注册表。 */
 export function _clearRoomRegistryForTests(): void {
+  workerShutdownDraining = false
+  inFlightActivations.clear()
   for (const room of roomRegistry.values()) room.dispose()
   roomRegistry.clear()
 }
