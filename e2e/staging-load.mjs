@@ -15,6 +15,7 @@ import { isAcknowledgedActionStatus, observeActionResult } from './staging/actio
 import { runPacedChat, waitForPacedResponse } from './staging/paced-chat.mjs'
 import { observePacedActions, PACED_OBSERVATION_GRACE_MS, recordActionDelivery } from './staging/paced-observation.mjs'
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
+import { selectWorkerFaultTarget } from './staging/worker-fault-target.mjs'
 import {
   createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
   occupancy, pacedActionFailureCounts, referenceOccupancy, referencePacing, referenceScorecard,
@@ -195,7 +196,7 @@ async function start(role, index, priorPort) {
   const child = spawn(process.execPath, ['--import', tsxLoader, '--import', keeperFixture, entry], {
     cwd: processDirectory, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   })
-  const processRecord = { role, index, p, child, base: 'http://127.0.0.1:' + p, active: true, fault: new Map(), disarmed: new Set() }
+  const processRecord = { role, index, p, child, base: 'http://127.0.0.1:' + p, active: true, fault: new Map() }
   children.add(processRecord)
   let diagnostic = ''
   child.on('error', (error) => { processRecord.startError = errorTag(error) })
@@ -210,14 +211,15 @@ async function start(role, index, priorPort) {
       const { type, ...measurements } = message
       samples.push({ t: performance.now(), phase: trafficStarted ? 'mixed' : 'setup', role, index, ...measurements })
     }
-    if (message.type === 'disarmed') processRecord.disarmed.add(message.id)
     if (message.type === 'fault') processRecord.fault.set(message.id, message.stage)
+    if (message.type === 'worker-identity') processRecord.roomWorkerId = message.roomWorkerId
     if (message.type === 'provider') provider.push({ ...message, worker: index })
   })
   try {
     await until(async () => {
       if (!processRecord.active || processRecord.startError) return false
-      if (role !== 'gateway') return processRecord.ready
+      if (role === 'worker') return processRecord.ready && processRecord.roomWorkerId
+      if (role === 'prep') return processRecord.ready
       const ready = await fetch(processRecord.base + '/health/ready', {
         signal: AbortSignal.any([runCancellation.signal, AbortSignal.timeout(1000)]),
       }).catch(() => null)
@@ -668,35 +670,46 @@ async function restartRoomWorkers() {
   report.workerFailures = results
   for (const [slot, dead] of workers.entries()) {
     const stage = slot % 2 === 0 ? 'ack' : 'effect'
-    const result = { stage, workerSlot: slot }
+    const result = { stage, workerSlot: slot, workerId: dead.roomWorkerId }
     results.push(result)
     let action
     try {
-      const eligible = owners().filter((person) => person.socket?.readyState === WebSocket.OPEN &&
-        !person.reconnectQueue && !targetedRooms.has(person.room))
-      const victim = eligible.find((person) => person.gateway !== 0) ?? eligible[0]
-      if (!victim) throw Object.assign(new Error('No connected fault target'), { code: 'no_connected_fault_target' })
+      const { victim, lease } = await until(async () => {
+        const eligible = owners().filter((person) => person.socket?.readyState === WebSocket.OPEN &&
+          !person.reconnectQueue && !targetedRooms.has(person.room))
+        if (!eligible.length) return
+        const { rows: leases } = await pool.query(`SELECT room_id, worker_id, worker_epoch,
+          FLOOR(EXTRACT(EPOCH FROM worker_expires_at - clock_timestamp()) * 1000)::integer AS lease_ms
+          FROM rooms WHERE room_id = ANY($1::text[]) AND worker_id = $2 AND phase = 'playing'`,
+        [eligible.map((person) => person.room), dead.roomWorkerId])
+        const victim = selectWorkerFaultTarget(eligible, leases, dead.roomWorkerId)
+        if (victim) return { victim, lease: leases.find((row) => row.room_id === victim.room) }
+      }, config.leaseMs + 5000, 'no_live_worker_fault_target')
       targetedRooms.add(victim.room)
       action = offer(victim, 'recovery', stage + '-' + slot)
-      Object.assign(result, { id: action.id, targetRoom: victim.room })
-      // Arm every worker and kill whichever owns the target room. A rolling
-      // restart of the other slots still runs even if a particular fault misses.
-      for (const worker of workers) worker.child.send({ type: 'arm', id: action.id })
+      Object.assign(result, { id: action.id, targetRoom: victim.room, targetLease: lease })
+      dead.child.send({ type: 'arm', id: action.id })
       await delay(100)
       const acknowledged = await admit(victim, action, 5000)
-      const actual = await until(() => workers.find((entry) => entry.fault.get(action.id) === stage), 7000, 'fault_barrier_timeout')
       await recordDurable([action])
       result.originalGateway = acknowledged?.gateway
-      result.acknowledgedBeforeKill = acknowledged?.status === 'pending' && action.durableStatus === 'pending'
+      result.admissionStatus = acknowledged?.status ?? null
+      result.admissionDurableStatus = action.durableStatus ?? null
+      if (result.admissionStatus !== 'pending' || result.admissionDurableStatus !== 'pending') {
+        throw Object.assign(new Error('Fault victim lacks a pending durable acknowledgement'), { code: 'fault_pending_receipt_unavailable' })
+      }
+      await until(() => dead.fault.get(action.id) === stage, 7000, 'fault_barrier_timeout')
+      await recordDurable([action])
+      result.acknowledgedBeforeKill = action.durableStatus === 'pending'
       assert(result.acknowledgedBeforeKill, 'Fault victim lacks a pending durable acknowledgement')
       const before = await pool.query('SELECT worker_epoch, worker_id FROM rooms WHERE room_id = $1', [action.room])
+      if (before.rows[0]?.worker_id !== dead.roomWorkerId) {
+        throw Object.assign(new Error('Fault target lease changed before the worker stopped'), { code: 'fault_target_lease_changed' })
+      }
       result.previousEpoch = Number(before.rows[0].worker_epoch)
-      const survivors = workers.filter((worker) => worker !== actual && worker.active)
-      for (const worker of survivors) worker.child.send({ type: 'disarm', id: action.id })
-      await until(() => survivors.every((worker) => worker.disarmed.has(action.id)), 3000, 'barrier_disarm_timeout')
       const kill = performance.now()
       result.killedSinceMixedMs = kill - trafficStarted
-      await stop(actual, 'SIGKILL')
+      await stop(dead, 'SIGKILL')
       const other = activeGateways().find((gate) => gate.index !== result.originalGateway)
       if (other) await reconnect(victim, other.index, 'worker_failover', kill)
       else await reconnect(victim, victim.gateway, 'worker_failover', kill)
@@ -712,25 +725,15 @@ async function restartRoomWorkers() {
       result.replayedReceipt = replay?.status
       result.replayGateway = replay?.gateway
       result.resentElsewhere = replay !== undefined && replay.gateway !== result.originalGateway
-      const index = workers.indexOf(actual)
-      workers[index] = await start('worker', actual.index, actual.p)
-      if (actual !== dead && dead.active) {
-        await stop(dead, 'SIGKILL')
-        workers[slot] = await start('worker', dead.index, dead.p)
-        result.additionalRolledWorker = dead.index
-      }
+      workers[slot] = await start('worker', dead.index, dead.p)
+      result.replacementWorkerId = workers[slot].roomWorkerId
       result.replacementReadySinceMixedMs = performance.now() - trafficStarted
     } catch (error) {
       runCancellation.signal.throwIfAborted()
       result.failure = errorTag(error)
-      if (action) {
-        for (const worker of workers.filter((entry) => entry.active && entry.child.connected)) {
-          worker.child.send({ type: 'disarm', id: action.id }, () => {})
-        }
-      }
-      if (dead.active) {
+      if (action && dead.active) {
         await stop(dead, 'SIGKILL')
-        workers[slot] = await start('worker', dead.index, dead.p)
+        result.cleanupStoppedWorker = true
       }
       for (const entry of workers.filter((worker) => !worker.active)) {
         workers[entry.index] = await start('worker', entry.index, entry.p)

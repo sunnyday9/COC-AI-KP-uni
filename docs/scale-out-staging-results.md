@@ -200,8 +200,40 @@ On the separate `codex/126-keeper-tail` branch, [the polling change](https://git
 
 The end-to-end p95 still exceeded 2 s. Busy gateways poll more often with this change. Distributed database load and capacity remain unmeasured.
 
+## Exact worker targeting and lease comparison, 2026-12-12
+
+On base revision `049fb9f`, an instrumented 210-second baseline recorded planned → actual worker slots of 0 → 4, 1 → 3, 2 → 2, 3 → 4 and 4 → 2. Four faults involved an extra worker stop. The earlier fifth-slot timeout did not recur in this sample. The recorded mismatch and two failing selection tests motivated targeting the exact worker that holds the room's current lease.
+
+After the fix, two one-host runs used 40 playing rooms, 80 WebSockets, six gateways, five room workers, two preparation workers, 5,000 catalog records, seed 126 and 300 seconds of mixed traffic. Both used the synthetic Keeper and the client retry policy. Each lease setting ran once. The comparison uses latency from the first send.
+
+| Measurement | 15-second lease | 3-second lease |
+| --- | ---: | ---: |
+| Player echo p95 / p99 | 5.75 / 13.15 s | 0.18 / 0.69 s |
+| Keeper completion p95 / p99 | 7.59 / 13.66 s | 1.02 / 3.17 s |
+| Actions without live completion | 3/2,400 | 2/2,400 |
+| Fault action recovery range | 15.06–15.37 s | 3.11–3.53 s |
+| Sampled PostgreSQL query round-trip p95 | 15.00 ms | 14.14 ms |
+
+Both runs recovered all five planned workers within the paced window. Neither showed lost acknowledged actions, duplicate effects or sequence regressions. Both exited 0 and cleared their fixtures. The three-second run met the local latency budgets. The three-second row-lock test also verified an unaffected room kept playing while the blocked room lease naturally expired. The replacement recovered the original receipt and increased the lease epoch. The single HP change remained unchanged when the prior Keeper returned. The production lease defaults to 15 seconds. Target database saturation and scheduling jitter remain unmeasured.
+
+## Cross-machine worker recovery through Codespaces, 2026-12-12
+
+The 2-core Codespace hosted Docker deployment `049fb9fa75061012a30deb558ca2e552def62870` with PostgreSQL, two gateways, one room worker and a simulated Keeper. A Windows desktop ran the client over two private SSH forwards to distinct HTTPS/WSS gateways.
+
+| Evidence | Observed |
+| --- | --- |
+| Gateway A replica | `129428decca60dcc1464e46ad5286fdb39b7eaa123511537c2202c1500105a82` |
+| Gateway B replica | `48559dadb9f892b65a4e89335504fd246cf0a55ed991bf9a7becebd847e9fbb6` |
+| Durable action | `takeover-bc791a22-0686-43e9-a42c-f87c7e67e784` remained pending across worker stop and completed in epoch 4 after epoch 3. |
+| Original WSS | The desktop received a live Keeper message 14.242 s after the worker stop was observed. |
+| Resume through B | Five ordered events and original receipt `msg_1dc9fa29-d219-4dc0-ab6f-69abccdbc9ff`. Both sockets stayed open through verification. |
+| Reconciliation | One action, one Keeper round and one HP patch. |
+| Exit and cleanup | Exit 0, Docker fixtures removed, both desktop forwards closed and Codespace shutdown confirmed. The ephemeral Codespace no longer appears in the repository listing. |
+
+The controller stopped the worker only after reading its pending PostgreSQL receipt. The desktop stayed subscribed through A, joined through B using the sequence before the Keeper message and resent the original action ID and content. This covers cross-machine transport and one-room recovery with the default lease. The reference dataset, sustained workload and resource limits remain pending.
+
 ## Sign-off
 
-The reference deployment, its 30-minute mixed test, PostgreSQL host resource telemetry and the separately authorized live BYOK check remain unmeasured. The local runs exercise isolated PostgreSQL and S3 fixtures and cannot establish production capacity. See the [staging plan](scale-out-staging.md) for the target workload and budgets.
+The reference deployment, its 30-minute mixed test, PostgreSQL host resource telemetry and a separately authorized live BYOK check on the target environment remain unmeasured. See the [staging plan](scale-out-staging.md) for the target workload and budgets and the [local Gemini rehearsal](https://github.com/sunnyday9/COC-AI-KP-uni/issues/126#issuecomment-7625906359) for the separate two-room evidence.
 
 Capacity acceptance remains open under [#126](https://github.com/sunnyday9/COC-AI-KP-uni/issues/126). The room recovery and replay findings [#127](https://github.com/sunnyday9/COC-AI-KP-uni/issues/127) through [#130](https://github.com/sunnyday9/COC-AI-KP-uni/issues/130) are closed.
