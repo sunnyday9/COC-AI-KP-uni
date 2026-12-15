@@ -1300,7 +1300,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
       expect(replay.frames.some((frame) => frame.type === 'room:state')).toBe(false)
 
       expect((await database.query(
-        'SELECT turn_pending, worker_expires_at > clock_timestamp() AS lease_live FROM rooms WHERE room_id = $1', [paused.roomId],
+        'SELECT turn_pending, COALESCE(worker_expires_at > clock_timestamp(), false) AS lease_live FROM rooms WHERE room_id = $1', [paused.roomId],
       )).rows).toEqual([{ turn_pending: false, lease_live: false }])
       expect(pausedSocket.frames.some(isKpMessage)).toBe(false)
       await post(paused.roomId, 'transfer', pausedOwner.token, { userId: successor.user.id })
