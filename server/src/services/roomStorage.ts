@@ -200,6 +200,36 @@ export class RoomWorkerBusyError extends CapacityError {
   constructor() { super('房间正由另一进程处理，请稍后重新连接。') }
 }
 
+// Rows written before transient queue pressure was fixed may still carry a
+// persisted `queue_full` pause with turn_pending=false. Recover them only when
+// their durable snapshot actually has pending work.
+const LEGACY_QUEUE_FULL_RECOVERY_SQL = `(
+  CASE WHEN pg_input_is_valid(state, 'jsonb') THEN
+    COALESCE(state::jsonb->>'kpPauseReason', '') = 'queue_full' AND (
+      (CASE WHEN jsonb_typeof(state::jsonb->'pendingTurnMessages') = 'array'
+        THEN jsonb_array_length(state::jsonb->'pendingTurnMessages') ELSE 0 END) > 0
+      OR (
+        NULLIF(state::jsonb->>'storyId', '') IS NOT NULL
+        AND COALESCE(state::jsonb->'openingCheckpointed' = 'true'::jsonb, false) = false
+        AND (
+          COALESCE(state::jsonb->'openingRequired' = 'true'::jsonb, false)
+          OR (
+            COALESCE(state::jsonb->'hasNarrative' = 'true'::jsonb, false) = false
+            AND NOT EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements(
+                CASE WHEN jsonb_typeof(state::jsonb->'messages') = 'array'
+                  THEN state::jsonb->'messages' ELSE '[]'::jsonb END
+              ) AS message
+              WHERE message->>'role' IN ('player', 'kp')
+            )
+          )
+        )
+      )
+    )
+  ELSE false END
+)`
+
 /** Every activation claims a new epoch. Renewal of an existing epoch is separate. */
 export async function claimRoomLease(
   roomId: string,
@@ -211,7 +241,7 @@ export async function claimRoomLease(
      SET worker_id = ?::uuid, worker_expires_at = clock_timestamp() + ? * interval '1 millisecond',
          worker_epoch = worker_epoch + 1
      WHERE room_id = ? AND (worker_id = ?::uuid OR worker_expires_at <= clock_timestamp() OR worker_id IS NULL)
-     AND (?::bigint IS NULL OR (owner_id = ?::bigint AND turn_pending AND phase = 'playing'))
+     AND (?::bigint IS NULL OR (owner_id = ?::bigint AND phase = 'playing' AND (turn_pending OR ${LEGACY_QUEUE_FULL_RECOVERY_SQL})))
      RETURNING worker_epoch::text AS epoch`,
     [workerId, ROOM_WORKER_LEASE_MS, roomId, workerId, recoveryOwnerId ?? null, recoveryOwnerId ?? null],
     signal,
@@ -224,7 +254,7 @@ export async function listPendingRoomRecoveries(
 ): Promise<{ room_id: string; owner_id: number }[]> {
   return runRead<{ room_id: string; owner_id: string }>(
     `SELECT room_id, owner_id FROM rooms
-     WHERE turn_pending AND phase = 'playing'
+     WHERE phase = 'playing' AND (turn_pending OR ${LEGACY_QUEUE_FULL_RECOVERY_SQL})
        AND (worker_expires_at IS NULL OR worker_expires_at <= now())
      ORDER BY worker_expires_at NULLS FIRST, room_id LIMIT ?`,
     [limit],
