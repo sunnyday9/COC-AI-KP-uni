@@ -51,6 +51,10 @@ jobs:
           npm_config_fund: 'false'
           ONNXRUNTIME_NODE_INSTALL_CUDA: 'skip'
 
+      - name: Staging harness tests
+        run: node --test "e2e/staging/*.test.mjs"
+        timeout-minutes: 5
+
       - name: Server tests (SQLite and PostgreSQL)
         run: npm run test:server
         env:
