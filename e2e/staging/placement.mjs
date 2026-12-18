@@ -249,13 +249,16 @@ export function createGatewayPlacementPlanner({ gatewayIds, policy = DEFAULT_PLA
       position.get(left) - position.get(right))
   }
 
-  function candidateOrder(preferred) {
-    const preferredIds = normalizePreferenceList(preferred, known, 'preferredGateways')
+  function orderedCandidates(preferredIds) {
     const preferredSet = new Set(preferredIds)
     return [
       ...preferredIds,
       ...balanceOrder().filter((id) => !preferredSet.has(id)),
     ]
+  }
+
+  function candidateOrder(preferred) {
+    return orderedCandidates(normalizePreferenceList(preferred, known, 'preferredGateways'))
   }
 
   function peerGateways(roomId, excludeClientId) {
@@ -354,9 +357,10 @@ export function createGatewayPlacementPlanner({ gatewayIds, policy = DEFAULT_PLA
     if (!Array.isArray(drainingGateways)) fail('INVALID_DRAINING_GATEWAYS', 'drainingGateways')
     const drainingSet = new Set(drainingGateways.map((value, index) =>
       assertGateway(value, `drainingGateways[${index}]`)))
+    const preferredIds = normalizePreferenceList(preferredGateways, known, 'preferredGateways')
     if (existing) removePlacement(normalizedClientId)
     const peers = peerGateways(effectiveRoomId, normalizedClientId)
-    const candidates = candidateOrder(preferredGateways)
+    const candidates = orderedCandidates(preferredIds)
     const rejected = []
     for (const gateway of candidates) {
       const reason = reasonsFor(gateway, { roomId: effectiveRoomId, peerSet: peers, drainingSet })
