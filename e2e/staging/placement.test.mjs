@@ -1,0 +1,459 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import {
+  PlacementError, createGatewayPlacementPlanner, createGatewayResolver,
+  recordGatewayConnection, validatePlacementPolicy,
+} from './placement.mjs'
+import { PreflightRunError, runStagingPreflight } from './preflight-runner.mjs'
+import { gatewayOccupancyScorecard, occupancy } from './workload.mjs'
+
+const SHA = 'a'.repeat(40)
+const OPEN = 1
+
+function gatewayReplica(index, overrides = {}) {
+  return {
+    replicaId: `gateway-${index}`,
+    instanceId: `gateway-${index}-instance-1`,
+    role: 'gateway',
+    revision: SHA,
+    origin: `https://gateway-${index}.staging.example.test`,
+    ready: true,
+    active: true,
+    ...overrides,
+  }
+}
+
+function assertPlacementError(run, code) {
+  assert.throws(run, (error) => {
+    assert.ok(error instanceof PlacementError)
+    assert.equal(error.code, code)
+    return true
+  })
+}
+
+test('resolves the connected origin to controller replica identity, never array index', () => {
+  const replicas = [
+    gatewayReplica(1),
+    gatewayReplica(0, { instanceId: 'gateway-0-instance-7' }),
+  ]
+  const resolver = createGatewayResolver(replicas, { deploymentSha: SHA })
+  assert.deepEqual(resolver.resolveOrigin('https://gateway-0.staging.example.test'), {
+    status: 'resolved',
+    origin: 'https://gateway-0.staging.example.test',
+    replicaId: 'gateway-0',
+    instanceId: 'gateway-0-instance-7',
+    role: 'gateway',
+    revision: SHA,
+  })
+  assert.equal(resolver.resolveOrigin('https://gateway-1.staging.example.test').replicaId, 'gateway-1')
+  assert.equal(resolver.resolveOrigin('https://unknown.staging.example.test').code, 'ORIGIN_NOT_FOUND')
+  assert.equal(resolver.resolveOrigin('https://gateway-0.staging.example.test/path').code, 'INVALID_ORIGIN')
+  assert.equal(resolver.resolveReplica('gateway-0').instanceId, 'gateway-0-instance-7')
+  assert.equal(resolver.resolveReplica('gateway-9').code, 'REPLICA_NOT_FOUND')
+})
+
+test('shared origins, duplicate identities, wrong revisions and inactive replicas fail closed', () => {
+  const shared = createGatewayResolver([
+    gatewayReplica(0, { origin: 'https://shared.staging.example.test' }),
+    gatewayReplica(1, { origin: 'https://shared.staging.example.test' }),
+  ], { deploymentSha: SHA })
+  assert.equal(shared.resolveOrigin('https://shared.staging.example.test').code, 'ORIGIN_AMBIGUOUS')
+
+  assertPlacementError(() => createGatewayResolver([
+    gatewayReplica(0), gatewayReplica(0, { instanceId: 'gateway-0-instance-2' }),
+  ], { deploymentSha: SHA }), 'DUPLICATE_REPLICA_ID')
+  assertPlacementError(() => createGatewayResolver([
+    gatewayReplica(0), gatewayReplica(1, { instanceId: 'gateway-0-instance-1' }),
+  ], { deploymentSha: SHA }), 'DUPLICATE_INSTANCE_ID')
+  assertPlacementError(() => createGatewayResolver([
+    gatewayReplica(0, { revision: 'b'.repeat(40) }),
+  ], { deploymentSha: SHA }), 'REVISION_MISMATCH')
+  assertPlacementError(() => createGatewayResolver([
+    gatewayReplica(0, { role: 'room-worker' }),
+  ], { deploymentSha: SHA }), 'INVALID_ROLE')
+
+  const inactive = createGatewayResolver([
+    gatewayReplica(0, { active: false, ready: false }),
+    gatewayReplica(1),
+  ], { deploymentSha: SHA })
+  assert.equal(inactive.resolveOrigin('https://gateway-0.staging.example.test').code, 'GATEWAY_NOT_READY')
+  assert.equal(inactive.resolveReplica('gateway-0').code, 'GATEWAY_NOT_READY')
+})
+
+test('records connection identity only when the public origin resolves to the planned replica', () => {
+  const resolver = createGatewayResolver([gatewayReplica(0), gatewayReplica(1)], { deploymentSha: SHA })
+  const passed = recordGatewayConnection({
+    origin: 'https://gateway-1.staging.example.test',
+    resolver,
+    plannedReplicaId: 'gateway-1',
+    plannedInstanceId: 'gateway-1-instance-1',
+    deploymentSha: SHA,
+  })
+  assert.equal(passed.status, 'passed')
+  assert.equal(passed.replicaId, 'gateway-1')
+  assert.equal(recordGatewayConnection({
+    origin: 'https://gateway-1.staging.example.test', resolver, plannedReplicaId: 'gateway-0',
+  }).code, 'UNEXPECTED_REPLICA')
+  assert.equal(recordGatewayConnection({
+    origin: 'https://gateway-1.staging.example.test', resolver, plannedInstanceId: 'gateway-1-instance-old',
+  }).code, 'UNEXPECTED_INSTANCE')
+  assert.equal(recordGatewayConnection({
+    origin: 'https://missing.staging.example.test', resolver,
+  }).status, 'unmeasured')
+})
+
+test('plans initial cross-gateway multiplayer placement and avoids draining and peer gateways', () => {
+  const planner = createGatewayPlacementPlanner({
+    gatewayIds: ['gateway-0', 'gateway-1', 'gateway-2'],
+  })
+  assert.equal(planner.planInitialPlacement({ clientId: 'owner-room-1', roomId: 'room-1' }).gateway, 'gateway-0')
+  assert.equal(planner.planInitialPlacement({ clientId: 'member-room-1', roomId: 'room-1' }).gateway, 'gateway-1')
+  const second = planner.planInitialPlacement({ clientId: 'owner-room-2', roomId: 'room-2' })
+  assert.equal(second.gateway, 'gateway-2')
+  assert.equal(planner.subscriptionCount('gateway-0'), 1)
+  assert.equal(planner.subscriptionCount('gateway-1'), 1)
+
+  planner.markDraining('gateway-1')
+  const reconnect = planner.planReconnect({
+    clientId: 'member-room-1',
+    fromGateway: 'gateway-1',
+    drainingGateways: ['gateway-1'],
+    preferredGateways: ['gateway-0'],
+  })
+  assert.equal(reconnect.status, 'placed')
+  assert.equal(reconnect.gateway, 'gateway-2')
+  assert.equal(reconnect.constraintException, null)
+  assert.ok(reconnect.rejected.some((entry) => entry.gateway === 'gateway-0' && entry.reason === 'PEER_GATEWAY_CONFLICT'))
+  assert.ok(reconnect.rejected.some((entry) => entry.gateway === 'gateway-1' && entry.reason === 'GATEWAY_DRAINING'))
+})
+
+test('records same-gateway peer traffic during drain as an explicit constraint exception', () => {
+  const planner = createGatewayPlacementPlanner({ gatewayIds: ['gateway-0', 'gateway-1'] })
+  assert.equal(planner.planInitialPlacement({
+    clientId: 'owner', roomId: 'room-x', preferredGateways: ['gateway-0'],
+  }).gateway, 'gateway-0')
+  assert.equal(planner.planInitialPlacement({ clientId: 'member', roomId: 'room-x' }).gateway, 'gateway-1')
+  planner.markDraining('gateway-1')
+
+  const unplaced = planner.planReconnect({
+    clientId: 'member', roomId: 'room-x', fromGateway: 'gateway-1',
+    drainingGateways: ['gateway-1'],
+  })
+  assert.equal(unplaced.status, 'unplaced')
+  assert.equal(unplaced.code, 'NO_RECONNECT_GATEWAY')
+  assert.ok(unplaced.rejected.some((entry) => entry.reason === 'PEER_GATEWAY_CONFLICT'))
+
+  const degraded = planner.planReconnect({
+    clientId: 'member', roomId: 'room-x', fromGateway: 'gateway-1',
+    drainingGateways: ['gateway-1'], allowSameGatewayPeer: true,
+  })
+  assert.equal(degraded.status, 'placed')
+  assert.equal(degraded.gateway, 'gateway-0')
+  assert.equal(degraded.constraintException.code, 'SAME_GATEWAY_PEER_DURING_DRAIN')
+  assert.deepEqual(degraded.constraintException.peerGateways, ['gateway-0'])
+  assert.equal(planner.subscriptionCount('gateway-0'), 1)
+
+  planner.markReady('gateway-1')
+  const restored = planner.planReconnect({
+    clientId: 'member', roomId: 'room-x', fromGateway: 'gateway-0', allowSameGatewayPeer: true,
+  })
+  assert.equal(restored.status, 'placed')
+  assert.equal(restored.gateway, 'gateway-1')
+  assert.equal(restored.constraintException, null)
+  assert.equal(planner.subscriptionCount('gateway-0'), 1)
+  assert.equal(planner.subscriptionCount('gateway-1'), 1)
+  assert.equal(planner.snapshot().rooms.find((room) => room.roomId === 'room-x').members.length, 2)
+})
+
+test('allows exactly 1024 unique room subscriptions and rejects a 1025th room', () => {
+  const planner = createGatewayPlacementPlanner({ gatewayIds: ['gateway-0'] })
+  for (let index = 0; index < 1024; index++) {
+    const placed = planner.planInitialPlacement({
+      clientId: `client-${index}`, roomId: `room-${index}`, preferredGateways: ['gateway-0'],
+    })
+    assert.equal(placed.status, 'placed')
+  }
+  assert.equal(planner.subscriptionCount('gateway-0'), 1024)
+  const overflow = planner.planInitialPlacement({ clientId: 'client-overflow', roomId: 'room-overflow' })
+  assert.equal(overflow.status, 'unplaced')
+  assert.equal(overflow.code, 'NO_PLACEMENT_AVAILABLE')
+  assert.ok(overflow.rejected.some((entry) => entry.reason === 'SUBSCRIPTION_CAP'))
+
+  const cross = createGatewayPlacementPlanner({ gatewayIds: ['gateway-0', 'gateway-1'] })
+  cross.planInitialPlacement({ clientId: 'owner-room-x', roomId: 'room-x', preferredGateways: ['gateway-0'] })
+  for (let index = 0; index < 1023; index++) {
+    cross.planInitialPlacement({
+      clientId: `owner-${index}`, roomId: `owned-${index}`, preferredGateways: ['gateway-0'],
+    })
+  }
+  assert.equal(cross.subscriptionCount('gateway-0'), 1024)
+  cross.planInitialPlacement({ clientId: 'member-room-x', roomId: 'room-x', preferredGateways: ['gateway-1'] })
+  cross.markDraining('gateway-1')
+  const reconnectSameRoom = cross.planReconnect({
+    clientId: 'member-room-x', roomId: 'room-x', fromGateway: 'gateway-1',
+    drainingGateways: ['gateway-1'], allowSameGatewayPeer: true,
+  })
+  assert.equal(reconnectSameRoom.status, 'placed')
+  assert.equal(reconnectSameRoom.gateway, 'gateway-0')
+  assert.equal(reconnectSameRoom.constraintException.code, 'SAME_GATEWAY_PEER_DURING_DRAIN')
+  assert.equal(cross.subscriptionCount('gateway-0'), 1024)
+  assert.equal(cross.planInitialPlacement({
+    clientId: 'fresh', roomId: 'fresh-room', preferredGateways: ['gateway-0', 'gateway-1'],
+  }).status, 'unplaced')
+})
+
+test('placement policy keeps cross-gateway multiplayer and the 1024 cap fixed', () => {
+  assert.deepEqual(validatePlacementPolicy(undefined), {
+    multiplayerAcrossGateways: true, maxRoomSubscriptionsPerGateway: 1024,
+  })
+  assertPlacementError(() => validatePlacementPolicy({
+    multiplayerAcrossGateways: false, maxRoomSubscriptionsPerGateway: 1024,
+  }), 'INVALID_PLACEMENT_POLICY')
+  assertPlacementError(() => validatePlacementPolicy({
+    multiplayerAcrossGateways: true, maxRoomSubscriptionsPerGateway: 1025,
+  }), 'INVALID_PLACEMENT_POLICY')
+})
+
+test('occupancy keeps numeric gateway indexes and accepts real replica ID collections', () => {
+  const socket = { readyState: OPEN, roomVerified: true, roomPhase: 'playing' }
+  const numericClients = [
+    { room: 'room-1', gateway: 0, socket },
+    { room: 'room-1', gateway: 1, socket },
+    { room: 'room-2', gateway: 0, socket },
+    { room: null, gateway: 1, socket },
+  ]
+  const numeric = occupancy(numericClients, 2, OPEN)
+  assert.deepEqual(numeric, {
+    openSockets: 4,
+    idleSockets: 1,
+    playingRooms: 2,
+    fullMultiplayerRooms: 1,
+    crossGatewayMultiplayerRooms: 1,
+    roomSubscriptions: 3,
+    gateways: [
+      { gateway: 0, sockets: 2, rooms: 2 },
+      { gateway: 1, sockets: 2, rooms: 1 },
+    ],
+  })
+
+  const byReplica = occupancy(numericClients.map((client) => ({
+    ...client, gateway: `gateway-${client.gateway}`,
+  })), ['gateway-1', 'gateway-0'], OPEN)
+  assert.deepEqual(byReplica.gateways, [
+    { gateway: 'gateway-1', sockets: 2, rooms: 1 },
+    { gateway: 'gateway-0', sockets: 2, rooms: 2 },
+  ])
+  assert.equal(byReplica.crossGatewayMultiplayerRooms, 1)
+  assert.equal(byReplica.roomSubscriptions, 3)
+  assert.deepEqual(occupancy(numericClients.map((client) => ({
+    ...client, gateway: `gateway-${client.gateway}`,
+  })), new Set(['gateway-0', 'gateway-1']), OPEN).gateways.map((gateway) => gateway.gateway),
+  ['gateway-0', 'gateway-1'])
+
+  assert.throws(() => occupancy([
+    { room: 'room-1', gateway: 'gateway-unknown', socket },
+  ], ['gateway-0'], OPEN), (error) => error.code === 'UNKNOWN_GATEWAY')
+  assert.throws(() => occupancy([], ['gateway-0', 'gateway-0'], OPEN),
+    (error) => error.code === 'DUPLICATE_GATEWAY_ID')
+  assert.throws(() => occupancy([], [], OPEN), (error) => error.code === 'INVALID_GATEWAY_SET')
+})
+
+function telemetrySample(replicaId, instanceId, phase, overrides = {}) {
+  return {
+    replicaId,
+    instanceId,
+    revision: SHA,
+    phase,
+    at: '2026-12-18T00:00:00.000Z',
+    openSockets: 4,
+    roomSubscriptions: 2,
+    ...overrides,
+  }
+}
+
+function completeGatewayTelemetry(overrides = {}) {
+  const samples = []
+  for (const replicaId of ['gateway-0', 'gateway-1']) {
+    for (const phase of ['warmup', 'paced', 'recovery']) {
+      samples.push(telemetrySample(replicaId, `${replicaId}-instance-1`, phase, {
+        openSockets: replicaId === 'gateway-0' ? 4 : 3,
+        roomSubscriptions: 2,
+        ...(overrides.modify?.(replicaId, phase) ?? {}),
+      }))
+    }
+  }
+  return { schemaVersion: 1, runId: 'run-126', deploymentSha: SHA, samples }
+}
+
+const gatewaySamples = [
+  {
+    crossGatewayMultiplayerRooms: 2,
+    gateways: [
+      { gateway: 'gateway-0', rooms: 2, sockets: 2 },
+      { gateway: 'gateway-1', rooms: 2, sockets: 2 },
+    ],
+  },
+]
+
+test('gateway occupancy leaves sustained status unmeasured until complete gateway telemetry exists', () => {
+  const missing = gatewayOccupancyScorecard({
+    samples: gatewaySamples,
+    expectedGatewayIds: ['gateway-0', 'gateway-1'],
+    requiredCrossGatewayMultiplayerRooms: 2,
+  })
+  assert.equal(missing.sampled.crossGatewayMultiplayerRooms.status, 'passed')
+  assert.equal(missing.sampled.subscriptionCap.status, 'passed')
+  assert.equal(missing.sustained.status, 'unmeasured')
+  assert.ok(missing.sustained.reasons.includes('gateway_telemetry_missing'))
+  assert.equal(missing.status, 'unmeasured')
+
+  const missingPhase = completeGatewayTelemetry()
+  missingPhase.samples = missingPhase.samples.filter((sample) =>
+    !(sample.replicaId === 'gateway-1' && sample.phase === 'recovery'))
+  const phaseResult = gatewayOccupancyScorecard({
+    samples: gatewaySamples,
+    expectedGatewayIds: ['gateway-0', 'gateway-1'],
+    gatewayTelemetry: missingPhase,
+    requiredCrossGatewayMultiplayerRooms: 2,
+    deploymentSha: SHA,
+  })
+  assert.equal(phaseResult.sustained.status, 'unmeasured')
+  assert.ok(phaseResult.sustained.reasons.includes('gateway_telemetry_missing_phase:gateway-1:recovery'))
+
+  const complete = gatewayOccupancyScorecard({
+    samples: gatewaySamples,
+    expectedGatewayIds: ['gateway-0', 'gateway-1'],
+    gatewayTelemetry: completeGatewayTelemetry(),
+    requiredCrossGatewayMultiplayerRooms: 2,
+    deploymentSha: SHA,
+  })
+  assert.equal(complete.status, 'passed')
+  assert.equal(complete.sustained.status, 'passed')
+  assert.equal(complete.sustained.observed.gateways.length, 2)
+})
+
+test('gateway occupancy enforces the 1024 subscription cap and cross-gateway placement', () => {
+  const exactCap = gatewayOccupancyScorecard({
+    samples: [{
+      crossGatewayMultiplayerRooms: 2,
+      gateways: [
+        { gateway: 'gateway-0', rooms: 1024, sockets: 1024 },
+        { gateway: 'gateway-1', rooms: 1024, sockets: 1024 },
+      ],
+    }],
+    expectedGatewayIds: ['gateway-0', 'gateway-1'],
+    gatewayTelemetry: completeGatewayTelemetry({ modify: () => ({
+      openSockets: 1024, roomSubscriptions: 1024,
+    }) }),
+    requiredCrossGatewayMultiplayerRooms: 2,
+    deploymentSha: SHA,
+  })
+  assert.equal(exactCap.status, 'passed')
+  assert.equal(exactCap.sampled.subscriptionCap.observedPeak, 1024)
+
+  const sampleOverCap = gatewayOccupancyScorecard({
+    samples: [{
+      crossGatewayMultiplayerRooms: 2,
+      gateways: [
+        { gateway: 'gateway-0', rooms: 1025, sockets: 1025 },
+        { gateway: 'gateway-1', rooms: 2, sockets: 2 },
+      ],
+    }],
+    expectedGatewayIds: ['gateway-0', 'gateway-1'],
+    gatewayTelemetry: completeGatewayTelemetry(),
+    requiredCrossGatewayMultiplayerRooms: 2,
+    deploymentSha: SHA,
+  })
+  assert.equal(sampleOverCap.sampled.subscriptionCap.status, 'missed')
+  assert.equal(sampleOverCap.status, 'missed')
+
+  const telemetryOverCap = gatewayOccupancyScorecard({
+    samples: gatewaySamples,
+    expectedGatewayIds: ['gateway-0', 'gateway-1'],
+    gatewayTelemetry: completeGatewayTelemetry({ modify: (replicaId) =>
+      replicaId === 'gateway-1' ? { openSockets: 1025, roomSubscriptions: 1025 } : {} }),
+    requiredCrossGatewayMultiplayerRooms: 2,
+    deploymentSha: SHA,
+  })
+  assert.equal(telemetryOverCap.sustained.status, 'missed')
+  assert.ok(telemetryOverCap.sustained.misses.some((miss) => miss.includes('cap_exceeded')))
+  assert.equal(telemetryOverCap.status, 'missed')
+
+  const crossMissed = gatewayOccupancyScorecard({
+    samples: [{ ...gatewaySamples[0], crossGatewayMultiplayerRooms: 1 }],
+    expectedGatewayIds: ['gateway-0', 'gateway-1'],
+    gatewayTelemetry: completeGatewayTelemetry(),
+    requiredCrossGatewayMultiplayerRooms: 2,
+    deploymentSha: SHA,
+  })
+  assert.equal(crossMissed.sampled.crossGatewayMultiplayerRooms.status, 'missed')
+  assert.equal(crossMissed.status, 'missed')
+
+  const unknownReplica = completeGatewayTelemetry()
+  unknownReplica.samples.push(telemetrySample('gateway-9', 'gateway-9-instance-1', 'paced'))
+  const unknownResult = gatewayOccupancyScorecard({
+    samples: gatewaySamples,
+    expectedGatewayIds: ['gateway-0', 'gateway-1'],
+    gatewayTelemetry: unknownReplica,
+    requiredCrossGatewayMultiplayerRooms: 2,
+    deploymentSha: SHA,
+  })
+  assert.equal(unknownResult.sustained.status, 'unmeasured')
+  assert.equal(unknownResult.status, 'unmeasured')
+})
+
+test('preflight runner captures raw JSON and exact 0/1/2 exit codes without echoing credentials', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'aikp-preflight-runner-'))
+  try {
+    const scriptPath = path.join(temp, 'fake-preflight.mjs')
+    await writeFile(scriptPath, [
+      'const args = process.argv.slice(2)',
+      'const read = (name) => args[args.indexOf(name) + 1]',
+      'const room = read(`--room`)',
+      'const credentialsPresent = Boolean(process.env.STAGING_PREFLIGHT_USERNAME && process.env.STAGING_PREFLIGHT_PASSWORD)',
+      'if (!credentialsPresent) process.exit(3)',
+      'const status = room === `fail-room` ? `failed` : room === `invalid-room` ? `invalid_input` : `passed`',
+      'const report = status === `invalid_input`',
+      '  ? { schemaVersion: 1, status, code: `INVALID_GATEWAY_ORIGIN` }',
+      '  : { schemaVersion: 1, status, revision: room === `mismatch-room` ? `0`.repeat(40) : read(`--revision`), gateways: [',
+      '    { gateway: `A`, origin: read(`--gateway-a`), instance: read(`--instance-a`), status: `passed` },',
+      '    { gateway: `B`, origin: read(`--gateway-b`), instance: read(`--instance-b`), status: status === `failed` ? `failed` : `passed` },',
+      '  ] }',
+      'process.stdout.write(JSON.stringify(report) + String.fromCharCode(10))',
+      'process.exitCode = status === `passed` ? 0 : status === `failed` ? 1 : 2',
+    ].join('\n'))
+    const base = {
+      gatewayA: { origin: 'https://a.staging.example.test', instanceId: 'instance-a' },
+      gatewayB: { origin: 'https://b.staging.example.test', instanceId: 'instance-b' },
+      revision: SHA,
+      credentials: { username: 'preflight_user', password: 'sentinel-password-value' },
+      scriptPath,
+      env: { PATH: process.env.PATH ?? '', SYSTEMROOT: process.env.SYSTEMROOT ?? '' },
+    }
+    const passed = await runStagingPreflight({ ...base, roomId: 'pass-room' })
+    assert.equal(passed.exitCode, 0)
+    assert.equal(passed.report.status, 'passed')
+    assert.equal(passed.rawJson, JSON.stringify(passed.report) + String.fromCharCode(10))
+    assert.ok(!passed.rawJson.includes('sentinel-password-value'))
+
+    const failed = await runStagingPreflight({ ...base, roomId: 'fail-room' })
+    assert.equal(failed.exitCode, 1)
+    assert.equal(failed.report.status, 'failed')
+    assert.equal(failed.report.gateways[1].status, 'failed')
+
+    const invalid = await runStagingPreflight({ ...base, roomId: 'invalid-room' })
+    assert.equal(invalid.exitCode, 2)
+    assert.equal(invalid.report.status, 'invalid_input')
+
+    await assert.rejects(runStagingPreflight({ ...base, roomId: 'mismatch-room' }),
+      (error) => error instanceof PreflightRunError && error.code === 'PREFLIGHT_REPORT_MISMATCH')
+    await assert.rejects(runStagingPreflight({
+      ...base, gatewayB: { ...base.gatewayB, origin: base.gatewayA.origin }, roomId: 'pass-room',
+    }), (error) => error instanceof PreflightRunError && error.code === 'PREFLIGHT_INPUT_INVALID')
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
+})

@@ -161,3 +161,27 @@ This repository's current generator owns local child processes and communicates 
 Rehearse with distinct gateway and worker replicas on the staging network before seeding the reference workload. Verify access to the intended database and bucket, confirm the planned placements, then run a small deterministic workload with a gateway drain and both worker fault stages. Capture the pending receipt before each worker kill, the higher ownership epoch and completed receipt after recovery, and one committed patch for the staged effect. Keep the paced operation, replica and raw fault measurements in the same report.
 
 Use the reference deployment and workload above for capacity sign-off. A smaller rehearsal and the local generator's reference profile can verify their workload and recovery evidence. Deployment limits, network behavior and the separately approved live BYOK run still need their own measurements.
+
+## Distributed runner placement and lifecycle contract
+
+The target profile of `e2e/staging-load.mjs` remains fail-closed with exit code `3` until the target adapter is enabled explicitly. The default room-worker lease remains 15 seconds and the per-gateway room-subscription cap remains 1,024.
+
+- `e2e/staging/placement.mjs` maps a connected gateway origin to the exact controller replica identity (`replicaId`, `instanceId`, `revision`) from an explicit gateway inventory. Origins must be canonical `http(s)://host[:port]` origins without credentials, paths, queries, or fragments. Duplicate replica IDs, instance IDs, or origins, revision mismatches, and inactive or not-ready replicas fail closed; array position is never replica identity.
+- The placement planner keeps multiplayer peers on different gateways, avoids draining gateways, and enforces the 1,024 room-subscription cap per gateway. When no distinct surviving gateway is available during a drain, `allowSameGatewayPeer: true` records the explicit `SAME_GATEWAY_PEER_DURING_DRAIN` constraint exception with the peer and draining gateway sets instead of silently relaxing placement.
+- `e2e/staging/target-lifecycle.mjs` adapts the lifecycle controller to an HTTPS deployment endpoint: `GET /control/v1/replicas` and `POST /control/v1/actions`. It verifies run ID, deployment SHA, exact replica role, replica ID and instance ID, UTC timestamps, response envelopes, CA trust, HTTP status, body-size bounds, and timeouts. Actions are `drainGateway`, `replaceGateway`, `replaceWorker`, and `stopWorker`; controller-side idempotency by `actionId` is required and conflicting replays fail closed.
+- `gatewayOccupancyScorecard` in `e2e/staging/workload.mjs` checks sampled client-confirmed cross-gateway multiplayer rooms and peak room subscriptions against placement policy. Sustained occupancy is evaluated only from complete per-gateway telemetry covering every expected gateway and the warmup, paced, and recovery phases. Without that telemetry, sustained occupancy remains `unmeasured`; sampled checks alone cannot pass capacity acceptance.
+- `e2e/staging/preflight-runner.mjs` runs the standalone two-gateway preflight in a child process, injects synthetic credentials only through child environment variables, preserves the raw JSON output, and validates exit codes 0, 1, and 2. It does not operate the controller; pair it with lifecycle records and explicit gateway instance identities.
+
+### Local HTTPS/WSS placement fixture
+
+Run the single-machine placement rehearsal with a local Docker context, OpenSSL (or the default Git for Windows path; set `AIKP_OPENSSL` to override), Node 24, and installed dependencies:
+
+```powershell
+$output = Join-Path $env:TEMP ('aikp-target-placement-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+node e2e/staging/target-placement-local.mjs --output $output
+$LASTEXITCODE
+```
+
+The fixture creates a disposable loopback PostgreSQL 16 container, a temporary CA, two gateway processes, one room worker, two rooms with four WebSocket clients, and a mock Keeper preload. It exercises real HTTPS and WSS through loopback TLS edges and a loopback HTTPS controller implementing the replica and action endpoints. It places peers on opposite gateways, runs preflight with both up (exit `0`), drains `gateway-1`, verifies its two sockets close while the two on `gateway-0` remain open, runs preflight while B is down (exit `1`, B `http_readiness`), reconnects the affected clients to surviving `gateway-0` with the explicit same-gateway peer exception, replaces `gateway-1` with a new instance on the same public origin, reconnects those clients back to the new `gateway-1`, verifies final occupancy, reruns preflight (exit `0`), samples RSS, event-loop p99, and Keeper pressure, and verifies cleanup.
+
+The output directory contains `verification.json`, `telemetry.json`, and the three raw `preflight-*.json` files. The fixture scans artifacts for secret leakage, removes its own PostgreSQL container and temporary scratch directory, and exits nonzero if any assertion, cleanup proof, or secret scan fails. This is a placement and service-discovery rehearsal, not a capacity test: sustained gateway occupancy remains `unmeasured`, and no target or live provider is contacted.
