@@ -96,3 +96,16 @@ The staging controller owns lifecycle actions. Give the traffic generator the ad
 | Collect per-replica telemetry | Sample RSS and event-loop delay by replica. Capture room queue age and Keeper admission pressure. When configured, the worker's token-protected `GET /health/keeper` is on its loopback metrics port. Collect PostgreSQL pool occupancy, lock waits, CPU and I/O, object-store latency, and generator send timing. |
 
 The local launcher samples process telemetry through the existing synthetic IPC channel. The standalone preflight does not operate the staging controller. Use the [staging workload and acceptance budgets](scale-out-staging.md) for capacity, fault recovery, and separately approved live BYOK acceptance.
+
+## Programmatic runner and local TLS placement fixture
+
+`runStagingPreflight` in `e2e/staging/preflight-runner.mjs` starts `e2e/staging-preflight.mjs` as a separate child process. Synthetic credentials are passed only through the child environment as `STAGING_PREFLIGHT_USERNAME` and `STAGING_PREFLIGHT_PASSWORD`; `caPath`, when supplied, becomes `NODE_EXTRA_CA_CERTS` for that child. The result preserves the child's raw stdout JSON as `rawJson` and returns the exact `exitCode` (0 passed, 1 failed, 2 invalid input), status, duration, and stderr byte count. Exit codes outside 0, 1, and 2, mismatched report metadata, oversized output, timeouts, and invalid inputs fail closed; credentials are never returned in the result. For exit codes 0 and 1 it requires the matching `roomId` and `revision`, exactly one `A` and one `B` gateway entry with matching origin/instance and internally consistent pass/fail status, and a `crossGatewaySubscription` status and failure details consistent with the report and exit code.
+
+```powershell
+$output = Join-Path $env:TEMP ('aikp-target-placement-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+node e2e/staging/target-placement-local.mjs --output $output
+```
+
+The placement fixture runs the wrapper against temporary CA-signed `https://127.0.0.1` and `wss://127.0.0.1` origins backed by two local gateway processes, one room worker, a disposable loopback PostgreSQL 16 container, and a loopback HTTPS lifecycle controller adapter. It expects preflight exit codes `0`, `1`, and `0` for both gateways up, gateway B drained, and gateway B replaced, and checks that each connected origin resolves to the exact controller replica and instance identity.
+
+Use a new output directory. The fixture writes `verification.json`, `telemetry.json`, and the raw `preflight-both-up.json`, `preflight-gateway-b-down.json`, and `preflight-after-replace.json` files. It removes its own container and scratch directory and exits nonzero if a check, cleanup proof, or secret scan fails. It uses synthetic accounts and a mock Keeper; it does not exercise capacity, real providers, live BYOK, or production deployment.
