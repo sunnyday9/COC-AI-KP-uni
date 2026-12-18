@@ -1,11 +1,10 @@
 // Synthetic shared-deployment load. See docs/scale-out-staging.md.
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { createServer } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { monitorEventLoopDelay } from 'node:perf_hooks'
@@ -20,11 +19,11 @@ import { observePacedActions, PACED_OBSERVATION_GRACE_MS, recordActionDelivery }
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
 import { loadTargetManifest, TargetManifestError } from './staging/target-manifest.mjs'
 import { selectWorkerFaultTarget } from './staging/worker-fault-target.mjs'
-import {
-  createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
+import { createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
   occupancy, pacedActionFailureCounts, referenceOccupancy, referencePacing, referenceScorecard,
   summarizeClientWave, summarizeOccupancy,
 } from './staging/workload.mjs'
+import { createLocalLifecycleController } from './staging/lifecycle.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const profile = process.env.STAGING_PROFILE ?? 'local'
@@ -140,6 +139,10 @@ const report = {
     dependencies: 'Dedicated synthetic PostgreSQL database and S3 bucket, deterministic Keeper, real preparation pipeline',
   },
 }
+const runId = 'local-' + randomBytes(8).toString('hex')
+const runContext = Object.freeze({ runId, deploymentSha: report.revision, startedAt: report.started })
+report.runId = runId
+report.deploymentSha = report.revision
 const loop = monitorEventLoopDelay({ resolution: 20 })
 const runCancellation = new AbortController()
 const scheduledCallbacks = new Map()
@@ -179,90 +182,86 @@ async function batches(list, size, run) {
   }
 }
 
-async function port() {
-  const probe = createServer().listen(0, '127.0.0.1')
-  await once(probe, 'listening')
-  const n = probe.address().port
-  await new Promise((resolve) => probe.close(resolve))
-  return n
+let actionSequence = 0
+const nextActionId = (operation, target) => operation + '-' + target + '-' + (++actionSequence)
+
+const localRuntime = {
+  async prepareProcess({ role, index, port: p }) {
+    const entry = path.join(root, role === 'prep' ? 'server/src/workers/storyPreparation.ts' : 'server/src/app.ts')
+    const processDirectory = path.join(temp, role + index)
+    await mkdir(processDirectory, { recursive: true })
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(path|systemroot|windir|temp|tmp|userprofile|appdata|localappdata|homedrive|homepath|home|comspec)$/i.test(key)))
+    Object.assign(env, {
+      NODE_ENV: 'production', DOTENV_CONFIG_PATH: path.join(temp, 'no-env-file'),
+      PORT: String(p), DEPLOYMENT_MODE: 'shared-accounts', ROOM_RUNTIME: role === 'prep' ? 'direct' : role,
+      ENABLE_SHARED_ROOMS: '1', ENABLE_ROOM_WORKER_FAILOVER: '1', ROOM_WORKER_LEASE_MS: String(config.leaseMs),
+      STORY_PREPARATION_ENABLED: '1', DATABASE_URL: postgres.href,
+      PGAPPNAME: 'staging-' + role + '-' + index, PG_POOL_MAX: String(config.pgPoolMax),
+      STORY_S3_REGION: objectStore.region, STORY_S3_BUCKET: objectStore.bucket, STORY_S3_ENDPOINT: endpoint.href,
+      STORY_S3_FORCE_PATH_STYLE: 'true', AWS_EC2_METADATA_DISABLED: 'true',
+      AWS_ACCESS_KEY_ID: objectStore.credentials.accessKeyId, AWS_SECRET_ACCESS_KEY: objectStore.credentials.secretAccessKey,
+      AWS_SESSION_TOKEN: objectStore.credentials.sessionToken,
+      JWT_SECRET: secret, MOCK_AI: '1', AIKP_SYNTHETIC_CHILD: '1', AIKP_FIXTURE_SEED: String(config.seed),
+      DATA_DIR: path.join(temp, role + index, 'data'), RAG_DATA_DIR: path.join(temp, role + index, 'rag'),
+      DOSSIER_DATA_DIR: path.join(temp, role + index, 'dossiers'), UPLOADS_DIR: path.join(temp, role + index, 'uploads'),
+      MODELS_DIR: path.join(temp, role + index, 'models'),
+      KP_CHUNK_STREAM: '0', KP_WIRE_SAMPLING: '0',
+      KP_METRICS_TOKEN: metricsToken, KP_METRICS_PORT: role === 'worker' ? String(p) : undefined,
+    })
+    return {
+      command: process.execPath,
+      args: ['--import', tsxLoader, '--import', keeperFixture, entry],
+      options: { cwd: processDirectory, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
+    }
+  },
+  onProcess(record) {
+    children.add(record)
+    record.child.on('message', (message) => {
+      if (message?.type === 'sample') {
+        const { type, ...measurements } = message
+        samples.push({
+          t: performance.now(), phase: trafficStarted ? 'mixed' : 'setup',
+          role: record.role, index: record.index, ...measurements,
+        })
+      }
+      if (message?.type === 'fault') record.fault.set(message.id, message.stage)
+      if (message?.type === 'worker-identity') record.roomWorkerId = message.roomWorkerId
+      if (message?.type === 'provider') provider.push({ ...message, worker: record.index })
+    })
+  },
 }
+const lifecycle = createLocalLifecycleController({ config, runContext, localRuntime })
 
 async function start(role, index, priorPort) {
   runCancellation.signal.throwIfAborted()
-  const p = priorPort ?? await port()
-  const entry = path.join(root, role === 'prep' ? 'server/src/workers/storyPreparation.ts' : 'server/src/app.ts')
-  const processDirectory = path.join(temp, role + index)
-  await mkdir(processDirectory, { recursive: true })
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(path|systemroot|windir|temp|tmp|userprofile|appdata|localappdata|homedrive|homepath|home|comspec)$/i.test(key)))
-  Object.assign(env, {
-    NODE_ENV: 'production', DOTENV_CONFIG_PATH: path.join(temp, 'no-env-file'),
-    PORT: String(p), DEPLOYMENT_MODE: 'shared-accounts', ROOM_RUNTIME: role === 'prep' ? 'direct' : role,
-    ENABLE_SHARED_ROOMS: '1', ENABLE_ROOM_WORKER_FAILOVER: '1', ROOM_WORKER_LEASE_MS: String(config.leaseMs),
-    STORY_PREPARATION_ENABLED: '1', DATABASE_URL: postgres.href,
-    PGAPPNAME: 'staging-' + role + '-' + index, PG_POOL_MAX: String(config.pgPoolMax),
-    STORY_S3_REGION: objectStore.region, STORY_S3_BUCKET: objectStore.bucket, STORY_S3_ENDPOINT: endpoint.href,
-    STORY_S3_FORCE_PATH_STYLE: 'true', AWS_EC2_METADATA_DISABLED: 'true',
-    AWS_ACCESS_KEY_ID: objectStore.credentials.accessKeyId, AWS_SECRET_ACCESS_KEY: objectStore.credentials.secretAccessKey,
-    AWS_SESSION_TOKEN: objectStore.credentials.sessionToken,
-    JWT_SECRET: secret, MOCK_AI: '1', AIKP_SYNTHETIC_CHILD: '1', AIKP_FIXTURE_SEED: String(config.seed),
-    DATA_DIR: path.join(temp, role + index, 'data'), RAG_DATA_DIR: path.join(temp, role + index, 'rag'),
-    DOSSIER_DATA_DIR: path.join(temp, role + index, 'dossiers'), UPLOADS_DIR: path.join(temp, role + index, 'uploads'),
-    MODELS_DIR: path.join(temp, role + index, 'models'),
-    KP_CHUNK_STREAM: '0', KP_WIRE_SAMPLING: '0',
-    KP_METRICS_TOKEN: metricsToken, KP_METRICS_PORT: role === 'worker' ? String(p) : undefined,
-  })
-  runCancellation.signal.throwIfAborted()
-  const child = spawn(process.execPath, ['--import', tsxLoader, '--import', keeperFixture, entry], {
-    cwd: processDirectory, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-  })
-  const processRecord = { role, index, p, child, base: 'http://127.0.0.1:' + p, active: true, fault: new Map() }
-  children.add(processRecord)
-  let diagnostic = ''
-  child.on('error', (error) => { processRecord.startError = errorTag(error) })
-  child.on('exit', () => { processRecord.active = false })
-  child.stdout.on('data', (chunk) => {
-    if (role === 'worker' && String(chunk).includes('Room worker ready')) processRecord.ready = true
-  })
-  child.stderr.on('data', (chunk) => { diagnostic = (diagnostic + String(chunk)).slice(-6000) })
-  child.on('message', (message) => {
-    if (role === 'prep' && message.type === 'preparation-ready') processRecord.ready = true
-    if (message.type === 'sample') {
-      const { type, ...measurements } = message
-      samples.push({ t: performance.now(), phase: trafficStarted ? 'mixed' : 'setup', role, index, ...measurements })
-    }
-    if (message.type === 'fault') processRecord.fault.set(message.id, message.stage)
-    if (message.type === 'worker-identity') processRecord.roomWorkerId = message.roomWorkerId
-    if (message.type === 'provider') provider.push({ ...message, worker: index })
-  })
   try {
-    await until(async () => {
-      if (!processRecord.active || processRecord.startError) return false
-      if (role === 'worker') return processRecord.ready && processRecord.roomWorkerId
-      if (role === 'prep') return processRecord.ready
-      const ready = await fetch(processRecord.base + '/health/ready', {
-        signal: AbortSignal.any([runCancellation.signal, AbortSignal.timeout(1000)]),
-      }).catch(() => null)
-      return ready?.ok
-    }, 30000, role + '_startup')
-    processRecord.ready = true
-    return processRecord
+    return await lifecycle.startReplica({
+      role, index, port: priorPort,
+      actionId: nextActionId('start', role + '-' + index),
+      signal: runCancellation.signal,
+    })
   } catch (error) {
     // Report only recognized error classes, never raw driver errors or credentials.
+    const diagnostic = error?.localProcess?.diagnostic ?? ''
     const recognized = diagnostic.match(/\b(?:ERR_[A-Z0-9_]+|[A-Za-z]+Error)\b|PostgreSQL operation failed \([A-Z0-9]{5}\)/g)
-    setup.push({ role, index, failure: errorTag(error), diagnostics: [...new Set(recognized)] })
+    setup.push({ role, index, failure: errorTag(error), diagnostics: [...new Set(recognized ?? [])] })
+    if (error?.code === 'LIFECYCLE_ABORTED' && runCancellation.signal.aborted) {
+      throw runCancellation.signal.reason ?? error
+    }
     throw error
   }
 }
 
-async function stop(processRecord, signal = 'SIGTERM') {
+async function stop(processRecord, killSignal = 'SIGTERM') {
   if (!processRecord.active) return
-  const exited = once(processRecord.child, 'exit')
-  processRecord.child.kill(signal)
-  const limit = wait(5000, null, { ref: false })
-  if (await Promise.race([exited, limit]) === null && processRecord.active) {
-    processRecord.child.kill('SIGKILL')
-    await exited
-  }
+  return lifecycle.stopWorker({
+    replicaId: processRecord.replicaId,
+    instanceId: processRecord.roomWorkerId ?? processRecord.instanceId,
+    expectedRevision: runContext.deploymentSha,
+    actionId: nextActionId('stop', processRecord.replicaId),
+    killSignal,
+    signal: runCancellation.signal,
+  })
 }
 
 function request(gateway, route, id, options = {}) {
@@ -686,15 +685,22 @@ async function restartGateway() {
   dead.draining = true
   const recovery = report.gatewayFailure = {
     gateway: dead.index, affected: affected.length, membersBefore: membersBefore.length, startedSinceMixedMs: started - trafficStarted,
+    replicaId: dead.replicaId, previousInstanceId: dead.instanceId, previousRevision: dead.revision,
   }
   for (const person of affected) person.socket.gatewayFailure = true
   // Signal handlers can be exercised without Windows' forced signal emulation.
-  dead.child.send('drain')
-  await until(() => !dead.active, 8000, 'gateway_drain_timeout')
+  const drainRecord = await lifecycle.drainGateway({
+    replicaId: dead.replicaId, actionId: nextActionId('drain', dead.replicaId), reason: 'gateway_restart',
+    signal: runCancellation.signal,
+  })
   const survivors = activeGateways().map((gate) => gate.index)
   await batches(affected, config.joinConcurrency, (person) =>
     reconnect(person, survivors[(person.id - 1) % survivors.length], 'gateway_restart', started))
-  gates[0] = await start('gateway', dead.index, dead.p)
+  const replaceRecord = await lifecycle.replaceGateway({
+    replicaId: dead.replicaId, previousInstanceId: dead.instanceId,
+    actionId: nextActionId('replace', dead.replicaId), signal: runCancellation.signal,
+  })
+  gates[0] = lifecycle.getLocalProcess(dead.replicaId)
   const ready = performance.now()
   recovery.replacementReadyMs = ready - started
   recovery.replacementReadySinceMixedMs = ready - trafficStarted
@@ -703,6 +709,10 @@ async function restartGateway() {
     membersAfter: membersAfter.length,
     membershipPreserved: JSON.stringify(membersBefore) === JSON.stringify(membersAfter),
     restartAfterRejoin: true, exitCode: dead.child.exitCode,
+    nextInstanceId: replaceRecord.nextInstanceId, nextRevision: replaceRecord.nextRevision,
+    drainActionId: drainRecord.actionId, replaceActionId: replaceRecord.actionId,
+    exitedAt: drainRecord.exitedAt, readyAt: replaceRecord.readyAt,
+    lifecycle: { drain: drainRecord, replace: replaceRecord },
   })
 }
 
@@ -712,7 +722,10 @@ async function restartRoomWorkers() {
   report.workerFailures = results
   for (const [slot, dead] of workers.entries()) {
     const stage = slot % 2 === 0 ? 'ack' : 'effect'
-    const result = { stage, workerSlot: slot, workerId: dead.roomWorkerId }
+    const result = {
+      stage, workerSlot: slot, workerId: dead.roomWorkerId,
+      replicaId: dead.replicaId, previousInstanceId: dead.instanceId, previousRevision: dead.revision,
+    }
     results.push(result)
     let action
     try {
@@ -751,7 +764,15 @@ async function restartRoomWorkers() {
       result.previousEpoch = Number(before.rows[0].worker_epoch)
       const kill = performance.now()
       result.killedSinceMixedMs = kill - trafficStarted
-      await stop(dead, 'SIGKILL')
+      const stopRecord = await lifecycle.stopWorker({
+        replicaId: dead.replicaId, instanceId: dead.roomWorkerId, expectedRevision: runContext.deploymentSha,
+        actionId: nextActionId('stop', dead.replicaId), killSignal: 'SIGKILL', signal: runCancellation.signal,
+      })
+      result.stopActionId = stopRecord.actionId
+      result.exitedAt = stopRecord.exitedAt
+      result.stopSignal = stopRecord.signal
+      result.stopExitCode = stopRecord.exitCode
+      result.lifecycle = { stop: stopRecord }
       const other = activeGateways().find((gate) => gate.index !== result.originalGateway)
       if (other) await reconnect(victim, other.index, 'worker_failover', kill)
       else await reconnect(victim, victim.gateway, 'worker_failover', kill)
@@ -767,9 +788,18 @@ async function restartRoomWorkers() {
       result.replayedReceipt = replay?.status
       result.replayGateway = replay?.gateway
       result.resentElsewhere = replay !== undefined && replay.gateway !== result.originalGateway
-      workers[slot] = await start('worker', dead.index, dead.p)
+      const replaceRecord = await lifecycle.replaceWorker({
+        replicaId: dead.replicaId, previousInstanceId: dead.instanceId,
+        actionId: nextActionId('replace', dead.replicaId), signal: runCancellation.signal,
+      })
+      workers[slot] = lifecycle.getLocalProcess(dead.replicaId)
       result.replacementWorkerId = workers[slot].roomWorkerId
       result.replacementReadySinceMixedMs = performance.now() - trafficStarted
+      result.nextInstanceId = replaceRecord.nextInstanceId
+      result.nextRevision = replaceRecord.nextRevision
+      result.replaceActionId = replaceRecord.actionId
+      result.replacementReadyAt = replaceRecord.readyAt
+      result.lifecycle.replace = replaceRecord
     } catch (error) {
       runCancellation.signal.throwIfAborted()
       result.failure = errorTag(error)
@@ -1272,6 +1302,9 @@ try {
     ...workload, formats, samples: occupancySamples, scope: report.scope, setupFailure,
   }) }
   report.raw = { setup, imports, catalog, reconnects, actions: [...actions.values()], provider, samples, occupancySamples, failures }
+  report.lifecycle = {
+    schemaVersion: 1, runId, deploymentSha: report.revision, records: lifecycle.listRecords(),
+  }
   loop.disable()
   try {
     await writeFile(output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' })
@@ -1283,7 +1316,7 @@ try {
         person.socket.terminate()
       }
     }
-    await Promise.all([...children].map((entry) => stop(entry, 'SIGKILL')))
+    await lifecycle.close()
     await pool.end()
     s3.destroy()
     await rm(temp, { recursive: true, force: true })
