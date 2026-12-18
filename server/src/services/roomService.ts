@@ -131,6 +131,15 @@ const ROOM_TTL_MS = 30 * 60_000
 const MAX_EVENT_LOG = roomStorage.ROOM_EVENT_WINDOW
 const MAX_CHECKPOINT_KP_CHUNKS = 8
 const MAX_CHECKPOINT_KP_CHUNK_BYTES = 16 * 1024
+const KP_QUEUE_RETRY_BACKOFF_MS = [250, 500, 1_000, 2_000, 5_000] as const
+
+function isQueueFullPressure(error: unknown): error is KeeperPressureError {
+  return error instanceof KeeperPressureError && error.reason === 'queue_full'
+}
+
+function pauseBlocksAutomaticTurns(reason: KpPauseReason | null | undefined): boolean {
+  return !!reason && reason !== 'queue_full'
+}
 
 function selectReplay<T extends { seq: number }>(lastSeq: number, highWater: number, events: readonly T[]): T[] | null {
   if (lastSeq <= 0 || lastSeq > highWater || highWater - lastSeq > MAX_EVENT_LOG) return null
@@ -157,7 +166,8 @@ async function ownerAiSetupIssue(roomId: string, ownerId: number): Promise<strin
 }
 
 function snapshotHasRecoverableTurn(snapshot: Partial<RoomSnapshot>): boolean {
-  return snapshot.phase === 'playing' && !snapshot.kpSetupRequired && !snapshot.kpPauseReason &&
+  return snapshot.phase === 'playing' && !snapshot.kpSetupRequired &&
+    !pauseBlocksAutomaticTurns(snapshot.kpPauseReason) &&
     (snapshotNeedsOpening(snapshot) || (snapshot.pendingTurnMessages?.length ?? 0) > 0)
 }
 
@@ -285,6 +295,9 @@ export class RoomService {
   private shuttingDown = false
   private flushPromise: Promise<void> | null = null
   private openingPromise: Promise<void> | null = null
+  private legacyQueueFullHealed = false
+  private kpQueueRetryTimer: NodeJS.Timeout | null = null
+  private kpQueueRetryAttempt = 0
 
   constructor(private readonly opts: RoomOptions) {
     this.roomId = opts.roomId
@@ -302,8 +315,10 @@ export class RoomService {
       this.phase = opts.restore.phase ?? 'lobby'
       this.storyId = opts.restore.storyId ?? null
       this.kpSetupRequired = opts.restore.kpSetupRequired === true
-      this.kpPauseReason = opts.restore.kpPauseReason ?? null
-      this.kpRetryAt = opts.restore.kpRetryAt ?? 0
+      const restoredPause = opts.restore.kpPauseReason ?? null
+      this.legacyQueueFullHealed = restoredPause === 'queue_full'
+      this.kpPauseReason = this.legacyQueueFullHealed ? null : restoredPause
+      this.kpRetryAt = this.kpPauseReason ? opts.restore.kpRetryAt ?? 0 : 0
       this.kpPauseOwnerId = this.kpPauseReason ? opts.restore.kpPauseOwnerId ?? opts.ownerId : undefined
       this.turnBuffer = Array.isArray(opts.restore.pendingTurnMessages)
         ? opts.restore.pendingTurnMessages.filter((entry): entry is PendingTurnMessage =>
@@ -412,11 +427,13 @@ export class RoomService {
 
   /** No turn or client action is in flight, so a worker can hand the room back cleanly. */
   isIdle(): boolean {
-    return !this.turnFlushing && !this.openingInFlight && this.queuedClientActions === 0 && this.turnTimer === null
+    return !this.turnFlushing && !this.openingInFlight && this.queuedClientActions === 0 &&
+      this.turnTimer === null && this.kpQueueRetryTimer === null
   }
 
   prepareShutdownDrain(): void {
     this.shuttingDown = true
+    this.clearKpQueueRetry()
     if (this.turnTimer) {
       clearTimeout(this.turnTimer)
       this.turnTimer = null
@@ -689,7 +706,7 @@ export class RoomService {
    * REST start/绑定角色只写 DB，此处把 storyId/phase/characters map 同步进内存实例，
    * 使 KP 回合拿到剧本上下文、多角色分派拿到角色组。
    */
-  async syncFromDb(): Promise<void> {
+  async syncFromDb(resume = true): Promise<void> {
     const r = await roomStorage.getRoomRow(this.roomId)
     if (!r) return
     const [members, sheets] = await Promise.all([
@@ -718,13 +735,33 @@ export class RoomService {
     if (this.kpPauseOwnerId !== undefined && this.kpPauseOwnerId !== this.ownerId) {
       await this.checkpointKpPressure(null)
     }
-    if (this.phase === 'playing') {
-      void this.refreshOwnerAiSetupStatus().then((ready) => {
-        if (ready && this.turnBuffer.length > 0) this.startBufferedTurn()
+    if (resume) this.resumePendingWork()
+  }
+
+  /**
+   * Resume durable work only after materialization has registered the room.
+   * Legacy `queue_full` pauses are transient backpressure and self-heal on load.
+   */
+  resumePendingWork(): void {
+    if (this.disposed || this.phase !== 'playing') return
+    if (this.legacyQueueFullHealed) {
+      void withRoomCommand(this.roomId, async () => {
+        if (this.disposed || this.isEnded() || this.kpPauseReason) {
+          this.legacyQueueFullHealed = false
+          return
+        }
+        await this.checkpointKpPressure(null, true)
+        this.legacyQueueFullHealed = false
       }).catch((error) => {
-        logger.warn('room AI setup status persistence failed', { roomId: this.roomId, ownerId: this.ownerId, error: String(error) })
+        logger.warn('room legacy queue pressure cleanup failed', { roomId: this.roomId, error: String(error) })
       })
     }
+    void this.refreshOwnerAiSetupStatus().then((ready) => {
+      if (!ready || this.disposed || this.shuttingDown || this.kpPauseReason || this.kpSetupRequired || this.phase !== 'playing') return
+      if (this.turnBuffer.length > 0) this.startBufferedTurn()
+    }).catch((error) => {
+      logger.warn('room AI setup status persistence failed', { roomId: this.roomId, ownerId: this.ownerId, error: String(error) })
+    })
   }
 
   /** Apply a committed transfer before an older Keeper turn can publish new effects. */
@@ -870,7 +907,7 @@ export class RoomService {
   }
 
   private scheduleBufferedTurn(): void {
-    if (this.disposed || this.shuttingDown) return
+    if (this.disposed || this.shuttingDown || this.kpQueueRetryTimer) return
     if (this.turnWindowMs <= 0) {
       this.startBufferedTurn()
       return
@@ -889,6 +926,27 @@ export class RoomService {
     void this.flushTurn().catch((error: unknown) => {
       logger.warn('room turn interrupted', { roomId: this.roomId, error: String(error) })
     })
+  }
+
+  private clearKpQueueRetry(): void {
+    if (!this.kpQueueRetryTimer) return
+    clearTimeout(this.kpQueueRetryTimer)
+    this.kpQueueRetryTimer = null
+  }
+
+  private scheduleKpQueueRetry(): void {
+    if (this.disposed || this.shuttingDown || this.kpQueueRetryTimer) return
+    const attempt = Math.min(this.kpQueueRetryAttempt, KP_QUEUE_RETRY_BACKOFF_MS.length - 1)
+    const delayMs = KP_QUEUE_RETRY_BACKOFF_MS[attempt]!
+    this.kpQueueRetryAttempt = attempt + 1
+    this.kpQueueRetryTimer = setTimeout(() => {
+      this.kpQueueRetryTimer = null
+      if (this.disposed || this.shuttingDown || this.kpPauseReason || this.kpSetupRequired || this.phase !== 'playing') return
+      if (this.openingInFlight) return
+      this.beginOpeningIfPending()
+      if (!this.openingInFlight && this.turnBuffer.length > 0) this.startBufferedTurn()
+    }, delayMs)
+    this.kpQueueRetryTimer.unref?.()
   }
 
   private async takePlayerTurnBatch(ownershipVersion: number): Promise<{ batch: PendingTurnMessage[]; history: Message[] }> {
@@ -976,10 +1034,14 @@ export class RoomService {
   }
 
   /** Persist a pause against the account whose Keeper settings produced it. */
-  private async checkpointKpPressure(pause: KeeperPressureError | null): Promise<void> {
+  private async checkpointKpPressure(pause: KeeperPressureError | null, force = false): Promise<void> {
     const reason = pause?.reason ?? null
     const retryAt = pause?.retryAt ?? 0
-    if (reason === this.kpPauseReason && retryAt === this.kpRetryAt) return
+    if (!force && reason === this.kpPauseReason && retryAt === this.kpRetryAt) return
+    if (pause) {
+      this.clearKpQueueRetry()
+      this.kpQueueRetryAttempt = 0
+    }
     const snapshot = this.snapshot()
     snapshot.kpPauseReason = reason
     snapshot.kpRetryAt = retryAt
@@ -1008,7 +1070,7 @@ export class RoomService {
     if (signal.aborted && error === signal.reason) return true
     const pause = error instanceof KeeperPressureError ? error
       : error instanceof DOMException && error.name === 'TimeoutError' ? new KeeperPressureError('timeout') : null
-    if (!pause) return false
+    if (!pause || pause.reason === 'queue_full') return false
     await this.setKpPressure(pause, ownershipVersion)
     return true
   }
@@ -1023,6 +1085,11 @@ export class RoomService {
     }
     if (this.turnBuffer.length === 0) return
 
+    if (this.turnTimer) {
+      clearTimeout(this.turnTimer)
+      this.turnTimer = null
+    }
+    this.clearKpQueueRetry()
     this.turnFlushing = true
     const run = this.executeFlushTurn().finally(() => {
       if (this.flushPromise === run) this.flushPromise = null
@@ -1035,6 +1102,7 @@ export class RoomService {
     let release: (() => void) | null = null
     let interrupted = false
     let blockedOnStory = false
+    let blockedOnCapacity = false
     const turnOwnerId = this.ownerId
     const turnOwnershipVersion = this.ownershipVersion
     const signal = AbortSignal.any([this.lifetime.signal, this.ownerLifetime.signal])
@@ -1051,6 +1119,7 @@ export class RoomService {
       if (signal.aborted) return
       const reserved = await this.reserveKeeper(turnOwnerId, signal)
       if (!reserved) return
+      this.kpQueueRetryAttempt = 0
       const { execution } = reserved
       release = reserved.release
       if (signal.aborted || this.isEnded()) return
@@ -1122,10 +1191,12 @@ export class RoomService {
       blockedOnStory = error instanceof RoomStoryUnavailableError
       release?.()
       release = null
-      if (!await this.pauseOnKeeperPressure(error, turnOwnershipVersion, signal)) throw error
+      if (isQueueFullPressure(error)) blockedOnCapacity = true
+      else if (!await this.pauseOnKeeperPressure(error, turnOwnershipVersion, signal)) throw error
     } finally {
       release?.()
       this.turnFlushing = false
+      if (!blockedOnCapacity) this.kpQueueRetryAttempt = 0
       if (!this.disposed && this.activeTurnBatch.length > 0) {
         this.turnBuffer = [...this.activeTurnBatch, ...this.turnBuffer]
         this.activeTurnBatch = []
@@ -1135,6 +1206,10 @@ export class RoomService {
       }
       if (this.disposed || this.isEnded()) {
         this.turnBuffer = []
+      } else if (blockedOnCapacity) {
+        if (!this.shuttingDown && !this.kpPauseReason && !this.kpSetupRequired && this.turnBuffer.length > 0) {
+          this.scheduleKpQueueRetry()
+        }
       } else if (!this.shuttingDown && !blockedOnStory && !this.kpPauseReason && !this.kpSetupRequired && this.turnBuffer.length > 0) {
         // Messages arriving while a healthy turn is running are flushed next.
         if (!interrupted && this.turnWindowMs <= 0) {
@@ -1153,6 +1228,8 @@ export class RoomService {
 
   /** 清理回合窗口状态（房间回收时）。 */
   private clearTurnWindow(): void {
+    this.clearKpQueueRetry()
+    this.kpQueueRetryAttempt = 0
     if (this.turnTimer) {
       clearTimeout(this.turnTimer)
       this.turnTimer = null
@@ -1659,6 +1736,7 @@ export class RoomService {
   beginOpeningIfPending(): void {
     if (this.disposed || this.shuttingDown || this.kpPauseReason || this.openingStarted || this.openingCheckpointed || this.openingInFlight || this.turnFlushing || this.phase !== 'playing' ||
         (!this.openingRequired && (this.hasNarrative || this.messages.some(isNarrative)))) return
+    this.clearKpQueueRetry()
     this.openingStarted = true
     this.openingInFlight = true
     const run = this.runOpeningTurn().finally(() => {
@@ -1676,6 +1754,7 @@ export class RoomService {
   private async runOpeningTurn(): Promise<void> {
     let release: (() => void) | null = null
     let retryOpening = false
+    let blockedOnCapacity = false
     const turnOwnershipVersion = this.ownershipVersion
     const turnOwnerId = this.ownerId
     const signal = AbortSignal.any([this.lifetime.signal, this.ownerLifetime.signal])
@@ -1695,6 +1774,7 @@ export class RoomService {
         retryOpening = !this.disposed
         return
       }
+      this.kpQueueRetryAttempt = 0
       const { execution } = reserved
       release = reserved.release
       signal.throwIfAborted()
@@ -1747,22 +1827,32 @@ export class RoomService {
     } catch (err) {
       release?.()
       release = null
-      if (await this.pauseOnKeeperPressure(err, turnOwnershipVersion, signal)) {
+      if (isQueueFullPressure(err)) {
+        blockedOnCapacity = true
+        this.openingStarted = false
+        retryOpening = false
+      } else if (await this.pauseOnKeeperPressure(err, turnOwnershipVersion, signal)) {
         this.openingStarted = false
         retryOpening = signal.aborted && !this.disposed
         return
+      } else {
+        // A staged opening whose checkpoint failed has not been published.
+        // Leave it eligible for the next explicit retry or join.
+        if (SHARED_ROOMS_ENABLED || getRoom(this.roomId) === this) this.openingStarted = false
+        // opening 失败不阻塞（ADR-0002）——保留可见日志（此前全吞难排查）
+        logger.warn('room opening turn failed', { roomId: this.roomId, ownerId: this.ownerId, error: err instanceof Error ? err.message : String(err) })
       }
-      // A staged opening whose checkpoint failed has not been published.
-      // Leave it eligible for the next explicit retry or join.
-      if (SHARED_ROOMS_ENABLED || getRoom(this.roomId) === this) this.openingStarted = false
-      // opening 失败不阻塞（ADR-0002）——保留可见日志（此前全吞难排查）
-      logger.warn('room opening turn failed', { roomId: this.roomId, ownerId: this.ownerId, error: err instanceof Error ? err.message : String(err) })
     } finally {
       release?.()
       this.openingInFlight = false
-      if (retryOpening && !this.kpSetupRequired && !this.shuttingDown) this.beginOpeningIfPending()
-      if (!this.shuttingDown && this.turnBuffer.length > 0 && !this.kpPauseReason && !this.kpSetupRequired && !this.turnTimer) {
-        this.startBufferedTurn()
+      if (!blockedOnCapacity) this.kpQueueRetryAttempt = 0
+      if (blockedOnCapacity) {
+        if (!this.disposed && !this.shuttingDown && !this.kpPauseReason && !this.kpSetupRequired) this.scheduleKpQueueRetry()
+      } else {
+        if (retryOpening && !this.kpSetupRequired && !this.shuttingDown) this.beginOpeningIfPending()
+        if (!this.shuttingDown && this.turnBuffer.length > 0 && !this.kpPauseReason && !this.kpSetupRequired && !this.turnTimer && !this.kpQueueRetryTimer) {
+          this.startBufferedTurn()
+        }
       }
     }
   }
@@ -2041,7 +2131,7 @@ async function materializeRoom(
     room = new RoomService({ roomId, ownerId: r?.owner_id ?? ownerId, ownerName: (r ? await roomStorage.usernameOf(r.owner_id) : null) ?? ownerName, storyId: typeof r?.story_id === 'string' ? r.story_id : storyId, storyOwnerId: r?.story_owner_id ?? (typeof r?.story_id === 'string' ? r.owner_id : null), restore, workerLease })
     // 对账（ADR-0001）：物化即列优先同步——列（story_id/phase）已入 restore，
     // 绑定角色组从 DB 装载（createSoloRoom 先绑后 join、TTL 回收重进都依赖此步）。
-    try { await room.syncFromDb() } catch (error) {
+    try { await room.syncFromDb(false) } catch (error) {
       room.dispose()
       if (workerLease) await roomStorage.releaseRoomLease(roomId, workerLease).catch(() => {})
       throw error
@@ -2052,6 +2142,7 @@ async function materializeRoom(
       throw new roomStorage.RoomWorkerBusyError()
     }
     roomRegistry.set(roomId, room)
+    room.resumePendingWork()
   }
   return room
 }

@@ -51,7 +51,8 @@ const commandHandlers = {
     if (!room) return null
     room.assertWorkerOwnsRoom()
     const snapshot = room.snapshot()
-    const kpTurnPending = snapshot.phase === 'playing' && !snapshot.kpSetupRequired && !snapshot.kpPauseReason &&
+    const kpTurnPending = snapshot.phase === 'playing' && !snapshot.kpSetupRequired &&
+      (!snapshot.kpPauseReason || snapshot.kpPauseReason === 'queue_full') &&
       (snapshot.pendingTurnMessages?.length ?? 0) > 0
     return { snapshot, seq: snapshot.seq, members: room.getMembers(), kpTurnPending }
   },

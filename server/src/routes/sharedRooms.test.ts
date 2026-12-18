@@ -1667,7 +1667,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
       await expect.poll(async () => (await db.query(`
         SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
           AND pid <> pg_backend_pid() AND state = 'idle' AND query_start >= $1
-          AND query LIKE '%RETURNING worker_epoch::text AS epoch%'
+          AND query LIKE '%UPDATE rooms%worker_epoch = worker_epoch + 1%'
       `, [held.rows[0].held_at])).rowCount).toBeGreaterThan(0)
       await db.query(`
         UPDATE rooms SET worker_expires_at = clock_timestamp() - interval '1 second'
@@ -2023,16 +2023,26 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     await fast.socket.waitFor((frame) => frame.payload?.message?.content === 'Independent reply.')
     expect(existsSync(join(root, 'slow-aborted'))).toBe(false)
 
-    await overflow.socket.waitFor((frame) => frame.payload?.path === 'kpPauseReason')
-    expect((await detail(overflow.room.roomId, overflow.token)).state).toMatchObject({
-      kpPauseReason: 'queue_full', pendingTurnMessages: [{ actionId: busy.actionId }],
-    })
-    for (let count = 1; count < 32; count++) await sendAction(overflow, 'Another accepted action')
+    await expect.poll(async () => {
+      const state = (await detail(overflow.room.roomId, overflow.token)).state
+      return { pending: state.pendingTurnMessages?.length, pause: state.kpPauseReason ?? null }
+    }).toEqual({ pending: 1, pause: null })
+    expect(overflow.socket.frames.some((frame) => frame.payload?.path === 'kpPauseReason')).toBe(false)
+    const burstIds: string[] = []
+    for (let count = 1; count < 32; count++) {
+      const actionId = randomUUID()
+      overflow.socket.send({ ...chat(overflow.room.roomId, 'Another accepted action'), actionId })
+      burstIds.push(actionId)
+    }
     const refused = randomUUID()
     overflow.socket.send({ ...chat(overflow.room.roomId, 'Unaccepted overflow action'), actionId: refused })
+    for (const actionId of burstIds) {
+      expect(await overflow.socket.waitFor(isActionResult(actionId))).toMatchObject({ status: 'pending' })
+    }
     expect(await overflow.socket.waitFor(isActionResult(refused))).toMatchObject({ status: 'busy', code: 'room_busy' })
     const fullRoom = (await detail(overflow.room.roomId, overflow.token)).state
     expect(fullRoom.pendingTurnMessages).toHaveLength(32)
+    expect(fullRoom.kpPauseReason).toBeUndefined()
     expect(fullRoom.messages.some((message: { content: string }) => message.content === 'Unaccepted overflow action')).toBe(false)
     await slow.socket.waitFor((frame) => frame.payload?.path === 'kpPauseReason')
     expect(existsSync(join(root, 'slow-aborted'))).toBe(true)
@@ -2044,6 +2054,16 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     expect(slow.socket.frames.some((frame) => frame.payload?.path === `characters.${slow.room.characterId}`)).toBe(false)
     await queued.socket.waitFor((frame) => frame.payload?.message?.content === 'Archive reply.' &&
       frame.seq! > queued.openingSeq)
+    await overflow.socket.waitFor((frame) => frame.payload?.message?.content === 'Archive reply.' &&
+      frame.seq! > overflow.openingSeq)
+    await expect.poll(async () => (await detail(overflow.room.roomId, overflow.token)).state.pendingTurnMessages).toEqual([])
+    const drainedOverflow = (await detail(overflow.room.roomId, overflow.token)).state
+    expect(drainedOverflow.kpPauseReason).toBeUndefined()
+    expect(drainedOverflow.messages.filter((message: { role?: string }) => message.role === 'system')).toEqual([])
+    expect(overflow.socket.frames.some((frame) => frame.payload?.path === 'kpPauseReason')).toBe(false)
+    overflow.socket.send(busy.frame)
+    await expect.poll(() => overflow.socket.frames.filter(isActionResult(busy.actionId)).length).toBe(2)
+    expect(overflow.socket.frames.filter(isActionResult(busy.actionId)).at(-1)).toMatchObject({ status: 'completed' })
 
     await writeFile(join(root, 'allow-slow'), '')
     slow.socket.send({ type: 'room:action', roomId: slow.room.roomId, action: { type: 'retry_kp' } })
@@ -2517,6 +2537,82 @@ it.skipIf(!databaseUrl)('renews matching live epochs in a batch without waiting 
       // Destroying the test connection also unlocks the row on a failed assertion.
       lock.release(true)
     }
+  } finally {
+    vi.unstubAllEnvs()
+    await getPostgresPool().end()
+    vi.resetModules()
+    await database.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`)
+    await database.end()
+  }
+})
+
+it.skipIf(!databaseUrl)('recovers legacy queue_full rows with durable work while leaving permanent pauses hidden', async () => {
+  const schema = 'legacy_' + randomBytes(6).toString('hex')
+  const database = new Pool({ connectionString: databaseUrl })
+  const isolatedUrl = new URL(databaseUrl!)
+  isolatedUrl.searchParams.set('options', `-c search_path=${schema}`)
+  vi.resetModules()
+  vi.stubEnv('DEPLOYMENT_MODE', 'shared-accounts')
+  vi.stubEnv('ENABLE_SHARED_ROOMS', '1')
+  vi.stubEnv('DATABASE_URL', isolatedUrl.toString())
+  vi.stubEnv('ROOM_WORKER_LEASE_MS', '15000')
+  const { getPostgresPool } = await import('../db/postgres.js')
+  const { claimRoomLease, listPendingRoomRecoveries, releaseRoomLease } = await import('../services/roomStorage.js')
+  try {
+    await database.query(`CREATE SCHEMA "${schema}"`)
+    await database.query(`
+      CREATE TABLE "${schema}".rooms (
+        room_id TEXT PRIMARY KEY,
+        owner_id BIGINT NOT NULL,
+        phase TEXT NOT NULL,
+        state TEXT NOT NULL,
+        worker_id UUID,
+        worker_epoch BIGINT NOT NULL DEFAULT 0,
+        worker_expires_at TIMESTAMPTZ,
+        turn_pending BOOLEAN NOT NULL DEFAULT false
+      )
+    `)
+    const rows = [
+      ['legacy_pending', 101, 'playing', { kpPauseReason: 'queue_full', pendingTurnMessages: [{ content: 'queued' }] }, false],
+      ['legacy_opening', 102, 'playing', {
+        kpPauseReason: 'queue_full', pendingTurnMessages: [], storyId: 'story-1',
+        openingRequired: true, openingCheckpointed: false, hasNarrative: false, messages: [],
+      }, false],
+      ['legacy_narrative', 103, 'playing', {
+        kpPauseReason: 'queue_full', pendingTurnMessages: [], storyId: 'story-1',
+        openingRequired: false, openingCheckpointed: false, hasNarrative: false,
+        messages: [{ role: 'player', content: 'already answered' }],
+      }, false],
+      ['legacy_checked', 104, 'playing', {
+        kpPauseReason: 'queue_full', pendingTurnMessages: [], storyId: 'story-1',
+        openingRequired: false, openingCheckpointed: true, hasNarrative: false, messages: [],
+      }, false],
+      ['permanent_timeout', 105, 'playing', { kpPauseReason: 'timeout', pendingTurnMessages: [{ content: 'held' }] }, false],
+      ['pending_flag', 107, 'playing', { pendingTurnMessages: [] }, true],
+    ] as const
+    for (const [roomId, ownerId, phase, state, turnPending] of rows) {
+      await database.query(
+        `INSERT INTO "${schema}".rooms (room_id, owner_id, phase, state, turn_pending) VALUES ($1, $2, $3, $4, $5)`,
+        [roomId, ownerId, phase, JSON.stringify(state), turnPending],
+      )
+    }
+    await database.query(
+      `INSERT INTO "${schema}".rooms (room_id, owner_id, phase, state) VALUES ($1, 106, 'playing', 'not-json')`,
+      ['malformed'],
+    )
+
+    const recoveries = await listPendingRoomRecoveries(50)
+    expect(recoveries.map((entry) => entry.room_id).sort()).toEqual(['legacy_opening', 'legacy_pending', 'pending_flag'])
+    expect(await claimRoomLease('legacy_pending', 999)).toBeUndefined()
+    expect(await claimRoomLease('permanent_timeout', 105)).toBeUndefined()
+    expect(await claimRoomLease('legacy_narrative', 103)).toBeUndefined()
+    expect(await claimRoomLease('legacy_checked', 104)).toBeUndefined()
+    const pendingLease = await claimRoomLease('legacy_pending', 101)
+    const openingLease = await claimRoomLease('legacy_opening', 102)
+    expect(pendingLease).toEqual({ epoch: '1' })
+    expect(openingLease).toEqual({ epoch: '1' })
+    await releaseRoomLease('legacy_pending', pendingLease!)
+    await releaseRoomLease('legacy_opening', openingLease!)
   } finally {
     vi.unstubAllEnvs()
     await getPostgresPool().end()
