@@ -1069,3 +1069,21 @@ test('failed local replacement kills the new child, keeps the old record, and re
   await harness.controller.close()
   await staleView.controller.close()
 })
+
+test('default timeout timers clear when bounded lifecycle operations finish', async () => {
+  const activeTimeouts = () => process.getActiveResourcesInfo().filter((name) => name === 'Timeout').length
+  const before = activeTimeouts()
+  const harness = createLocalHarness({
+    timeouts: {
+      resolveMs: 5_000, readyMs: 5_000, drainMs: 5_000,
+      stopGraceMs: 5_000, stopKillMs: 5_000, cleanupMs: 5_000,
+    },
+  })
+  const gateway = await harness.controller.startReplica({ role: 'gateway', index: 0 })
+  const resolved = await harness.controller.resolveReplica({ replicaId: 'gateway-0' })
+  assert.equal(resolved.instanceId, gateway.instanceId)
+  await harness.controller.drainGateway({ replicaId: 'gateway-0', actionId: 'drain-default-timer-cleanup' })
+  await harness.controller.close()
+  const after = activeTimeouts()
+  assert.ok(after <= before, `leaked timers: before=${before} after=${after}`)
+})
