@@ -3,7 +3,9 @@ import { test } from 'node:test'
 import {
   createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
   occupancy, pacedActionFailureCounts, referenceScorecard, summarizeClientWave, summarizeOccupancy,
+  telemetryScorecard,
 } from './workload.mjs'
+import { TelemetryCollector } from './telemetry.mjs'
 
 const OPEN = 1
 const formats = ['txt', 'docx', 'pdf']
@@ -279,4 +281,150 @@ test('application failures include attempted service errors and unexpected gaps,
     { sent: true, turn: 250 },
   ])
   assert.deepEqual(failures, { offered: 3, failed: 2 })
+})
+
+const telemetryRun = 'workload-telemetry-fixture'
+const telemetrySha = 'd4e7f73edf23d75e57edecc664e4c7cf893d193e'
+const telemetryStart = Date.parse('2026-12-18T00:00:00.000Z')
+const telemetryAt = (seconds) => new Date(telemetryStart + seconds * 1000).toISOString()
+const telemetryPhaseTimes = {
+  setup: [5],
+  warmup: [10, 15, 20, 25, 30, 35, 40],
+  paced: [40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100],
+  recovery: [100, 105, 110, 115, 120, 125, 130],
+}
+
+function completeTelemetrySummary({ modify = (sample) => sample } = {}) {
+  const collector = new TelemetryCollector({
+    runId: telemetryRun, deploymentSha: telemetrySha, startedAt: telemetryAt(0),
+    maxSampleGapMs: 5000, minSustainedGrowthMs: 3000,
+    expectedReplicas: [
+      {
+        replicaId: 'gateway-1', instanceId: 'gateway-1-instance-0', role: 'gateway',
+        revision: telemetrySha, memoryBytes: 1000, cpuMillis: 2000,
+      },
+      {
+        replicaId: 'room-worker-1', instanceId: 'room-worker-1-instance-0', role: 'room-worker',
+        revision: telemetrySha, memoryBytes: 2000, cpuMillis: 4000,
+      },
+    ],
+  })
+  collector.beginPhase('setup', telemetryAt(0))
+  collector.beginPhase('warmup', telemetryAt(10))
+  collector.beginPhase('paced', telemetryAt(40))
+  collector.beginPhase('recovery', telemetryAt(100))
+  collector.endPhase(telemetryAt(130))
+  collector.recordReplacement({
+    actionId: 'gateway-replace-1', runId: telemetryRun, deploymentSha: telemetrySha,
+    operation: 'drain-replace', role: 'gateway', replicaId: 'gateway-1',
+    previousInstanceId: 'gateway-1-instance-0', nextInstanceId: 'gateway-1-instance-1',
+    previousRevision: telemetrySha, nextRevision: telemetrySha,
+    requestedAt: telemetryAt(58), exitedAt: telemetryAt(60), readyAt: telemetryAt(65),
+    outcome: 'succeeded',
+  })
+  const ingest = (sample) => {
+    const changed = modify(sample)
+    if (changed) collector.ingest(changed)
+  }
+  for (const phase of ['setup', 'warmup', 'paced', 'recovery']) {
+    for (const seconds of telemetryPhaseTimes[phase]) {
+      for (const [replicaId, role, memoryBytes, instanceId] of [
+        ['gateway-1', 'gateway', 1000, 'gateway-1-instance-0'],
+        ['room-worker-1', 'room-worker', 2000, 'room-worker-1-instance-0'],
+      ]) {
+        ingest({
+          runId: telemetryRun, deploymentSha: telemetrySha, at: telemetryAt(seconds), phase,
+          source: 'process', role, replicaId,
+          instanceId: replicaId === 'gateway-1' && seconds >= 65 ? 'gateway-1-instance-1' : instanceId,
+          revision: telemetrySha, rssBytes: 500, memoryLimitBytes: memoryBytes,
+          eventLoopP99Ms: 10, cpuUtilization: 0.25, restartCount: 0, oomKilled: false,
+          ...(role === 'room-worker' ? { keeper: { active: 1, pending: 0, queue: {} }, queueOldestMs: 0 } : {}),
+        })
+      }
+      ingest({
+        runId: telemetryRun, deploymentSha: telemetrySha, at: telemetryAt(seconds), phase,
+        source: 'postgres', role: 'postgres', replicaId: 'postgres-primary',
+        connections: 10, serverConnections: 12, maxConnections: 160, lockWaits: 0, ioWaits: 0,
+        pendingCommands: 0, pendingRooms: 0, pendingImports: 0, oldestRegularCommandMs: 0, oldestImportMs: 0,
+        queryLatencyMs: 100, hostCpuPercent: 20, hostIoWaitPercent: 1, hostStorageLatencyMs: 2,
+      })
+      ingest({
+        runId: telemetryRun, deploymentSha: telemetrySha, at: telemetryAt(seconds), phase,
+        source: 'object-storage', role: 'object-storage', replicaId: 'object-storage',
+        kind: 'probe', probeId: 'probe-' + phase + '-' + seconds,
+        putMs: 4, headMs: 2, getMs: 3, deleteMs: 1, bytes: 32, readbackVerified: true, cleaned: true,
+      })
+      ingest({
+        runId: telemetryRun, deploymentSha: telemetrySha, at: telemetryAt(seconds), phase,
+        source: 'object-storage', role: 'object-storage', replicaId: 'object-storage',
+        kind: 'operation', operation: 'put', operationId: 'put-' + phase + '-' + seconds,
+        latencyMs: 5, bytes: 32, verified: true,
+      })
+      ingest({
+        runId: telemetryRun, deploymentSha: telemetrySha, at: telemetryAt(seconds), phase,
+        source: 'object-storage', role: 'object-storage', replicaId: 'object-storage',
+        kind: 'operation', operation: 'get', operationId: 'get-' + phase + '-' + seconds,
+        latencyMs: 4, bytes: 32, verified: true,
+      })
+      ingest({
+        runId: telemetryRun, deploymentSha: telemetrySha, at: telemetryAt(seconds), phase,
+        source: 'generator', role: 'generator', replicaId: 'generator',
+        rssBytes: 300, eventLoopP99Ms: 10, cpuUtilization: 0.5,
+      })
+    }
+  }
+  collector.recordGeneratorRates({ phase: 'paced', offeredPerSecond: 100, achievedPerSecond: 95 })
+  return collector.summarize()
+}
+
+test('telemetry checks are additive and keep deployment acceptance unmeasured', () => {
+  const evidence = referenceEvidence()
+  const missing = telemetryScorecard(undefined)
+  assert.equal(missing.status, 'unmeasured')
+  assert.equal(missing.saturation.status, 'unmeasured')
+
+  const withoutTelemetry = referenceScorecard(evidence).referenceWorkload
+  assert.equal(withoutTelemetry.status, 'passed')
+  assert.equal(withoutTelemetry.saturation.status, 'unmeasured')
+  assert.equal(withoutTelemetry.telemetry.status, 'unmeasured')
+
+  const complete = completeTelemetrySummary()
+  assert.equal(telemetryScorecard(complete).status, 'passed')
+  const withTelemetry = referenceScorecard({ ...evidence, telemetry: complete })
+  assert.equal(withTelemetry.referenceWorkload.status, 'passed')
+  assert.equal(withTelemetry.referenceWorkload.saturation.status, 'passed')
+  assert.equal(withTelemetry.referenceWorkload.telemetry.status, 'passed')
+  assert.equal(withTelemetry.referenceAcceptance.status, 'unmeasured')
+
+  const oom = completeTelemetrySummary({
+    modify: (sample) => sample.source === 'process' && sample.replicaId === 'gateway-1' &&
+      sample.at === telemetryAt(20) ? { ...sample, oomKilled: true } : sample,
+  })
+  const withOom = referenceScorecard({ ...evidence, telemetry: oom })
+  assert.equal(withOom.referenceWorkload.saturation.status, 'missed')
+  assert.equal(withOom.referenceWorkload.telemetry.status, 'missed')
+  assert.equal(withOom.referenceAcceptance.status, 'unmeasured')
+})
+
+test('telemetry scorecard keeps missing sources and phases unmeasured', () => {
+  const complete = completeTelemetrySummary()
+  const noGenerator = completeTelemetrySummary({
+    modify: (sample) => sample.source === 'generator' ? null : sample,
+  })
+  const checks = telemetryScorecard(noGenerator)
+  assert.equal(checks.generator.status, 'unmeasured')
+  assert.equal(checks.status, 'unmeasured')
+
+  const missingHost = completeTelemetrySummary({
+    modify: (sample) => {
+      if (sample.source !== 'postgres') return sample
+      const { hostStorageLatencyMs, ...rest } = sample
+      return rest
+    },
+  })
+  const hostChecks = telemetryScorecard(missingHost)
+  assert.equal(hostChecks.postgresHost.status, 'unmeasured')
+  assert.ok(hostChecks.postgresHost.reasons.some((reason) => reason.includes('hostStorageLatencyMs')))
+  assert.equal(hostChecks.status, 'unmeasured')
+  assert.equal(telemetryScorecard(complete).generator.status, 'passed')
 })
