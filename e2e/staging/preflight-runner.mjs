@@ -13,6 +13,8 @@ const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const SHA_PATTERN = /^[0-9a-f]{40}$/
 const MAX_OUTPUT_BYTES = 1024 * 1024
+const GATEWAY_STATUSES = new Set(['passed', 'failed'])
+const CROSS_GATEWAY_FAILURE_CODES = new Set(['GATEWAY_STEP_FAILED', 'ACCOUNT_MISMATCH'])
 
 export class PreflightRunError extends Error {
   constructor(code, { field = null, exitCode = null, signal = null } = {}) {
@@ -91,6 +93,76 @@ function validateInputs(options) {
   }
 }
 
+function parseGatewayRows(report, exitCode, input) {
+  if (!Array.isArray(report.gateways) || report.gateways.length !== 2) {
+    fail('PREFLIGHT_REPORT_MISMATCH', 'gateways', { exitCode })
+  }
+  const expected = new Map([['A', input.gatewayA], ['B', input.gatewayB]])
+  const seen = new Set()
+  const failedGateways = new Map()
+  for (const gateway of report.gateways) {
+    if (!isPlainObject(gateway) || !expected.has(gateway.gateway) || seen.has(gateway.gateway)) {
+      fail('PREFLIGHT_REPORT_MISMATCH', 'gateways', { exitCode })
+    }
+    seen.add(gateway.gateway)
+    const target = expected.get(gateway.gateway)
+    if (gateway.origin !== target.origin || gateway.instance !== target.instanceId) {
+      fail('PREFLIGHT_REPORT_MISMATCH', `gateways.${gateway.gateway}`, { exitCode })
+    }
+    if (!GATEWAY_STATUSES.has(gateway.status)) {
+      fail('PREFLIGHT_REPORT_MISMATCH', `gateways.${gateway.gateway}.status`, { exitCode })
+    }
+    const failureStep = gateway.failureStep ?? null
+    if (failureStep !== null && (typeof failureStep !== 'string' || !failureStep)) {
+      fail('PREFLIGHT_REPORT_MISMATCH', `gateways.${gateway.gateway}.failureStep`, { exitCode })
+    }
+    if ((gateway.status === 'failed') !== (failureStep !== null)) {
+      fail('PREFLIGHT_REPORT_MISMATCH', `gateways.${gateway.gateway}.status`, { exitCode })
+    }
+    if (gateway.status === 'failed') failedGateways.set(gateway.gateway, failureStep)
+  }
+  return failedGateways
+}
+
+function validateCrossGatewaySubscription(report, exitCode, failedGateways) {
+  const cross = report.crossGatewaySubscription
+  if (!isPlainObject(cross) || !GATEWAY_STATUSES.has(cross.status)) {
+    fail('PREFLIGHT_REPORT_MISMATCH', 'crossGatewaySubscription.status', { exitCode })
+  }
+  if (exitCode === 0) {
+    if (failedGateways.size !== 0) {
+      fail('PREFLIGHT_REPORT_MISMATCH', 'gateways', { exitCode })
+    }
+    if (cross.status !== 'passed' || cross.bothSocketsOpen !== true || cross.sameAccount !== true) {
+      fail('PREFLIGHT_REPORT_MISMATCH', 'crossGatewaySubscription', { exitCode })
+    }
+    return
+  }
+  if (cross.status !== 'failed' || !CROSS_GATEWAY_FAILURE_CODES.has(cross.code)) {
+    fail('PREFLIGHT_REPORT_MISMATCH', 'crossGatewaySubscription', { exitCode })
+  }
+  if (cross.code === 'ACCOUNT_MISMATCH') {
+    if (failedGateways.size !== 0 ||
+        (cross.failedGateways !== undefined &&
+          (!Array.isArray(cross.failedGateways) || cross.failedGateways.length !== 0))) {
+      fail('PREFLIGHT_REPORT_MISMATCH', 'crossGatewaySubscription.failedGateways', { exitCode })
+    }
+    return
+  }
+  const reported = cross.failedGateways
+  if (failedGateways.size === 0 || !Array.isArray(reported) || reported.length !== failedGateways.size) {
+    fail('PREFLIGHT_REPORT_MISMATCH', 'crossGatewaySubscription.failedGateways', { exitCode })
+  }
+  const seen = new Set()
+  for (const entry of reported) {
+    if (!isPlainObject(entry) || !failedGateways.has(entry.gateway) || seen.has(entry.gateway) ||
+        entry.step !== failedGateways.get(entry.gateway)) {
+      fail('PREFLIGHT_REPORT_MISMATCH', 'crossGatewaySubscription.failedGateways', { exitCode })
+    }
+    seen.add(entry.gateway)
+  }
+}
+
 function parseReport(stdout, exitCode, input) {
   let report
   try {
@@ -106,22 +178,14 @@ function parseReport(stdout, exitCode, input) {
     fail('PREFLIGHT_REPORT_MISMATCH', 'status', { exitCode })
   }
   if (exitCode === 0 || exitCode === 1) {
+    if (report.roomId !== input.roomId) {
+      fail('PREFLIGHT_REPORT_MISMATCH', 'roomId', { exitCode })
+    }
     if (report.revision !== input.revision) {
       fail('PREFLIGHT_REPORT_MISMATCH', 'revision', { exitCode })
     }
-    if (!Array.isArray(report.gateways) || report.gateways.length !== 2) {
-      fail('PREFLIGHT_REPORT_MISMATCH', 'gateways', { exitCode })
-    }
-    const expected = new Map([['A', input.gatewayA], ['B', input.gatewayB]])
-    for (const gateway of report.gateways) {
-      if (!isPlainObject(gateway) || !expected.has(gateway.gateway)) {
-        fail('PREFLIGHT_REPORT_MISMATCH', 'gateways', { exitCode })
-      }
-      const target = expected.get(gateway.gateway)
-      if (gateway.origin !== target.origin || gateway.instance !== target.instanceId) {
-        fail('PREFLIGHT_REPORT_MISMATCH', `gateways.${gateway.gateway}`, { exitCode })
-      }
-    }
+    const failedGateways = parseGatewayRows(report, exitCode, input)
+    validateCrossGatewaySubscription(report, exitCode, failedGateways)
   }
   return report
 }

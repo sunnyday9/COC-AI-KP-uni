@@ -416,12 +416,15 @@ test('preflight runner captures raw JSON and exact 0/1/2 exit codes without echo
       'const credentialsPresent = Boolean(process.env.STAGING_PREFLIGHT_USERNAME && process.env.STAGING_PREFLIGHT_PASSWORD)',
       'if (!credentialsPresent) process.exit(3)',
       'const status = room === `fail-room` ? `failed` : room === `invalid-room` ? `invalid_input` : `passed`',
+      'const failed = status === `failed`',
       'const report = status === `invalid_input`',
       '  ? { schemaVersion: 1, status, code: `INVALID_GATEWAY_ORIGIN` }',
-      '  : { schemaVersion: 1, status, revision: room === `mismatch-room` ? `0`.repeat(40) : read(`--revision`), gateways: [',
-      '    { gateway: `A`, origin: read(`--gateway-a`), instance: read(`--instance-a`), status: `passed` },',
-      '    { gateway: `B`, origin: read(`--gateway-b`), instance: read(`--instance-b`), status: status === `failed` ? `failed` : `passed` },',
-      '  ] }',
+      '  : { schemaVersion: 1, status, roomId: room, revision: room === `mismatch-room` ? `0`.repeat(40) : read(`--revision`), identitySource: `operator`, gateways: [',
+      '    { gateway: `A`, origin: read(`--gateway-a`), instance: read(`--instance-a`), steps: [], failureStep: null, status: `passed` },',
+      '    { gateway: `B`, origin: read(`--gateway-b`), instance: read(`--instance-b`), steps: [], failureStep: failed ? `http_readiness` : null, status: failed ? `failed` : `passed` },',
+      '  ], crossGatewaySubscription: failed',
+      '    ? { status: `failed`, code: `GATEWAY_STEP_FAILED`, failedGateways: [{ gateway: `B`, step: `http_readiness` }] }',
+      '    : { status: `passed`, bothSocketsOpen: true, sameAccount: true } }',
       'process.stdout.write(JSON.stringify(report) + String.fromCharCode(10))',
       'process.exitCode = status === `passed` ? 0 : status === `failed` ? 1 : 2',
     ].join('\n'))
@@ -456,4 +459,68 @@ test('preflight runner captures raw JSON and exact 0/1/2 exit codes without echo
   } finally {
     await rm(temp, { recursive: true, force: true })
   }
+})
+
+test('preflight runner rejects inconsistent report metadata and accepts account mismatch', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'aikp-preflight-metadata-'))
+  try {
+    const scriptPath = path.join(temp, 'fake-preflight-metadata.mjs')
+    await writeFile(scriptPath, [
+      'const args = process.argv.slice(2)',
+      'const read = (name) => args[args.indexOf(name) + 1]',
+      'const scenario = read(`--room`)',
+      'const gatewayA = { gateway: `A`, origin: read(`--gateway-a`), instance: read(`--instance-a`), steps: [], failureStep: null, status: `passed` }',
+      'const gatewayB = { gateway: `B`, origin: read(`--gateway-b`), instance: read(`--instance-b`), steps: [], failureStep: null, status: `passed` }',
+      'const report = { schemaVersion: 1, status: `passed`, roomId: scenario, revision: read(`--revision`), identitySource: `operator`, gateways: [gatewayA, gatewayB], crossGatewaySubscription: { status: `passed`, bothSocketsOpen: true, sameAccount: true } }',
+      'let exitCode = 0',
+      'if (scenario === `wrong-room`) report.roomId = `other-room`',
+      'else if (scenario === `dup-gateway`) report.gateways[1] = { ...gatewayA }',
+      'else if (scenario === `gateway-failed-zero`) Object.assign(gatewayB, { status: `failed`, failureStep: `http_readiness` })',
+      'else if (scenario === `cross-failed-zero`) report.crossGatewaySubscription = { status: `failed`, code: `ACCOUNT_MISMATCH`, failedGateways: [] }',
+      'else if (scenario === `missing-gateway-status`) { delete gatewayA.status; delete gatewayB.status }',
+      'else if (scenario === `gateway-step-mismatch`) Object.assign(gatewayB, { status: `failed`, failureStep: null })',
+      'else if (scenario === `cross-details-mismatch`) { report.status = `failed`; report.crossGatewaySubscription.status = `failed`; exitCode = 1; Object.assign(gatewayB, { status: `failed`, failureStep: `http_readiness` }); report.crossGatewaySubscription = { status: `failed`, code: `GATEWAY_STEP_FAILED`, failedGateways: [{ gateway: `A`, step: `http_readiness` }] } }',
+      'else if (scenario === `failed-without-cross`) { report.status = `failed`; exitCode = 1; Object.assign(gatewayB, { status: `failed`, failureStep: `http_readiness` }) }',
+      'else if (scenario === `valid-account-mismatch`) { report.status = `failed`; report.crossGatewaySubscription = { status: `failed`, code: `ACCOUNT_MISMATCH`, failedGateways: [] }; exitCode = 1 }',
+      'process.stdout.write(JSON.stringify(report) + String.fromCharCode(10))',
+      'process.exitCode = exitCode',
+    ].join('\n'))
+    const base = {
+      gatewayA: { origin: 'https://a.staging.example.test', instanceId: 'instance-a' },
+      gatewayB: { origin: 'https://b.staging.example.test', instanceId: 'instance-b' },
+      revision: SHA,
+      credentials: { username: 'preflight_user', password: 'sentinel-password-value' },
+      scriptPath,
+      env: { PATH: process.env.PATH ?? '', SYSTEMROOT: process.env.SYSTEMROOT ?? '' },
+    }
+    for (const scenario of [
+      'wrong-room', 'dup-gateway', 'gateway-failed-zero', 'cross-failed-zero',
+      'missing-gateway-status', 'gateway-step-mismatch', 'cross-details-mismatch', 'failed-without-cross',
+    ]) {
+      await assert.rejects(
+        runStagingPreflight({ ...base, roomId: scenario }),
+        (error) => error instanceof PreflightRunError && error.code === 'PREFLIGHT_REPORT_MISMATCH',
+      )
+    }
+
+    const accountMismatch = await runStagingPreflight({ ...base, roomId: 'valid-account-mismatch' })
+    assert.equal(accountMismatch.exitCode, 1)
+    assert.equal(accountMismatch.report.status, 'failed')
+    assert.equal(accountMismatch.report.crossGatewaySubscription.code, 'ACCOUNT_MISMATCH')
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
+})
+
+test('invalid reconnect preferences leave the existing placement intact', () => {
+  const planner = createGatewayPlacementPlanner({ gatewayIds: ['gateway-0', 'gateway-1'] })
+  planner.planInitialPlacement({ clientId: 'owner', roomId: 'room-x', preferredGateways: ['gateway-0'] })
+  planner.planInitialPlacement({ clientId: 'member', roomId: 'room-x', preferredGateways: ['gateway-1'] })
+  const before = planner.snapshot()
+  assert.throws(
+    () => planner.planReconnect({ clientId: 'member', preferredGateways: ['gateway-9'] }),
+    (error) => error instanceof PlacementError && error.code === 'UNKNOWN_GATEWAY',
+  )
+  assert.deepEqual(planner.snapshot(), before)
+  assert.equal(planner.subscriptionCount('gateway-1'), 1)
 })
