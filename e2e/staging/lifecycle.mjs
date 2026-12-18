@@ -340,7 +340,7 @@ function normalizeClock(input) {
 }
 
 function normalizeSleep(input) {
-  const source = input ?? sleepDefault
+  const source = input ?? ((ms, options) => sleepDefault(ms, undefined, options))
   if (typeof source !== 'function') throw new LifecycleError('LIFECYCLE_INVALID_TIMEOUT')
   return (ms, options) => source(ms, options)
 }
