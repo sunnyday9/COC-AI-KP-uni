@@ -19,9 +19,11 @@ import { observePacedActions, PACED_OBSERVATION_GRACE_MS, recordActionDelivery }
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
 import { loadTargetManifest, TargetManifestError } from './staging/target-manifest.mjs'
 import { selectWorkerFaultTarget } from './staging/worker-fault-target.mjs'
-import { createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
+import { TelemetryCollector, probeObjectStorage } from './staging/telemetry.mjs'
+import {
+  createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
   occupancy, pacedActionFailureCounts, referenceOccupancy, referencePacing, referenceScorecard,
-  summarizeClientWave, summarizeOccupancy,
+  summarizeClientWave, summarizeOccupancy, telemetryScorecard,
 } from './staging/workload.mjs'
 import { createLocalLifecycleController } from './staging/lifecycle.mjs'
 
@@ -128,8 +130,10 @@ const workload = { actual: {} }
 const setup = []
 const provider = []
 const pacedTransports = { established: 0, unexpectedDrops: 0 }
+const clockOrigin = { wallMs: Date.now(), perfMs: performance.now() }
+const atFor = (perfMs) => new Date(clockOrigin.wallMs + (perfMs - clockOrigin.perfMs)).toISOString()
 const report = {
-  config, totalSockets, node: process.version, started: new Date().toISOString(),
+  config, totalSockets, node: process.version, started: new Date(clockOrigin.wallMs).toISOString(),
   revision: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
   workingTreeDirty: !!execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: root, encoding: 'utf8' }).trim(),
   host: { platform: os.platform(), logicalCpus: os.cpus().length, cpu: os.cpus()[0]?.model, memoryBytes: os.totalmem() },
@@ -144,6 +148,15 @@ const runContext = Object.freeze({ runId, deploymentSha: report.revision, starte
 report.runId = runId
 report.deploymentSha = report.revision
 const loop = monitorEventLoopDelay({ resolution: 20 })
+const generatorCpu = { baseline: process.cpuUsage(), perf: performance.now() }
+function sampleGeneratorCpu(now = performance.now()) {
+  const current = process.cpuUsage()
+  const usage = process.cpuUsage(generatorCpu.baseline)
+  const elapsedUs = (now - generatorCpu.perf) * 1000
+  generatorCpu.baseline = current
+  generatorCpu.perf = now
+  return elapsedUs > 0 ? (usage.user + usage.system) / elapsedUs : 0
+}
 const runCancellation = new AbortController()
 const scheduledCallbacks = new Map()
 const delay = (ms, options) => wait(ms, undefined, { ...options, signal: runCancellation.signal })
@@ -154,9 +167,55 @@ let clientWaveTargets
 let setupFailure
 let sampling
 let occupancyPhase
+let telemetry
 
 function errorTag(error) {
   return typeof error?.code === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(error.code) ? error.code : error?.name
+}
+
+function recordTelemetryFailure(phase, error) {
+  failures.push({ phase, code: errorTag(error) })
+}
+
+const currentTelemetryInstances = new Map()
+const pendingTelemetryInstances = new Map()
+
+function noteTelemetryInstance(record) {
+  if (!telemetry || !record?.replicaId || !record?.instanceId) return
+  const current = currentTelemetryInstances.get(record.replicaId)
+  if (current && current !== record.instanceId && !pendingTelemetryInstances.has(record.instanceId)) {
+    pendingTelemetryInstances.set(record.instanceId, [])
+  }
+}
+
+function ingestTelemetrySample(sample) {
+  if (!telemetry) return null
+  try {
+    return telemetry.ingest(sample)
+  } catch (error) {
+    if (error?.code === 'UNKNOWN_INSTANCE' && sample?.instanceId &&
+        pendingTelemetryInstances.has(sample.instanceId)) {
+      pendingTelemetryInstances.get(sample.instanceId).push(sample)
+      return null
+    }
+    recordTelemetryFailure('telemetry', error)
+    return null
+  }
+}
+
+function recordTelemetryReplacement(input) {
+  if (!telemetry) return null
+  try {
+    const result = telemetry.recordReplacement(input)
+    currentTelemetryInstances.set(input.replicaId, input.nextInstanceId)
+    const buffered = pendingTelemetryInstances.get(input.nextInstanceId) ?? []
+    pendingTelemetryInstances.delete(input.nextInstanceId)
+    for (const sample of buffered) ingestTelemetrySample(sample)
+    return result
+  } catch (error) {
+    recordTelemetryFailure('telemetry_replacement', error)
+    return null
+  }
 }
 
 function percentile(values) {
@@ -216,16 +275,32 @@ const localRuntime = {
   },
   onProcess(record) {
     children.add(record)
+    noteTelemetryInstance(record)
     record.child.on('message', (message) => {
       if (message?.type === 'sample') {
         const { type, ...measurements } = message
-        samples.push({
-          t: performance.now(), phase: trafficStarted ? 'mixed' : 'setup',
-          role: record.role, index: record.index, ...measurements,
-        })
+        const t = performance.now()
+        samples.push({ t, phase: trafficStarted ? 'mixed' : 'setup', role: record.role, index: record.index, ...measurements })
+        if (telemetry) {
+          const at = atFor(t)
+          const phase = telemetry.phaseAt(at)
+          if (!phase) failures.push({ phase: 'telemetry', code: 'PHASE_UNAVAILABLE' })
+          else if (!record.instanceId) failures.push({ phase: 'telemetry', code: 'UNKNOWN_INSTANCE' })
+          else {
+            ingestTelemetrySample({
+              runId, deploymentSha: report.revision, at, phase, source: 'process',
+              role: record.lifecycleRole, replicaId: record.replicaId, instanceId: record.instanceId,
+              revision: report.revision, rssBytes: measurements.rss, eventLoopP99Ms: measurements.eventLoopP99Ms,
+              ...(measurements.keeper !== undefined ? { keeper: measurements.keeper } : {}),
+            })
+          }
+        }
       }
       if (message?.type === 'fault') record.fault.set(message.id, message.stage)
-      if (message?.type === 'worker-identity') record.roomWorkerId = message.roomWorkerId
+      if (message?.type === 'worker-identity') {
+        record.roomWorkerId = message.roomWorkerId
+        noteTelemetryInstance(record)
+      }
       if (message?.type === 'provider') provider.push({ ...message, worker: record.index })
     })
   },
@@ -641,14 +716,65 @@ async function sampleDatabase() {
       return { gateway, sockets: connected.length, rooms: new Set(connected.flatMap((c) => c.room ? [c.room] : [])).size }
     })
     const { wait_breakdown: waitBreakdown, ...counters } = database
+    const probeMs = performance.now() - t
+    const normalizedWaitBreakdown = waitBreakdown.map((row) => ({
+      application: row.application, kind: row.kind, event: row.event, count: Number(row.count),
+    }))
     samples.push({
-      t, role: 'database', probeMs: performance.now() - t, oldestUnfinishedEchoMs, waitBreakdown,
+      t, role: 'database', probeMs, oldestUnfinishedEchoMs, waitBreakdown,
       ...Object.fromEntries(Object.entries(counters).map(([key, value]) => [key, value === null ? null : Number(value)])),
       socketCounts, loadRss: process.memoryUsage.rss(), generatorLoopP99Ms: loop.percentile(99) / 1e6,
     })
+    const at = atFor(t)
+    const phase = telemetry.phaseAt(at)
+    if (!phase) failures.push({ phase: 'telemetry', code: 'PHASE_UNAVAILABLE' })
+    else {
+      const numberOrNull = (value) => value === null ? null : Number(value)
+      ingestTelemetrySample({
+        runId, deploymentSha: report.revision, at, phase, source: 'postgres', role: 'postgres',
+        replicaId: 'postgres-primary',
+        connections: Number(database.connections), serverConnections: Number(database.server_connections),
+        ...(report.postgres?.maxConnections !== undefined ? { maxConnections: report.postgres.maxConnections } : {}),
+        lockWaits: Number(database.lock_waits), ioWaits: Number(database.io_waits),
+        pendingCommands: Number(database.pending_commands), pendingRooms: Number(database.pending_rooms),
+        pendingImports: Number(database.pending_imports),
+        oldestRegularCommandMs: numberOrNull(database.oldest_regular_command_ms),
+        oldestImportMs: numberOrNull(database.oldest_import_ms),
+        queryLatencyMs: probeMs, waitBreakdown: normalizedWaitBreakdown,
+      })
+      ingestTelemetrySample({
+        runId, deploymentSha: report.revision, at, phase, source: 'generator', role: 'generator',
+        replicaId: 'generator', rssBytes: process.memoryUsage.rss(),
+        eventLoopP99Ms: loop.percentile(99) / 1e6, cpuUtilization: sampleGeneratorCpu(t),
+      })
+    }
   } catch (error) {
     failures.push({ phase: 'sampling', code: errorTag(error) })
   }
+}
+
+let objectProbeSerial = 0
+async function sampleObjectStorage() {
+  const started = performance.now()
+  const at = atFor(started)
+  const phase = telemetry.phaseAt(at)
+  if (!phase) {
+    failures.push({ phase: 'telemetry', code: 'PHASE_UNAVAILABLE' })
+    return
+  }
+  let probe
+  try {
+    probe = await probeObjectStorage({
+      client: s3, bucket: objectStore.bucket, runId, probeId: 'probe-' + (++objectProbeSerial),
+    })
+  } catch (error) {
+    recordTelemetryFailure('object_storage_probe', error)
+    return
+  }
+  ingestTelemetrySample({
+    runId, deploymentSha: report.revision, at, phase, source: 'object-storage',
+    role: 'object-storage', replicaId: 'object-storage', ...probe,
+  })
 }
 
 async function recordDurable(records) {
@@ -700,8 +826,21 @@ async function restartGateway() {
     replicaId: dead.replicaId, previousInstanceId: dead.instanceId,
     actionId: nextActionId('replace', dead.replicaId), signal: runCancellation.signal,
   })
-  gates[0] = lifecycle.getLocalProcess(dead.replicaId)
+  const replacement = lifecycle.getLocalProcess(dead.replicaId)
+  assert.equal(replacement.instanceId, replaceRecord.nextInstanceId, 'Gateway replacement identity mismatch')
+  gates[0] = replacement
   const ready = performance.now()
+  recordTelemetryReplacement({
+    actionId: replaceRecord.actionId, runId, deploymentSha: report.revision,
+    operation: replaceRecord.operation, role: replaceRecord.role, replicaId: replaceRecord.replicaId,
+    previousInstanceId: replaceRecord.previousInstanceId, nextInstanceId: replaceRecord.nextInstanceId,
+    previousRevision: replaceRecord.previousRevision, nextRevision: replaceRecord.nextRevision,
+    requestedAt: drainRecord.requestedAt, exitedAt: drainRecord.exitedAt, readyAt: replaceRecord.readyAt,
+    outcome: 'succeeded',
+    ...(drainRecord.exitCode !== undefined ? { exitCode: drainRecord.exitCode } : {}),
+    ...(drainRecord.signal !== undefined ? { signal: drainRecord.signal } : {}),
+    evidence: { drainActionId: drainRecord.actionId, replaceActionId: replaceRecord.actionId },
+  })
   recovery.replacementReadyMs = ready - started
   recovery.replacementReadySinceMixedMs = ready - trafficStarted
   const membersAfter = await membershipRoster()
@@ -728,6 +867,7 @@ async function restartRoomWorkers() {
     }
     results.push(result)
     let action
+    let stopRecord
     try {
       const { victim, lease } = await until(async () => {
         const eligible = owners().filter((person) => person.socket?.readyState === WebSocket.OPEN &&
@@ -764,7 +904,7 @@ async function restartRoomWorkers() {
       result.previousEpoch = Number(before.rows[0].worker_epoch)
       const kill = performance.now()
       result.killedSinceMixedMs = kill - trafficStarted
-      const stopRecord = await lifecycle.stopWorker({
+      stopRecord = await lifecycle.stopWorker({
         replicaId: dead.replicaId, instanceId: dead.roomWorkerId, expectedRevision: runContext.deploymentSha,
         actionId: nextActionId('stop', dead.replicaId), killSignal: 'SIGKILL', signal: runCancellation.signal,
       })
@@ -777,8 +917,8 @@ async function restartRoomWorkers() {
       if (other) await reconnect(victim, other.index, 'worker_failover', kill)
       else await reconnect(victim, victim.gateway, 'worker_failover', kill)
       await waitForDurable([action], 60000, 'worker_recovery_timeout')
-      const replacement = await pool.query('SELECT worker_epoch FROM rooms WHERE room_id = $1', [action.room])
-      result.recoveredEpoch = Number(replacement.rows[0].worker_epoch)
+      const leaseReplacement = await pool.query('SELECT worker_epoch FROM rooms WHERE room_id = $1', [action.room])
+      result.recoveredEpoch = Number(leaseReplacement.rows[0].worker_epoch)
       if (action.terminal !== undefined) {
         const recovered = action.terminal + action.started
         result.recoveredMs = recovered - kill
@@ -792,9 +932,23 @@ async function restartRoomWorkers() {
         replicaId: dead.replicaId, previousInstanceId: dead.instanceId,
         actionId: nextActionId('replace', dead.replicaId), signal: runCancellation.signal,
       })
-      workers[slot] = lifecycle.getLocalProcess(dead.replicaId)
-      result.replacementWorkerId = workers[slot].roomWorkerId
-      result.replacementReadySinceMixedMs = performance.now() - trafficStarted
+      const replacementWorker = lifecycle.getLocalProcess(dead.replicaId)
+      assert.equal(replacementWorker.instanceId, replaceRecord.nextInstanceId, 'Worker replacement identity mismatch')
+      workers[slot] = replacementWorker
+      const replacementReady = performance.now()
+      recordTelemetryReplacement({
+        actionId: replaceRecord.actionId, runId, deploymentSha: report.revision,
+        operation: replaceRecord.operation, role: replaceRecord.role, replicaId: replaceRecord.replicaId,
+        previousInstanceId: replaceRecord.previousInstanceId, nextInstanceId: replaceRecord.nextInstanceId,
+        previousRevision: replaceRecord.previousRevision, nextRevision: replaceRecord.nextRevision,
+        requestedAt: stopRecord.requestedAt, exitedAt: stopRecord.exitedAt, readyAt: replaceRecord.readyAt,
+        outcome: 'succeeded',
+        ...(stopRecord.exitCode !== undefined ? { exitCode: stopRecord.exitCode } : {}),
+        ...(stopRecord.signal !== undefined ? { signal: stopRecord.signal } : {}),
+        evidence: { stopActionId: stopRecord.actionId, replaceActionId: replaceRecord.actionId },
+      })
+      result.replacementWorkerId = replacementWorker.roomWorkerId
+      result.replacementReadySinceMixedMs = replacementReady - trafficStarted
       result.nextInstanceId = replaceRecord.nextInstanceId
       result.nextRevision = replaceRecord.nextRevision
       result.replaceActionId = replaceRecord.actionId
@@ -808,7 +962,25 @@ async function restartRoomWorkers() {
         result.cleanupStoppedWorker = true
       }
       for (const entry of workers.filter((worker) => !worker.active)) {
-        workers[entry.index] = await start('worker', entry.index, entry.p)
+        const previousInstanceId = entry.instanceId
+        const failureAt = performance.now()
+        const replacement = await start('worker', entry.index, entry.p)
+        workers[entry.index] = replacement
+        const ready = performance.now()
+        const requestedAt = (entry.index === dead.index && stopRecord?.requestedAt) ||
+          entry.exitedAt || atFor(failureAt)
+        const exitedAt = (entry.index === dead.index && stopRecord?.exitedAt) ||
+          entry.exitedAt || requestedAt
+        recordTelemetryReplacement({
+          actionId: (action?.id ?? ('worker-slot-' + slot)) + '-recovery',
+          runId, deploymentSha: report.revision, operation: 'replaceWorker',
+          role: entry.lifecycleRole ?? 'room-worker',
+          replicaId: entry.replicaId, previousInstanceId, nextInstanceId: replacement.instanceId,
+          previousRevision: entry.revision, nextRevision: replacement.revision,
+          requestedAt, exitedAt, readyAt: atFor(ready),
+          outcome: 'failed', failureCode: result.failure ?? 'WORKER_RECOVERY_FAILED',
+          evidence: { recoveredByStart: true },
+        })
       }
     }
   }
@@ -1002,8 +1174,9 @@ function recordWorkloadWindows(windowDefinitions) {
   })
 }
 
-function budgets(pacedActions) {
+function budgets(pacedActions, telemetrySummary) {
   const { summary, catalog: catalogSummary, reconnect, integrity } = report
+  const telemetryChecks = telemetryScorecard(telemetrySummary, { scope: report.scope })
   const result = (measured, passed) => measured ? (passed ? 'passed' : 'missed') : 'unmeasured'
   const latency = (value, p95, p99) => result(value.count, value.p95 <= p95 && value.p99 <= p99)
   const pace = summary.paced
@@ -1067,7 +1240,11 @@ function budgets(pacedActions) {
         row.recoveredEpoch > row.previousEpoch && row.replayedReceipt === 'completed' && row.resentElsewhere)),
     pacedFaultOverlap: result(recoveries.length || gateway,
       recoveries.length === config.roomWorkers && overlapsPaced(gateway) && recoveries.every(overlapsPaced)),
-    saturation: 'unmeasured',
+    saturation: telemetryChecks.saturation.status,
+    replacementTelemetry: telemetryChecks.replacements.status,
+    postgresHostTelemetry: telemetryChecks.postgresHost.status,
+    objectStorageTelemetry: telemetryChecks.objectStorage.status,
+    generatorTelemetry: telemetryChecks.generator.status,
     liveByok: 'unmeasured',
   }
 }
@@ -1090,16 +1267,34 @@ try {
   stage = 'startup'
   console.log('Starting synthetic gateways and workers')
   gates.push(await start('gateway', 0))
+  const preparations = []
   await Promise.all([
     ...Array.from({ length: config.gateways - 1 }, (_, index) => start('gateway', index + 1).then((gate) => { gates[index + 1] = gate })),
     ...Array.from({ length: config.roomWorkers }, (_, index) => start('worker', index).then((worker) => { workers[index] = worker })),
-    ...Array.from({ length: config.prepWorkers }, (_, index) => start('prep', index)),
+    ...Array.from({ length: config.prepWorkers }, (_, index) => start('prep', index).then((prep) => { preparations[index] = prep })),
   ])
+  const initialReplicas = [...gates, ...workers, ...preparations]
+  assert(initialReplicas.length === config.gateways + config.roomWorkers + config.prepWorkers,
+    'Not all initial replicas started')
+  assert(initialReplicas.every((record) => record?.replicaId && record.instanceId && record.lifecycleRole),
+    'Initial replica identity is incomplete')
+  telemetry = new TelemetryCollector({
+    runId, deploymentSha: report.revision, startedAt: report.started,
+    expectedReplicas: initialReplicas.map((record) => ({
+      replicaId: record.replicaId, instanceId: record.instanceId,
+      role: record.lifecycleRole, revision: record.revision,
+    })),
+  })
+  telemetry.beginPhase('setup', report.started)
+  for (const record of initialReplicas) currentTelemetryInstances.set(record.replicaId, record.instanceId)
   loop.enable()
+  let samplingTicks = 0
+  track(sampleObjectStorage())
   sampling = setInterval(() => {
     for (const entry of children) if (entry.active && entry.child.connected) entry.child.send('sample', () => {})
     if (occupancyPhase) sampleOccupancy(occupancyPhase)
     track(sampleDatabase())
+    if (++samplingTicks % 10 === 0) track(sampleObjectStorage())
   }, 1000)
   stage = 'fixture_data'
   report.users = Math.max(config.owners, totalSockets)
@@ -1177,6 +1372,7 @@ try {
   }, first)
   occupancyPhase = 'warmup'
   const warmupStarted = performance.now()
+  telemetry.beginPhase('warmup', atFor(warmupStarted))
   sampleOccupancy(occupancyPhase, warmupStarted)
   await Promise.all([paced(config.warmupSec, 'warmup'), waitForWindowEnd(warmupStarted + config.warmupSec * 1000)])
   const warmupEnded = performance.now()
@@ -1188,6 +1384,7 @@ try {
     gateways: readyReplicas('gateway'), roomWorkers: readyReplicas('worker'), preparationWorkers: readyReplicas('prep'),
   }
   trafficStarted = performance.now()
+  telemetry.beginPhase('paced', atFor(trafficStarted))
   occupancyPhase = 'paced'
   workload.pacedStart = sampleOccupancy(occupancyPhase, trafficStarted)
   pacedTransports.established = workload.pacedStart.openSockets
@@ -1207,6 +1404,7 @@ try {
   const pacedWindow = waitForWindowEnd(trafficStarted + duration).then(() => {
     if (occupancyPhase !== 'paced') return
     const pacedEnded = performance.now()
+    telemetry.beginPhase('recovery', atFor(pacedEnded))
     sampleOccupancy(occupancyPhase, pacedEnded)
     workload.actual.pacedMs = pacedEnded - trafficStarted
     occupancyPhase = 'recovery'
@@ -1267,7 +1465,22 @@ try {
   clearInterval(sampling)
   occupancyPhase = undefined
   report.setupFailure = setupFailure
-  if (workloadWindows) recordWorkloadWindows(workloadWindows)
+  if (workloadWindows) {
+    recordWorkloadWindows(workloadWindows)
+    if (telemetry) {
+      try {
+        telemetry.recordGeneratorRates({
+          phase: 'paced',
+          offeredPerSecond: workload.offers.pacedActions.offeredPerSecond,
+          achievedPerSecond: workload.submissions.pacedActions.attemptedPerSecond,
+        })
+      } catch (error) {
+        recordTelemetryFailure('telemetry_rates', error)
+      }
+    } else {
+      recordTelemetryFailure('telemetry_rates', { code: 'TELEMETRY_NOT_INITIALIZED' })
+    }
+  }
   if (report.pacedObservation) report.pacedObservation.observedThroughMs = performance.now()
   const pacedActions = observePacedActions(
     [...actions.values()].filter((action) => action.phase === 'paced'), pacedObservationDeadline,
@@ -1297,9 +1510,12 @@ try {
   report.provider = { calls: provider.length, rateLimits: provider.filter((call) => call.rateLimit).length,
     serviceLatency: percentile(provider.map((call) => call.ms)) }
   report.assets = assets
-  report.budgets = budgets(pacedActions)
+  if (telemetry?.currentPhase) telemetry.endPhase(atFor(performance.now()))
+  const telemetrySummary = telemetry ? telemetry.summarize() : null
+  report.telemetry = telemetrySummary
+  report.budgets = budgets(pacedActions, telemetrySummary)
   report.workload = { ...workload, sampledOccupancy: summarizeOccupancy(occupancySamples), ...referenceScorecard({
-    ...workload, formats, samples: occupancySamples, scope: report.scope, setupFailure,
+    ...workload, formats, samples: occupancySamples, scope: report.scope, setupFailure, telemetry: telemetrySummary,
   }) }
   report.raw = { setup, imports, catalog, reconnects, actions: [...actions.values()], provider, samples, occupancySamples, failures }
   report.lifecycle = {
