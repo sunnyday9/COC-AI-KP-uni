@@ -1,3 +1,5 @@
+import { MAX_ROOM_SUBSCRIPTIONS_PER_GATEWAY, validatePlacementPolicy } from './placement.mjs'
+
 const referencePlayingRooms = 2500
 const referenceMultiplayerRooms = 2000
 const referenceIdleSockets = 500
@@ -32,23 +34,55 @@ const referenceMinimums = {
   reconnectClients: 1000,
 }
 
-export function occupancy(clients, gatewayCount, openState) {
-  const byGateway = Array.from({ length: gatewayCount }, (_, gateway) => ({
-    gateway, sockets: 0, rooms: new Set(),
-  }))
+const GATEWAY_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+
+function occupancyError(code, field) {
+  const error = new Error(field ? `${code} at ${field}` : code)
+  error.code = code
+  error.field = field
+  return error
+}
+
+export function occupancy(clients, gatewayDestination, openState) {
+  const byReplicaId = Array.isArray(gatewayDestination) || gatewayDestination instanceof Set
+  let gatewayKeys
+  let gatewayIndex
+  if (byReplicaId) {
+    const values = gatewayDestination instanceof Set ? [...gatewayDestination] : gatewayDestination
+    if (!values.length) throw occupancyError('INVALID_GATEWAY_SET', 'gatewayDestination')
+    gatewayKeys = []
+    gatewayIndex = new Map()
+    for (const [index, value] of values.entries()) {
+      if (typeof value !== 'string' || !GATEWAY_ID_PATTERN.test(value)) {
+        throw occupancyError('INVALID_GATEWAY_ID', `gatewayDestination[${index}]`)
+      }
+      if (gatewayIndex.has(value)) throw occupancyError('DUPLICATE_GATEWAY_ID', `gatewayDestination[${index}]`)
+      gatewayIndex.set(value, index)
+      gatewayKeys.push(value)
+    }
+  } else if (Number.isSafeInteger(gatewayDestination) && gatewayDestination >= 1 && gatewayDestination <= 100_000) {
+    gatewayKeys = Array.from({ length: gatewayDestination }, (_, gateway) => gateway)
+  } else {
+    throw occupancyError('INVALID_GATEWAY_SET', 'gatewayDestination')
+  }
+  const byGateway = gatewayKeys.map((gateway) => ({ gateway, sockets: 0, rooms: new Set() }))
   const playing = new Map()
   let openSockets = 0
   let idleSockets = 0
   for (const { room, socket, gateway } of clients) {
     if (socket?.readyState !== openState) continue
+    const index = byReplicaId
+      ? (typeof gateway === 'string' ? gatewayIndex.get(gateway) : undefined)
+      : (Number.isSafeInteger(gateway) && gateway >= 0 && gateway < gatewayKeys.length ? gateway : undefined)
+    if (index === undefined) throw occupancyError('UNKNOWN_GATEWAY', 'gateway')
     openSockets++
-    byGateway[gateway].sockets++
+    byGateway[index].sockets++
     if (!room) idleSockets++
     if (!room || !socket.roomVerified) continue
-    byGateway[gateway].rooms.add(room)
+    byGateway[index].rooms.add(room)
     if (socket.roomPhase !== 'playing') continue
     if (!playing.has(room)) playing.set(room, [])
-    playing.get(room).push(gateway)
+    playing.get(room).push(byGateway[index].gateway)
   }
   const gateways = byGateway.map(({ gateway, sockets, rooms }) => ({ gateway, sockets, rooms: rooms.size }))
   const full = [...playing.values()].filter((placements) => placements.length === 2)
@@ -444,7 +478,219 @@ export function telemetryScorecard(telemetry, { scope = {} } = {}) {
   }
 }
 
-export function referenceScorecard({ formats, preparedByFormat, actual, submissions, initial, pacedStart, samples, scope, setupFailure, telemetry }) {
+const GATEWAY_TELEMETRY_PHASES = new Set(['setup', 'warmup', 'paced', 'recovery'])
+const GATEWAY_TELEMETRY_REQUIRED_PHASES = ['warmup', 'paced', 'recovery']
+const GATEWAY_LIFECYCLE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const GATEWAY_SHA_PATTERN = /^[0-9a-f]{40}$/
+const GATEWAY_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/
+
+function validateGatewayTelemetry(input, expectedSet, deploymentSha) {
+  const unmeasured = []
+  const misses = []
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { status: 'unmeasured', reasons: ['gateway_telemetry_missing'], misses, observed: null }
+  }
+  const allowed = new Set(['schemaVersion', 'runId', 'deploymentSha', 'samples'])
+  for (const key of Object.keys(input)) {
+    if (!allowed.has(key)) return { status: 'unmeasured', reasons: ['gateway_telemetry_schema_invalid'], misses, observed: null }
+  }
+  if (input.schemaVersion !== 1 || !Array.isArray(input.samples)) {
+    return { status: 'unmeasured', reasons: ['gateway_telemetry_schema_invalid'], misses, observed: null }
+  }
+  if (input.runId !== undefined && (typeof input.runId !== 'string' || !GATEWAY_LIFECYCLE_ID_PATTERN.test(input.runId))) {
+    return { status: 'unmeasured', reasons: ['gateway_telemetry_schema_invalid'], misses, observed: null }
+  }
+  if (input.deploymentSha !== undefined &&
+      (typeof input.deploymentSha !== 'string' || !GATEWAY_SHA_PATTERN.test(input.deploymentSha))) {
+    return { status: 'unmeasured', reasons: ['gateway_telemetry_schema_invalid'], misses, observed: null }
+  }
+  if (deploymentSha !== undefined && typeof deploymentSha === 'string' &&
+      input.deploymentSha !== undefined && input.deploymentSha !== deploymentSha) {
+    return { status: 'unmeasured', reasons: ['gateway_telemetry_revision_mismatch'], misses, observed: null }
+  }
+  if (!input.samples.length) return { status: 'unmeasured', reasons: ['gateway_telemetry_empty'], misses, observed: null }
+  const stats = new Map([...expectedSet].map((replicaId) => [replicaId, {
+    replicaId,
+    peakOpenSockets: null,
+    peakRoomSubscriptions: null,
+    phases: new Set(),
+    instances: new Set(),
+    revisions: new Set(),
+  }]))
+  let invalid = false
+  let firstRevision = null
+  for (const [index, sample] of input.samples.entries()) {
+    const field = `gatewayTelemetry.samples[${index}]`
+    if (!sample || typeof sample !== 'object' || Array.isArray(sample)) {
+      invalid = true
+      continue
+    }
+    const keys = Object.keys(sample)
+    const required = ['replicaId', 'instanceId', 'revision', 'phase', 'at', 'openSockets', 'roomSubscriptions']
+    if (keys.length !== required.length || required.some((key) => !Object.hasOwn(sample, key)) ||
+        typeof sample.replicaId !== 'string' || !expectedSet.has(sample.replicaId) ||
+        typeof sample.instanceId !== 'string' || !GATEWAY_LIFECYCLE_ID_PATTERN.test(sample.instanceId) ||
+        typeof sample.revision !== 'string' || !GATEWAY_SHA_PATTERN.test(sample.revision) ||
+        (deploymentSha !== undefined && sample.revision !== deploymentSha) ||
+        !GATEWAY_TELEMETRY_PHASES.has(sample.phase) ||
+        typeof sample.at !== 'string' || !GATEWAY_UTC_PATTERN.test(sample.at) || !Number.isFinite(Date.parse(sample.at)) ||
+        !Number.isSafeInteger(sample.openSockets) || sample.openSockets < 0 ||
+        !Number.isSafeInteger(sample.roomSubscriptions) || sample.roomSubscriptions < 0) {
+      invalid = true
+      continue
+    }
+    if (firstRevision === null) firstRevision = sample.revision
+    else if (firstRevision !== sample.revision) return {
+      status: 'unmeasured', reasons: ['gateway_telemetry_revision_mismatch'], misses, observed: null,
+    }
+    const entry = stats.get(sample.replicaId)
+    entry.peakOpenSockets = entry.peakOpenSockets === null
+      ? sample.openSockets : Math.max(entry.peakOpenSockets, sample.openSockets)
+    entry.peakRoomSubscriptions = entry.peakRoomSubscriptions === null
+      ? sample.roomSubscriptions : Math.max(entry.peakRoomSubscriptions, sample.roomSubscriptions)
+    entry.phases.add(sample.phase)
+    entry.instances.add(sample.instanceId)
+    entry.revisions.add(sample.revision)
+  }
+  if (invalid) return { status: 'unmeasured', reasons: ['gateway_telemetry_sample_invalid'], misses, observed: null }
+  for (const [replicaId, entry] of stats) {
+    if (entry.peakRoomSubscriptions === null) unmeasured.push(`gateway_telemetry_missing_replica:${replicaId}`)
+    for (const phase of GATEWAY_TELEMETRY_REQUIRED_PHASES) {
+      if (entry.peakRoomSubscriptions !== null && !entry.phases.has(phase)) {
+        unmeasured.push(`gateway_telemetry_missing_phase:${replicaId}:${phase}`)
+      }
+    }
+    if (entry.peakRoomSubscriptions > MAX_ROOM_SUBSCRIPTIONS_PER_GATEWAY) {
+      misses.push(`gateway_room_subscription_cap_exceeded:${replicaId}`)
+    }
+  }
+  const observed = [...stats.values()].map((entry) => ({
+    replicaId: entry.replicaId,
+    peakOpenSockets: entry.peakOpenSockets,
+    peakRoomSubscriptions: entry.peakRoomSubscriptions,
+    phases: [...entry.phases].sort(),
+    instanceIds: [...entry.instances].sort(),
+    revision: entry.revisions.size === 1 ? [...entry.revisions][0] : null,
+  }))
+  return {
+    status: misses.length ? 'missed' : unmeasured.length ? 'unmeasured' : 'passed',
+    ...(unmeasured.length ? { reasons: unmeasured } : {}),
+    ...(misses.length ? { misses } : {}),
+    observed: { gateways: observed },
+  }
+}
+
+export function gatewayOccupancyScorecard({
+  samples, expectedGatewayIds, gatewayTelemetry, requiredCrossGatewayMultiplayerRooms,
+  policy, deploymentSha,
+} = {}) {
+  const setupReasons = []
+  let validPolicy = null
+  try {
+    validPolicy = validatePlacementPolicy(policy ?? undefined)
+  } catch {
+    setupReasons.push('placement_policy_invalid')
+  }
+  const expected = Array.isArray(expectedGatewayIds) ? expectedGatewayIds : []
+  const expectedSet = new Set()
+  for (const id of expected) {
+    if (typeof id !== 'string' || !GATEWAY_LIFECYCLE_ID_PATTERN.test(id) || expectedSet.has(id)) {
+      setupReasons.push('expected_gateways_invalid')
+      break
+    }
+    expectedSet.add(id)
+  }
+  if (!expected.length) setupReasons.push('expected_gateways_missing')
+
+  const sampleList = Array.isArray(samples) ? samples : []
+  const peakByGateway = new Map(expected.map((id) => [id, null]))
+  let maxCrossGateway = null
+  let validSampleCount = 0
+  for (const sample of sampleList) {
+    if (!sample || typeof sample !== 'object' || Array.isArray(sample) ||
+        !Array.isArray(sample.gateways) || sample.gateways.length !== expected.length ||
+        !Number.isSafeInteger(sample.crossGatewayMultiplayerRooms) || sample.crossGatewayMultiplayerRooms < 0) {
+      continue
+    }
+    const seen = new Set()
+    let valid = true
+    for (const gateway of sample.gateways) {
+      if (!gateway || typeof gateway !== 'object' || Array.isArray(gateway) ||
+          typeof gateway.gateway !== 'string' || !expectedSet.has(gateway.gateway) || seen.has(gateway.gateway) ||
+          !Number.isSafeInteger(gateway.rooms) || gateway.rooms < 0 ||
+          !Number.isSafeInteger(gateway.sockets) || gateway.sockets < 0) {
+        valid = false
+        break
+      }
+      seen.add(gateway.gateway)
+    }
+    if (!valid || seen.size !== expected.length) continue
+    validSampleCount++
+    maxCrossGateway = maxCrossGateway === null
+      ? sample.crossGatewayMultiplayerRooms : Math.max(maxCrossGateway, sample.crossGatewayMultiplayerRooms)
+    for (const gateway of sample.gateways) {
+      const previous = peakByGateway.get(gateway.gateway)
+      peakByGateway.set(gateway.gateway, previous === null ? gateway.rooms : Math.max(previous, gateway.rooms))
+    }
+  }
+  const sampleReasons = [...setupReasons]
+  for (const [replicaId, peak] of peakByGateway) {
+    if (peak === null) sampleReasons.push(`sampled_gateway_missing:${replicaId}`)
+  }
+  if (!sampleList.length) sampleReasons.push('occupancy_samples_missing')
+  else if (validSampleCount !== sampleList.length) sampleReasons.push('occupancy_sample_invalid')
+
+  const crossReasons = [...sampleReasons]
+  const crossMisses = []
+  if (!Number.isSafeInteger(requiredCrossGatewayMultiplayerRooms) || requiredCrossGatewayMultiplayerRooms < 0) {
+    crossReasons.push('required_cross_gateway_target_missing')
+  } else if (maxCrossGateway !== null && maxCrossGateway < requiredCrossGatewayMultiplayerRooms) {
+    crossMisses.push('cross_gateway_multiplayer_rooms_below_target')
+  }
+  const crossCheck = telemetryCheck(crossReasons, crossMisses, {
+    target: Number.isSafeInteger(requiredCrossGatewayMultiplayerRooms) ? requiredCrossGatewayMultiplayerRooms : null,
+    observed: maxCrossGateway,
+  })
+
+  const capReasons = [...sampleReasons]
+  const capMisses = []
+  let peakRoomSubscriptions = null
+  for (const peak of peakByGateway.values()) {
+    if (peak === null) continue
+    peakRoomSubscriptions = peakRoomSubscriptions === null ? peak : Math.max(peakRoomSubscriptions, peak)
+    if (peak > MAX_ROOM_SUBSCRIPTIONS_PER_GATEWAY) capMisses.push('sampled_gateway_room_subscription_cap_exceeded')
+  }
+  const capCheck = telemetryCheck(capReasons, [...new Set(capMisses)], {
+    targetMaximum: MAX_ROOM_SUBSCRIPTIONS_PER_GATEWAY,
+    observedPeak: peakRoomSubscriptions,
+  })
+
+  const sustained = setupReasons.length
+    ? { status: 'unmeasured', reasons: [...setupReasons], observed: null }
+    : validateGatewayTelemetry(gatewayTelemetry, expectedSet, deploymentSha)
+  return {
+    status: combineStatus([crossCheck.status, capCheck.status, sustained.status]),
+    expectedGateways: expected,
+    policy: validPolicy,
+    sampled: {
+      sampleCount: sampleList.length,
+      validSampleCount,
+      observed: {
+        maxCrossGatewayMultiplayerRooms: maxCrossGateway,
+        peakRoomSubscriptions: peakRoomSubscriptions,
+        peakRoomSubscriptionsByGateway: Object.fromEntries(peakByGateway),
+      },
+      crossGatewayMultiplayerRooms: crossCheck,
+      subscriptionCap: capCheck,
+    },
+    sustained,
+  }
+}
+
+export function referenceScorecard({
+  formats, preparedByFormat, actual, submissions, initial, pacedStart, samples, scope,
+  setupFailure, telemetry, gatewayTelemetry,
+}) {
   const equals = (target, observed) => ({ target, observed: observed ?? null, status:
     observed == null ? 'unmeasured' : observed === target ? 'passed' : 'missed' })
   const atLeast = (target, observed) => ({ target, observed: observed ?? null, status:
@@ -478,16 +724,30 @@ export function referenceScorecard({ formats, preparedByFormat, actual, submissi
     pacedActionSendGapMs: atMost(referencePacing.maximumFirstSendGapMs, submissions?.pacedActions?.longestGapMs),
     pacedImportsPerMinute: atLeast(referencePacing.importsPerMinute, submissions?.pacedImports && submissions.pacedImports.attemptedPerSecond * 60),
   }
-  const peakRoomSubscriptions = samples.length ? samples.reduce((peak, sample) =>
+  const occupancySamples = Array.isArray(samples) ? samples : []
+  const peakRoomSubscriptions = occupancySamples.length ? occupancySamples.reduce((peak, sample) =>
     Math.max(peak, ...sample.gateways.map((gateway) => gateway.rooms)), 0) : null
   const sampledConfirmedSubscriptionCap = {
     targetMaximum: 1024, observedPeak: peakRoomSubscriptions,
     status: peakRoomSubscriptions === null ? 'unmeasured' : peakRoomSubscriptions <= 1024 ? 'passed' : 'missed',
   }
+  const gatewayPlacement = Array.isArray(scope.gatewayReplicaIds)
+    ? gatewayOccupancyScorecard({
+      samples: occupancySamples,
+      expectedGatewayIds: scope.gatewayReplicaIds,
+      gatewayTelemetry,
+      requiredCrossGatewayMultiplayerRooms: scope.requiredCrossGatewayMultiplayerRooms,
+      policy: scope.placementPolicy,
+      deploymentSha: scope.deploymentSha,
+    })
+    : null
+  const gatewayChecks = gatewayPlacement
+    ? [gatewayPlacement.sampled.crossGatewayMultiplayerRooms, gatewayPlacement.sampled.subscriptionCap, gatewayPlacement.sustained]
+    : []
   const checks = [
     ...Object.values(counts), ...Object.values(prepared), ...Object.values(initialOccupancy),
     ...Object.values(pacedStartOccupancy), ...Object.values(pacedReadyReplicas), ...Object.values(pacedRates),
-    ...Object.values(submitted), initialPlacement, sampledConfirmedSubscriptionCap,
+    ...Object.values(submitted), initialPlacement, sampledConfirmedSubscriptionCap, ...gatewayChecks,
   ]
   const status = checks.some((check) => check.status === 'missed') ? 'missed'
     : setupFailure || checks.some((check) => check.status === 'unmeasured') ? 'unmeasured' : 'passed'
@@ -495,9 +755,15 @@ export function referenceScorecard({ formats, preparedByFormat, actual, submissi
   return {
     referenceWorkload: { status, counts, prepared, initialOccupancy, pacedStartOccupancy, initialPlacement,
       pacedReadyReplicas, pacedRates, submitted, sampledConfirmedSubscriptionCap,
+      gatewayPlacement,
       saturation: telemetryResult.saturation,
       telemetry: telemetryResult,
-      sustainedOccupancy: {
+      sustainedOccupancy: gatewayPlacement ? {
+        status: gatewayPlacement.sustained.status,
+        ...(gatewayPlacement.sustained.reasons ? { reasons: gatewayPlacement.sustained.reasons } : {}),
+        ...(gatewayPlacement.sustained.misses ? { misses: gatewayPlacement.sustained.misses } : {}),
+        observed: gatewayPlacement.sustained.observed,
+      } : {
         status: 'unmeasured',
         reason: 'Client samples describe occupancy at discrete instants. Intentional disconnects and faults interrupt occupancy during paced traffic.',
       } },
