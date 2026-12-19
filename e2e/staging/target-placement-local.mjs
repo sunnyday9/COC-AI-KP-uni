@@ -1344,6 +1344,7 @@ async function runFixture({ output }) {
       requiredCrossGatewayMultiplayerRooms: 2,
       policy: planner.policy,
       deploymentSha: revision,
+      runId,
     })
     assert.equal(initialOccupancy.crossGatewayMultiplayerRooms, 2)
     assert.deepEqual(
@@ -1740,6 +1741,7 @@ async function runFixture({ output }) {
       requiredCrossGatewayMultiplayerRooms: 2,
       policy: planner.policy,
       deploymentSha: revision,
+      runId,
     })
     assert.equal(finalScorecard.sampled.crossGatewayMultiplayerRooms.status, 'passed')
     assert.equal(finalScorecard.sampled.subscriptionCap.status, 'passed')
