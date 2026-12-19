@@ -1,3 +1,4 @@
+import { attributionGate } from './diagnostics.mjs'
 import { MAX_ROOM_SUBSCRIPTIONS_PER_GATEWAY, validatePlacementPolicy } from './placement.mjs'
 
 const referencePlayingRooms = 2500
@@ -687,9 +688,24 @@ export function gatewayOccupancyScorecard({
   }
 }
 
+function normalizeAttributionCheck(attribution, diagnostics) {
+  if (attribution !== undefined) {
+    if (!attribution || typeof attribution !== 'object' || !['passed', 'missed', 'unmeasured'].includes(attribution.status)) {
+      return { status: 'unmeasured', reasons: ['diagnostics_missing'], observed: null }
+    }
+    return {
+      status: attribution.status,
+      ...(Array.isArray(attribution.reasons) && attribution.reasons.length ? { reasons: attribution.reasons } : {}),
+      ...(Array.isArray(attribution.misses) && attribution.misses.length ? { misses: attribution.misses } : {}),
+      observed: attribution.observed ?? null,
+    }
+  }
+  return attributionGate(diagnostics)
+}
+
 export function referenceScorecard({
   formats, preparedByFormat, actual, submissions, initial, pacedStart, samples, scope,
-  setupFailure, telemetry, gatewayTelemetry,
+  setupFailure, telemetry, gatewayTelemetry, diagnostics, attribution,
 }) {
   const equals = (target, observed) => ({ target, observed: observed ?? null, status:
     observed == null ? 'unmeasured' : observed === target ? 'passed' : 'missed' })
@@ -744,10 +760,11 @@ export function referenceScorecard({
   const gatewayChecks = gatewayPlacement
     ? [gatewayPlacement.sampled.crossGatewayMultiplayerRooms, gatewayPlacement.sampled.subscriptionCap, gatewayPlacement.sustained]
     : []
+  const attributionResult = normalizeAttributionCheck(attribution, diagnostics)
   const checks = [
     ...Object.values(counts), ...Object.values(prepared), ...Object.values(initialOccupancy),
     ...Object.values(pacedStartOccupancy), ...Object.values(pacedReadyReplicas), ...Object.values(pacedRates),
-    ...Object.values(submitted), initialPlacement, sampledConfirmedSubscriptionCap, ...gatewayChecks,
+    ...Object.values(submitted), initialPlacement, sampledConfirmedSubscriptionCap, ...gatewayChecks, attributionResult,
   ]
   const status = checks.some((check) => check.status === 'missed') ? 'missed'
     : setupFailure || checks.some((check) => check.status === 'unmeasured') ? 'unmeasured' : 'passed'
@@ -755,7 +772,7 @@ export function referenceScorecard({
   return {
     referenceWorkload: { status, counts, prepared, initialOccupancy, pacedStartOccupancy, initialPlacement,
       pacedReadyReplicas, pacedRates, submitted, sampledConfirmedSubscriptionCap,
-      gatewayPlacement,
+      gatewayPlacement, attribution: attributionResult,
       saturation: telemetryResult.saturation,
       telemetry: telemetryResult,
       sustainedOccupancy: gatewayPlacement ? {

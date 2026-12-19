@@ -1,0 +1,401 @@
+{
+  "schemaVersion": 1,
+  "kind": "legacy-report-redacted-projection",
+  "source": {
+    "label": "4b931a1",
+    "revision": "4b931a1f0f4abbd1510980be808090bfb3e3f702",
+    "reportFile": "mixed-report.json",
+    "reportSha256": "D26E48996F7453B035EC7074D1A00275980219233AB9AB2EF9BE61DC71C3D34A",
+    "clientClosedFile": "client-closed.json",
+    "clientClosedSha256": "20E5C1C63AAC2E145170925B41A9A3E410E58F4D8C52BAC1C94D908A8F74E570",
+    "faultWindowsFile": "fault-windows.json",
+    "faultWindowsSha256": "7CBBB86306646588978F5DE06480D8724C8D33F5635F48E09CC744BD0F9B55B8",
+    "projection": [
+      "revision",
+      "started",
+      "setupFailure(stage,code)",
+      "raw.failures(phase,code,count)",
+      "summary(counts)",
+      "reconnects(phase,count)",
+      "workload.referenceWorkload.status",
+      "client-closed(seq,timestamp,durationMs,stream,maxTokens,messageCount,toolCount,httpStatus,classification,matchedFault)",
+      "fault-windows(timings,counts)"
+    ]
+  },
+  "observed": {
+    "started": "2026-12-16T14:26:50.060Z",
+    "workloadStatus": "missed",
+    "hasTimeline": false,
+    "hasDiagnostics": false,
+    "hasSetupFailure": true,
+    "hasClientClosed": true,
+    "failureCounts": [
+      {
+        "phase": "sampling",
+        "code": "Error",
+        "count": 28
+      }
+    ],
+    "rawFailureCount": 28,
+    "summary": {
+      "warmup": {
+        "offered": 20,
+        "sent": 20,
+        "accepted": 20,
+        "liveCompleted": 0
+      },
+      "paced": {
+        "offered": 181,
+        "sent": 181,
+        "accepted": 134,
+        "liveCompleted": 0
+      },
+      "burst": {
+        "offered": 0,
+        "sent": 0,
+        "accepted": 0,
+        "liveCompleted": 0
+      },
+      "recovery": {
+        "offered": 0,
+        "sent": 0,
+        "accepted": 0,
+        "liveCompleted": 0
+      }
+    },
+    "reconnectCounts": {
+      "client_wave": 12
+    },
+    "reconnectRowCount": 12
+  },
+  "setupFailure": {
+    "stage": "traffic",
+    "code": "Error"
+  },
+  "clientClosed": {
+    "total": 25,
+    "unclassifiedCount": 25,
+    "counts": {
+      "unclassified": 25
+    },
+    "rows": [
+      {
+        "seq": 2,
+        "timestamp": "2026-12-16T14:27:22.036Z",
+        "durationMs": 375,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 1,
+        "timestamp": "2026-12-16T14:27:22.001Z",
+        "durationMs": 415,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 3,
+        "timestamp": "2026-12-16T14:27:22.206Z",
+        "durationMs": 408,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 4,
+        "timestamp": "2026-12-16T14:27:22.618Z",
+        "durationMs": 466,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 9,
+        "timestamp": "2026-12-16T14:27:23.897Z",
+        "durationMs": 200,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 10,
+        "timestamp": "2026-12-16T14:27:24.553Z",
+        "durationMs": 2,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 14,
+        "timestamp": "2026-12-16T14:27:26.222Z",
+        "durationMs": 1,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 20,
+        "timestamp": "2026-12-16T14:27:42.200Z",
+        "durationMs": 4,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 26,
+        "timestamp": "2026-12-16T14:27:49.104Z",
+        "durationMs": 396,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 28,
+        "timestamp": "2026-12-16T14:27:51.553Z",
+        "durationMs": 3,
+        "stream": false,
+        "maxTokens": 128,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 31,
+        "timestamp": "2026-12-16T14:27:55.812Z",
+        "durationMs": 1046,
+        "stream": true,
+        "maxTokens": 2560,
+        "messageCount": 7,
+        "toolCount": 24,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 34,
+        "timestamp": "2026-12-16T14:28:00.166Z",
+        "durationMs": 2,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 38,
+        "timestamp": "2026-12-16T14:28:05.316Z",
+        "durationMs": 590,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 40,
+        "timestamp": "2026-12-16T14:28:08.338Z",
+        "durationMs": 2,
+        "stream": true,
+        "maxTokens": 2560,
+        "messageCount": 5,
+        "toolCount": 28,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 42,
+        "timestamp": "2026-12-16T14:28:13.575Z",
+        "durationMs": 2,
+        "stream": true,
+        "maxTokens": 2560,
+        "messageCount": 3,
+        "toolCount": 28,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 46,
+        "timestamp": "2026-12-16T14:28:18.137Z",
+        "durationMs": 1686,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 45,
+        "timestamp": "2026-12-16T14:28:18.134Z",
+        "durationMs": 1692,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 50,
+        "timestamp": "2026-12-16T14:28:19.842Z",
+        "durationMs": 5,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 49,
+        "timestamp": "2026-12-16T14:28:19.841Z",
+        "durationMs": 14,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 48,
+        "timestamp": "2026-12-16T14:28:19.841Z",
+        "durationMs": 28,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 51,
+        "timestamp": "2026-12-16T14:28:19.926Z",
+        "durationMs": 4,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 52,
+        "timestamp": "2026-12-16T14:28:19.928Z",
+        "durationMs": 6,
+        "stream": false,
+        "maxTokens": 128,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 57,
+        "timestamp": "2026-12-16T14:28:22.276Z",
+        "durationMs": 657,
+        "stream": false,
+        "maxTokens": 32,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 59,
+        "timestamp": "2026-12-16T14:28:22.277Z",
+        "durationMs": 665,
+        "stream": true,
+        "maxTokens": 2560,
+        "messageCount": 7,
+        "toolCount": 24,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      },
+      {
+        "seq": 58,
+        "timestamp": "2026-12-16T14:28:22.937Z",
+        "durationMs": 18,
+        "stream": false,
+        "maxTokens": 200,
+        "messageCount": 2,
+        "toolCount": 0,
+        "httpStatus": 0,
+        "classification": "unclassified",
+        "matchedFault": null
+      }
+    ]
+  },
+  "faultWindows": {
+    "counts": {
+      "childStarts": 5,
+      "childExits": 5,
+      "gatewayDrains": 0,
+      "workerKills": 0,
+      "reconnectClusters": 1
+    },
+    "teardownStartIso": "2026-12-16T14:28:12.876Z",
+    "reconnect": {
+      "startIso": "2026-12-16T14:27:52.608Z",
+      "lastDisconnectIso": "2026-12-16T14:27:52.908Z",
+      "endIso": "2026-12-16T14:27:54.416Z",
+      "disconnectCount": 12,
+      "connectCount": 12
+    }
+  }
+}
