@@ -187,7 +187,264 @@ export function summarizeClientWave(targetClientIds, reconnects) {
   }
 }
 
-export function referenceScorecard({ formats, preparedByFormat, actual, submissions, initial, pacedStart, samples, scope, setupFailure }) {
+const telemetryRequiredPhases = ['warmup', 'paced', 'recovery']
+
+function combineStatus(statuses) {
+  return statuses.includes('missed') ? 'missed'
+    : statuses.includes('unmeasured') ? 'unmeasured' : 'passed'
+}
+
+function telemetryCheck(unmeasured, missed, observed = {}) {
+  return {
+    status: missed.length ? 'missed' : unmeasured.length ? 'unmeasured' : 'passed',
+    ...(unmeasured.length ? { reasons: unmeasured } : {}),
+    ...(missed.length ? { misses: missed } : {}),
+    ...observed,
+  }
+}
+
+function phaseCoverageReasons(coverage, label) {
+  const reasons = []
+  for (const phase of telemetryRequiredPhases) {
+    const row = coverage?.[phase]
+    if (!row?.complete) reasons.push(`${label}:${phase}:${row?.reason ?? 'missing_coverage'}`)
+  }
+  return reasons
+}
+
+export function telemetryScorecard(telemetry, { scope = {} } = {}) {
+  if (!telemetry || typeof telemetry !== 'object' || telemetry.schemaVersion !== 1) {
+    const missing = { status: 'unmeasured', reasons: ['telemetry_missing'] }
+    return {
+      status: 'unmeasured',
+      saturation: missing, replacements: missing, postgresHost: missing,
+      objectStorage: missing, generator: missing, missing: [],
+    }
+  }
+
+  const saturationReasons = []
+  const saturationMisses = []
+  const replicas = Array.isArray(telemetry.processes?.perReplica) ? telemetry.processes.perReplica : []
+  if (!replicas.length) saturationReasons.push('process_replicas_missing')
+  for (const replica of replicas) {
+    const label = `${replica.role}:${replica.replicaId}`
+    if (!replica.sampleCount) saturationReasons.push(`${label}:no_samples`)
+    saturationReasons.push(...phaseCoverageReasons(replica.phaseCoverage, label))
+    if (replica.missingFields?.length) {
+      saturationReasons.push(`${label}:missing_metrics:${replica.missingFields.join(',')}`)
+    }
+    const post = replica.postWarmup ?? {}
+    if (!post.sampleCount || post.sampleCount < 2) {
+      saturationReasons.push(`${label}:post_warmup_samples_insufficient`)
+    }
+    if (post.memoryLimitMissing) saturationReasons.push(`${label}:memory_limit_missing`)
+    if (post.memoryLimitMismatch) saturationMisses.push(`${label}:memory_limit_mismatch`)
+    if (post.oomKilled) saturationMisses.push(`${label}:oom_killed`)
+    if (Number(post.maxRestartCount) > 0) saturationMisses.push(`${label}:restart_count`)
+    if (Number(post.unplannedExits) > 0) saturationMisses.push(`${label}:unplanned_exit`)
+    if (Number(post.unattributedExits) > 0) saturationReasons.push(`${label}:unattributed_exit`)
+    if (post.maxRssRatio == null) saturationReasons.push(`${label}:memory_ratio_missing`)
+    else if (post.maxRssRatio >= 0.8) {
+      saturationMisses.push(`${label}:memory_limit_exceeded:${Number(post.maxRssRatio.toFixed(4))}`)
+    }
+    if (post.queueGrowth === true) saturationMisses.push(`${label}:queue_growth`)
+    if (post.oldestGrowth === true) saturationMisses.push(`${label}:oldest_queue_growth`)
+    if (replica.role === 'room-worker') {
+      if (!post.queueSampleCount) saturationReasons.push(`${label}:queue_samples_missing`)
+      else if (post.queueGrowth === null) saturationReasons.push(`${label}:queue_growth_unmeasured`)
+    }
+  }
+  const hasSetupPhase = telemetry.phases?.setup !== undefined
+  if (hasSetupPhase) {
+    for (const replica of replicas) {
+      const label = `${replica.role}:${replica.replicaId}`
+      if (!replica.phaseCoverageAll?.setup?.sampleCount) {
+        saturationReasons.push(`${label}:setup_samples_missing`)
+      }
+    }
+  }
+  const postgres = telemetry.postgres
+  if (!postgres || !postgres.sampleCount) saturationReasons.push('postgres:no_samples')
+  else {
+    saturationReasons.push(...phaseCoverageReasons(postgres.phaseCoverage, 'postgres'))
+    if (hasSetupPhase && !postgres.setupSampleCount) saturationReasons.push('postgres:setup_samples_missing')
+    if (postgres.missingFields?.length) {
+      saturationReasons.push(`postgres:missing_metrics:${postgres.missingFields.join(',')}`)
+    }
+    if (postgres.growth === true) saturationMisses.push('postgres:queue_growth')
+    else if (postgres.growth === null) saturationReasons.push('postgres:queue_growth_unmeasured')
+  }
+  const saturation = telemetryCheck(
+    saturationReasons, saturationMisses,
+    {
+      observed: {
+        replicas: replicas.map((replica) => ({
+          replicaId: replica.replicaId,
+          role: replica.role,
+          memoryLimitBytes: replica.memoryLimitBytes,
+          missingFields: replica.missingFields ?? [],
+          postWarmup: replica.postWarmup ?? null,
+        })),
+        postgres: postgres ? {
+          sampleCount: postgres.sampleCount,
+          growth: postgres.growth,
+          missingFields: postgres.missingFields ?? [],
+        } : null,
+      },
+    },
+  )
+
+  const replacementReasons = []
+  const replacementMisses = []
+  const records = Array.isArray(telemetry.replacements) ? telemetry.replacements : []
+  if (!records.length) replacementReasons.push('replacement_records_missing')
+  for (const record of records) {
+    const label = record.actionId ?? '<unknown>'
+    if (record.outcomeClass === 'failed') {
+      replacementMisses.push(`${label}:replacement_failed`)
+      if (record.missing?.includes('failure_attribution')) {
+        replacementReasons.push(`${label}:failure_unattributed`)
+      }
+      continue
+    }
+    if (record.outcomeClass !== 'succeeded') replacementReasons.push(`${label}:outcome_unknown`)
+    if (record.missing?.length) {
+      replacementReasons.push(`${label}:missing:${record.missing.join(',')}`)
+    }
+    if (!record.before?.sampleCount) replacementReasons.push(`${label}:before_samples_missing`)
+    if (!record.after?.sampleCount) replacementReasons.push(`${label}:after_samples_missing`)
+  }
+  const expectedReplacements = scope?.expectedReplacements
+  if (Number.isInteger(expectedReplacements) && expectedReplacements > records.length) {
+    replacementReasons.push(`replacement_count_shortfall:${records.length}/${expectedReplacements}`)
+  }
+  const replacementsCheck = telemetryCheck(
+    replacementReasons, replacementMisses,
+    {
+      observed: {
+        count: records.length,
+        records: records.map((record) => ({
+          actionId: record.actionId, role: record.role, replicaId: record.replicaId,
+          previousInstanceId: record.previousInstanceId, nextInstanceId: record.nextInstanceId,
+          outcomeClass: record.outcomeClass,
+          before: record.before, after: record.after, missing: record.missing,
+        })),
+      },
+    },
+  )
+
+  const hostReasons = []
+  const hostMisses = []
+  if (!postgres || !postgres.sampleCount) hostReasons.push('postgres:no_samples')
+  else {
+    hostReasons.push(...phaseCoverageReasons(postgres.phaseCoverage, 'postgres-host'))
+    if (postgres.hostMissingFields?.length) {
+      hostReasons.push(`postgres-host:missing_metrics:${postgres.hostMissingFields.join(',')}`)
+    }
+  }
+  const postgresHost = telemetryCheck(
+    hostReasons, hostMisses,
+    {
+      observed: postgres ? {
+        hostMetrics: postgres.hostMetrics === true,
+        hostMissingFields: postgres.hostMissingFields ?? [],
+        hostCpuPercent: postgres.maxima?.hostCpuPercent ?? null,
+        hostIoWaitPercent: postgres.maxima?.hostIoWaitPercent ?? null,
+        hostStorageLatencyMs: postgres.maxima?.hostStorageLatencyMs ?? null,
+        connections: postgres.maxima?.connections ?? null,
+        maxConnections: postgres.maxima?.maxConnections ?? null,
+        lockWaits: postgres.maxima?.lockWaits ?? null,
+        ioWaits: postgres.maxima?.ioWaits ?? null,
+        oldestRegularCommandMs: postgres.maxima?.oldestRegularCommandMs ?? null,
+        oldestImportMs: postgres.maxima?.oldestImportMs ?? null,
+        queryLatencyAllSamples: postgres.maxima?.queryLatencyAllSamples ?? null,
+        phases: postgres.phases ?? {},
+        waitBreakdownPeaks: postgres.waitBreakdownPeaks ?? [],
+      } : null,
+    },
+  )
+
+  const objectReasons = []
+  const objectMisses = []
+  const objectStorage = telemetry.objectStorage
+  if (!objectStorage || !objectStorage.probeCount) objectReasons.push('object-storage:no_probes')
+  else {
+    objectReasons.push(...phaseCoverageReasons(objectStorage.phaseCoverage, 'object-storage'))
+    if (hasSetupPhase && !objectStorage.setupProbeCount) objectReasons.push('object-storage:setup_probe_missing')
+    if (objectStorage.failedProbes > 0) objectMisses.push('object-storage:probe_failed')
+    if (objectStorage.unverifiedProbes > 0) objectMisses.push('object-storage:probe_readback_unverified')
+    if (objectStorage.uncleanedProbes > 0) objectMisses.push('object-storage:probe_cleanup_failed')
+  }
+  const operations = objectStorage?.operations ?? {}
+  for (const operation of ['put', 'head', 'get', 'delete']) {
+    if ((operations[operation]?.failed ?? 0) > 0) objectMisses.push(`object-storage:operation_failed:${operation}`)
+  }
+  if (!(operations.put?.count > 0)) objectReasons.push('object-storage:actual_put_missing')
+  if (!(operations.get?.count > 0)) objectReasons.push('object-storage:actual_get_missing')
+  else {
+    if ((operations.get.unverified ?? 0) > 0) objectMisses.push('object-storage:actual_get_unverified')
+    if (!(operations.get.verified > 0)) objectReasons.push('object-storage:actual_get_verification_missing')
+  }
+  const objectStorageCheck = telemetryCheck(
+    objectReasons, objectMisses,
+    {
+      observed: objectStorage ? {
+        probeCount: objectStorage.probeCount,
+        failedProbes: objectStorage.failedProbes,
+        unverifiedProbes: objectStorage.unverifiedProbes,
+        uncleanedProbes: objectStorage.uncleanedProbes,
+        probeLatencyAllSamples: objectStorage.probeLatencyAllSamples,
+        operationCount: objectStorage.operationCount,
+        operations,
+        phases: objectStorage.phases ?? {},
+      } : null,
+    },
+  )
+
+  const generatorReasons = []
+  const generatorMisses = []
+  const generator = telemetry.generator
+  if (!generator || !generator.sampleCount) generatorReasons.push('generator:no_samples')
+  else {
+    generatorReasons.push(...phaseCoverageReasons(generator.phaseCoverage, 'generator'))
+    if (hasSetupPhase && !generator.setupSampleCount) generatorReasons.push('generator:setup_samples_missing')
+    if (generator.missingFields?.length) {
+      generatorReasons.push(`generator:missing_metrics:${generator.missingFields.join(',')}`)
+    }
+    const rates = generator.rates?.paced
+    if (!rates || !Number.isFinite(rates.offeredPerSecond) || !Number.isFinite(rates.achievedPerSecond)) {
+      generatorReasons.push('generator:paced_rates_missing')
+    }
+  }
+  const generatorCheck = telemetryCheck(
+    generatorReasons, generatorMisses,
+    {
+      observed: generator ? {
+        sampleCount: generator.sampleCount,
+        maxRssBytes: generator.maxRssBytes,
+        maxCpuUtilization: generator.maxCpuUtilization,
+        eventLoopP99AllSamples: generator.eventLoopP99AllSamples,
+        rates: generator.rates ?? {},
+        phases: generator.phases ?? {},
+      } : null,
+    },
+  )
+
+  return {
+    status: combineStatus([
+      saturation.status, replacementsCheck.status, postgresHost.status,
+      objectStorageCheck.status, generatorCheck.status,
+    ]),
+    saturation,
+    replacements: replacementsCheck,
+    postgresHost,
+    objectStorage: objectStorageCheck,
+    generator: generatorCheck,
+    missing: telemetry.missing ?? [],
+  }
+}
+
+export function referenceScorecard({ formats, preparedByFormat, actual, submissions, initial, pacedStart, samples, scope, setupFailure, telemetry }) {
   const equals = (target, observed) => ({ target, observed: observed ?? null, status:
     observed == null ? 'unmeasured' : observed === target ? 'passed' : 'missed' })
   const atLeast = (target, observed) => ({ target, observed: observed ?? null, status:
@@ -234,9 +491,12 @@ export function referenceScorecard({ formats, preparedByFormat, actual, submissi
   ]
   const status = checks.some((check) => check.status === 'missed') ? 'missed'
     : setupFailure || checks.some((check) => check.status === 'unmeasured') ? 'unmeasured' : 'passed'
+  const telemetryResult = telemetryScorecard(telemetry, { scope })
   return {
     referenceWorkload: { status, counts, prepared, initialOccupancy, pacedStartOccupancy, initialPlacement,
       pacedReadyReplicas, pacedRates, submitted, sampledConfirmedSubscriptionCap,
+      saturation: telemetryResult.saturation,
+      telemetry: telemetryResult,
       sustainedOccupancy: {
         status: 'unmeasured',
         reason: 'Client samples describe occupancy at discrete instants. Intentional disconnects and faults interrupt occupancy during paced traffic.',
