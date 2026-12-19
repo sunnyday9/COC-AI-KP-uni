@@ -5,30 +5,74 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { keeperPressureMetrics, requestKeeper } from '../../server/src/services/kpAdmission.ts'
 import { roomWorkerId } from '../../server/src/services/roomStorage.ts'
-
-if (isMainThread && (process.env.AIKP_SYNTHETIC_CHILD !== '1' || process.env.MOCK_AI !== '1' || !process.send)) {
-  throw new Error('Synthetic preload requires the isolated staging harness')
-}
+import {
+  connectKeeperRelayFromEnv, keeperTransportMode, sendKeeperSignal, setKeeperSignalSink,
+} from './fault-transport.mjs'
 
 const loop = monitorEventLoopDelay({ resolution: 20 })
 if (isMainThread) loop.enable()
-if (isMainThread && process.env.ROOM_RUNTIME === 'worker') process.send({ type: 'worker-identity', roomWorkerId })
-if (isMainThread) process.on('message', (message) => {
-  if (message === 'drain') process.emit('SIGTERM')
-  if (message === 'sample') process.send({
-    type: 'sample', rss: process.memoryUsage.rss(), eventLoopP99Ms: loop.percentile(99) / 1e6,
-    keeper: process.env.ROOM_RUNTIME === 'worker' ? keeperPressureMetrics('synthetic-fixture') : undefined,
-  })
-})
-
 const barriers = new Set()
-if (isMainThread) process.on('message', (message) => {
-  if (message?.type === 'arm') barriers.add(message.id)
+const barrierMetadata = new Map()
+let relayRole = null
+let relayTransport = null
+
+const isRoomWorker = () => relayRole ? relayRole === 'room-worker' : process.env.ROOM_RUNTIME === 'worker'
+
+function correlationOf(message) {
+  const correlation = {}
+  for (const name of ['requestId', 'operationId', 'actionId']) {
+    if (typeof message?.[name] === 'string') correlation[name] = message[name]
+  }
+  return correlation
+}
+
+function handleControlMessage(message) {
+  if (message === 'drain' || message?.type === 'drain') {
+    process.emit('SIGTERM')
+    return
+  }
+  if (message === 'sample' || message?.type === 'sample') {
+    const sample = { type: 'sample', rss: process.memoryUsage.rss(), eventLoopP99Ms: loop.percentile(99) / 1e6 }
+    if (isRoomWorker()) sample.keeper = keeperPressureMetrics('synthetic-fixture')
+    if (message && typeof message === 'object' && typeof message.requestId === 'string') {
+      sample.requestId = message.requestId
+    }
+    sendKeeperSignal(sample)
+    return
+  }
+  if (message?.type === 'arm') {
+    barriers.add(message.id)
+    const metadata = correlationOf(message)
+    if (Object.keys(metadata).length > 0) barrierMetadata.set(message.id, metadata)
+    else barrierMetadata.delete(message.id)
+    return
+  }
   if (message?.type === 'disarm') {
     barriers.delete(message.id)
-    process.send({ type: 'disarmed', id: message.id })
+    barrierMetadata.delete(message.id)
+    sendKeeperSignal({ type: 'disarmed', id: message.id, ...correlationOf(message) })
   }
-})
+}
+
+if (isMainThread) {
+  const mode = keeperTransportMode(process.env)
+  if (mode === 'relay') {
+    relayTransport = await connectKeeperRelayFromEnv(process.env, { unref: true })
+    relayRole = relayTransport.identity.role
+    setKeeperSignalSink((message) => relayTransport.send(message))
+    relayTransport.onMessage((message) => handleControlMessage(message))
+    void relayTransport.closed.then(() => {
+      if (!process.exitCode) process.emit('SIGTERM')
+    })
+  } else {
+    if (process.env.AIKP_SYNTHETIC_CHILD !== '1' || process.env.MOCK_AI !== '1' || !process.send) {
+      throw new Error('Synthetic preload requires the isolated staging harness')
+    }
+    setKeeperSignalSink((message) => process.send(message))
+    process.on('message', (message) => handleControlMessage(message))
+  }
+  if (isRoomWorker()) sendKeeperSignal({ type: 'worker-identity', roomWorkerId })
+}
 
 /** Keep worker admission and request retry logic real. Replace only the model's response and fault barrier. */
 export async function runKpTurn(_userId, { messages }, turn) {
@@ -47,7 +91,9 @@ export async function runKpTurn(_userId, { messages }, turn) {
     try {
       if (acknowledgedFault) {
         barriers.delete(acknowledgedFault)
-        process.send({ type: 'fault', stage: 'ack', id: acknowledgedFault })
+        const metadata = barrierMetadata.get(acknowledgedFault) ?? {}
+        barrierMetadata.delete(acknowledgedFault)
+        sendKeeperSignal({ type: 'fault', stage: 'ack', id: acknowledgedFault, ...metadata })
         await delay(120_000, undefined, { signal })
       }
       await delay(injectLimit ? 40 : plannedMs, undefined, { signal })
@@ -57,7 +103,9 @@ export async function runKpTurn(_userId, { messages }, turn) {
         })
       }
     } finally {
-      if (!acknowledgedFault) process.send({ type: 'provider', id: active, ms: performance.now() - started, rateLimit: injectLimit })
+      if (!acknowledgedFault) {
+        sendKeeperSignal({ type: 'provider', id: active, ms: performance.now() - started, rateLimit: injectLimit })
+      }
     }
   }
   if (execution) await requestKeeper(execution, work)
@@ -66,7 +114,9 @@ export async function runKpTurn(_userId, { messages }, turn) {
   if (effectAction) {
     turn.mutatorFactory(turn.activeCharacterId).updateCharacterHP(-2)
     if (barriers.delete(effectAction)) {
-      process.send({ type: 'fault', stage: 'effect', id: effectAction })
+      const metadata = barrierMetadata.get(effectAction) ?? {}
+      barrierMetadata.delete(effectAction)
+      sendKeeperSignal({ type: 'fault', stage: 'effect', id: effectAction, ...metadata })
       await delay(120_000, undefined, { signal: execution?.signal })
     }
   }
