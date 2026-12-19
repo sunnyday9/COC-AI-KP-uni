@@ -6,9 +6,28 @@ import {
   telemetryScorecard,
 } from './workload.mjs'
 import { TelemetryCollector } from './telemetry.mjs'
+import { createTimeline } from './timeline.mjs'
+import { summarizeAttribution } from './diagnostics.mjs'
 
 const OPEN = 1
 const formats = ['txt', 'docx', 'pdf']
+const attributionRunId = 'workload-reference-fixture'
+const attributionSha = 'd4e7f73edf23d75e57edecc664e4c7cf893d193e'
+let passingAttribution
+
+function passingDiagnostics() {
+  if (!passingAttribution) {
+    const timeline = createTimeline({
+      runId: attributionRunId, deploymentSha: attributionSha,
+      clock: { now: () => 0, isoNow: () => '2026-12-18T00:00:00.000Z' },
+    })
+    timeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+    passingAttribution = summarizeAttribution({
+      timeline: timeline.list(), runId: attributionRunId, deploymentSha: attributionSha,
+    })
+  }
+  return passingAttribution
+}
 
 function referenceEvidence() {
   const clients = Array.from({ length: 5000 }, (_, index) => {
@@ -39,9 +58,92 @@ function referenceEvidence() {
     initial,
     pacedStart: initial,
     samples: [initial],
-    scope: { pacedReadyReplicas: { gateways: 6, roomWorkers: 5, preparationWorkers: 2 } },
+    scope: {
+      runId: attributionRunId, deploymentSha: attributionSha,
+      pacedReadyReplicas: { gateways: 6, roomWorkers: 5, preparationWorkers: 2 },
+    },
+    diagnostics: passingDiagnostics(),
   }
 }
+
+test('reference workload attribution ignores caller overrides and requires bound diagnostics', () => {
+  const evidence = referenceEvidence()
+  const withoutDiagnostics = referenceScorecard({ ...evidence, diagnostics: undefined }).referenceWorkload
+  assert.equal(withoutDiagnostics.attribution.status, 'unmeasured')
+  assert.deepEqual(withoutDiagnostics.attribution.reasons, ['diagnostics_missing'])
+  assert.equal(withoutDiagnostics.status, 'unmeasured')
+
+  const overrideWithoutDiagnostics = referenceScorecard({
+    ...evidence, diagnostics: undefined, attribution: { status: 'passed' },
+  }).referenceWorkload
+  assert.equal(overrideWithoutDiagnostics.attribution.status, 'unmeasured')
+  assert.deepEqual(overrideWithoutDiagnostics.attribution.reasons, ['diagnostics_missing'])
+
+  const timeline = createTimeline({
+    runId: attributionRunId, deploymentSha: attributionSha,
+    clock: { now: () => 0, isoNow: () => '2026-12-18T00:00:00.000Z' },
+  })
+  timeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  const unclassifiedDiagnostics = summarizeAttribution({
+    timeline: timeline.list(), clientClosed: [{ timestamp: '2026-12-18T00:00:00.000Z' }],
+    runId: attributionRunId, deploymentSha: attributionSha,
+  })
+  const withUnclassified = referenceScorecard({
+    ...evidence, diagnostics: unclassifiedDiagnostics,
+    attribution: { status: 'passed', observed: { clientClosedUnclassified: 0 } },
+  })
+  assert.equal(withUnclassified.referenceWorkload.attribution.status, 'missed')
+  assert.deepEqual(withUnclassified.referenceWorkload.attribution.misses, ['client_closed_unclassified:1'])
+  assert.equal(withUnclassified.referenceWorkload.status, 'missed')
+  assert.equal(withUnclassified.referenceAcceptance.status, 'unmeasured')
+
+  const missingScope = referenceScorecard({
+    ...evidence, scope: { pacedReadyReplicas: evidence.scope.pacedReadyReplicas },
+  }).referenceWorkload
+  assert.equal(missingScope.attribution.status, 'unmeasured')
+  assert.deepEqual(missingScope.attribution.reasons, ['attribution_binding_missing'])
+  assert.equal(missingScope.status, 'unmeasured')
+
+  const foreignRunTimeline = createTimeline({
+    runId: 'foreign-reference-run', deploymentSha: attributionSha,
+    clock: { now: () => 0, isoNow: () => '2026-12-18T00:00:00.000Z' },
+  })
+  foreignRunTimeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  const foreignRunDiagnostics = summarizeAttribution({
+    timeline: foreignRunTimeline.list(), clientClosed: [],
+    runId: 'foreign-reference-run', deploymentSha: attributionSha,
+  })
+  const withForeignRun = referenceScorecard({ ...evidence, diagnostics: foreignRunDiagnostics }).referenceWorkload
+  assert.equal(withForeignRun.attribution.status, 'unmeasured')
+  assert.deepEqual(withForeignRun.attribution.reasons, ['attribution_binding_mismatch'])
+  assert.equal(withForeignRun.status, 'unmeasured')
+
+  const foreignSha = 'f'.repeat(40)
+  const foreignShaTimeline = createTimeline({
+    runId: attributionRunId, deploymentSha: foreignSha,
+    clock: { now: () => 0, isoNow: () => '2026-12-18T00:00:00.000Z' },
+  })
+  foreignShaTimeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  const foreignShaDiagnostics = summarizeAttribution({
+    timeline: foreignShaTimeline.list(), clientClosed: [],
+    runId: attributionRunId, deploymentSha: foreignSha,
+  })
+  const withForeignSha = referenceScorecard({ ...evidence, diagnostics: foreignShaDiagnostics }).referenceWorkload
+  assert.equal(withForeignSha.attribution.status, 'unmeasured')
+  assert.deepEqual(withForeignSha.attribution.reasons, ['attribution_binding_mismatch'])
+  assert.equal(withForeignSha.status, 'unmeasured')
+
+  const incompleteSetup = summarizeAttribution({
+    timeline: timeline.list(), setupFailure: { stage: 'traffic', code: 'Error' },
+    runId: attributionRunId, deploymentSha: attributionSha,
+  })
+  const withIncompleteSetup = referenceScorecard({ ...evidence, diagnostics: incompleteSetup })
+  assert.equal(withIncompleteSetup.referenceWorkload.attribution.status, 'unmeasured')
+  assert.ok(withIncompleteSetup.referenceWorkload.attribution.reasons.some((reason) =>
+    reason.startsWith('setup_failure_incomplete:')))
+  assert.equal(withIncompleteSetup.referenceWorkload.status, 'unmeasured')
+  assert.equal(withIncompleteSetup.referenceAcceptance.status, 'unmeasured')
+})
 
 test('the observed reference workload can pass while deployment acceptance remains unmeasured', () => {
   const evidence = referenceEvidence()

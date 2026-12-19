@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "kind": "legacy-report-redacted-projection",
+  "source": {
+    "label": "5bf86fb",
+    "revision": "5bf86fbe2a63a0da34a0f687fe0718e16dd7af5a",
+    "reportFile": "mixed-report.json",
+    "reportSha256": "29FB1486A02E568F8BFFCEBF6A28766EE04CDFA9348217ED7842250504EC711C",
+    "clientClosedSha256": null,
+    "faultWindowsSha256": null,
+    "projection": [
+      "revision",
+      "started",
+      "workload.referenceWorkload.status",
+      "raw.failures(phase,code,count)",
+      "raw.reconnects(phase,count)",
+      "workerFailures(stage,workerSlot,failure,count)",
+      "gatewayFailure(counts,duration)"
+    ]
+  },
+  "observed": {
+    "started": "2026-12-15T22:13:27.867Z",
+    "workloadStatus": "missed",
+    "hasTimeline": false,
+    "hasDiagnostics": false,
+    "hasSetupFailure": false,
+    "hasClientClosed": false,
+    "failureCounts": [
+      {
+        "phase": "pause",
+        "code": "queue_full",
+        "count": 7
+      },
+      {
+        "phase": "worker_recovery_timeout",
+        "code": "worker_recovery_timeout",
+        "count": 1
+      }
+    ],
+    "rawFailureCount": 8,
+    "reconnectCounts": {
+      "client_wave": 12,
+      "gateway_restart": 10,
+      "worker_failover": 2
+    },
+    "reconnectRowCount": 24,
+    "workerFailureCount": 2,
+    "workerFailures": [
+      {
+        "stage": "pending-takeover",
+        "workerSlot": 0,
+        "failure": "fault_recovery_incomplete"
+      },
+      {
+        "stage": "pending-takeover",
+        "workerSlot": 1,
+        "failure": "worker_lease_takeover_timeout"
+      }
+    ],
+    "gatewayFailure": {
+      "affected": 10,
+      "membersBefore": 28,
+      "membersAfter": 28,
+      "membershipPreserved": true,
+      "exitCode": 0,
+      "replacementReadyMs": 2838.307
+    },
+    "missingCorrelation": {
+      "timeline": true,
+      "diagnostics": true,
+      "setupFailure": true,
+      "clientClosed": true,
+      "workerFailures": [
+        "actionId",
+        "runId",
+        "revision",
+        "requestedAt",
+        "exitedAt",
+        "readyAt"
+      ],
+      "gatewayFailure": [
+        "nextInstanceId",
+        "exitedAt",
+        "readyAt",
+        "actionId"
+      ]
+    }
+  }
+}
