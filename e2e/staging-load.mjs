@@ -26,6 +26,9 @@ import {
   summarizeClientWave, summarizeOccupancy, telemetryScorecard,
 } from './staging/workload.mjs'
 import { createLocalLifecycleController } from './staging/lifecycle.mjs'
+import { createTimeline } from './staging/timeline.mjs'
+import { classifyErrorKind, collectDiagnosticsReport, sanitizeSetupFailure } from './staging/diagnostics.mjs'
+import { errorTag } from './staging/safe-diagnostics.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const profile = process.env.STAGING_PROFILE ?? 'local'
@@ -147,6 +150,27 @@ const runId = 'local-' + randomBytes(8).toString('hex')
 const runContext = Object.freeze({ runId, deploymentSha: report.revision, startedAt: report.started })
 report.runId = runId
 report.deploymentSha = report.revision
+report.scope.runId = runId
+report.scope.deploymentSha = report.revision
+const timeline = createTimeline({
+  runId, deploymentSha: report.revision, startedAt: report.started,
+  clock: { now: () => performance.now(), isoNow: () => atFor(performance.now()) },
+})
+let timelinePhaseName = 'setup'
+let stage = 'preflight'
+let connectionSequence = 0
+let reconnectSequence = 0
+let teardownStarted = false
+const clientClosed = []
+function recordTimeline(event, { phase = timelinePhaseName, initiator = 'harness', intent = 'setup', ...rest } = {}) {
+  return timeline.append({ phase, event, initiator, intent, ...rest })
+}
+function transitionPhase(phase, intent = 'traffic') {
+  if (phase === timelinePhaseName) return null
+  timelinePhaseName = phase
+  return recordTimeline('phase_changed', { phase, initiator: 'harness', intent })
+}
+recordTimeline('run_started', { initiator: 'harness', intent: 'setup' })
 const loop = monitorEventLoopDelay({ resolution: 20 })
 const generatorCpu = { baseline: process.cpuUsage(), perf: performance.now() }
 function sampleGeneratorCpu(now = performance.now()) {
@@ -169,8 +193,41 @@ let sampling
 let occupancyPhase
 let telemetry
 
-function errorTag(error) {
-  return typeof error?.code === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(error.code) ? error.code : error?.name
+function finishConnection(socket, closeCode) {
+  const connection = socket?.timelineConnection
+  if (!connection || connection.closedRecorded) return
+  connection.closedRecorded = true
+  const cause = socket.closeCause ?? {}
+  const initiator = cause.initiator ?? 'unknown'
+  const intent = cause.intent ?? 'unexpected'
+  const code = cause.code ?? (cause.initiator || cause.intent ? undefined : 'close_' + closeCode)
+  const identity = {
+    ...(connection.replicaId ? { replicaId: connection.replicaId } : {}),
+    ...(connection.instanceId ? { instanceId: connection.instanceId } : {}),
+    ...(connection.revision ? { revision: connection.revision } : {}),
+  }
+  const event = recordTimeline('client_closed', {
+    phase: cause.phase ?? timelinePhaseName,
+    initiator,
+    intent,
+    connectionId: connection.id,
+    clientId: connection.clientId,
+    ...(connection.roomId ? { roomId: connection.roomId } : {}),
+    ...identity,
+    ...(cause.actionId ? { actionId: cause.actionId } : {}),
+    ...(cause.requestId ? { requestId: cause.requestId } : {}),
+    ...(code ? { code } : {}),
+  })
+  clientClosed.push({
+    timelineId: event.timelineId,
+    connectionId: connection.id,
+    clientId: connection.clientId,
+    ...(connection.roomId ? { roomId: connection.roomId } : {}),
+    ...identity,
+    ...(cause.actionId ? { actionId: cause.actionId } : {}),
+    ...(cause.requestId ? { requestId: cause.requestId } : {}),
+    ...(code ? { code } : {}),
+  })
 }
 
 function recordTelemetryFailure(phase, error) {
@@ -309,17 +366,25 @@ const lifecycle = createLocalLifecycleController({ config, runContext, localRunt
 
 async function start(role, index, priorPort) {
   runCancellation.signal.throwIfAborted()
+  const actionId = nextActionId('start', role + '-' + index)
+  recordTimeline('replica_start_requested', { initiator: 'harness', intent: 'setup', actionId })
   try {
-    return await lifecycle.startReplica({
+    const record = await lifecycle.startReplica({
       role, index, port: priorPort,
-      actionId: nextActionId('start', role + '-' + index),
+      actionId,
       signal: runCancellation.signal,
     })
+    recordTimeline('replica_ready', {
+      initiator: 'harness', intent: 'setup', actionId,
+      replicaId: record.replicaId, instanceId: record.instanceId, revision: record.revision, role: record.lifecycleRole,
+    })
+    return record
   } catch (error) {
     // Report only recognized error classes, never raw driver errors or credentials.
     const diagnostic = error?.localProcess?.diagnostic ?? ''
     const recognized = diagnostic.match(/\b(?:ERR_[A-Z0-9_]+|[A-Za-z]+Error)\b|PostgreSQL operation failed \([A-Z0-9]{5}\)/g)
     setup.push({ role, index, failure: errorTag(error), diagnostics: [...new Set(recognized ?? [])] })
+    recordTimeline('replica_start_failed', { initiator: 'harness', intent: 'setup', actionId, code: errorTag(error) })
     if (error?.code === 'LIFECYCLE_ABORTED' && runCancellation.signal.aborted) {
       throw runCancellation.signal.reason ?? error
     }
@@ -329,14 +394,23 @@ async function start(role, index, priorPort) {
 
 async function stop(processRecord, killSignal = 'SIGTERM') {
   if (!processRecord.active) return
-  return lifecycle.stopWorker({
+  const actionId = nextActionId('stop', processRecord.replicaId)
+  const instanceId = processRecord.roomWorkerId ?? processRecord.instanceId
+  const identity = {
+    actionId, replicaId: processRecord.replicaId, instanceId, revision: processRecord.revision,
+    role: processRecord.lifecycleRole ?? 'room-worker',
+  }
+  recordTimeline('worker_stop_requested', { initiator: 'harness', intent: 'worker_stop', ...identity })
+  const record = await lifecycle.stopWorker({
     replicaId: processRecord.replicaId,
-    instanceId: processRecord.roomWorkerId ?? processRecord.instanceId,
+    instanceId,
     expectedRevision: runContext.deploymentSha,
-    actionId: nextActionId('stop', processRecord.replicaId),
+    actionId,
     killSignal,
     signal: runCancellation.signal,
   })
+  recordTimeline('worker_stop_completed', { initiator: 'harness', intent: 'worker_stop', ...identity })
+  return record
 }
 
 function request(gateway, route, id, options = {}) {
@@ -453,11 +527,27 @@ function applyFrame(person, frame, gateway) {
   }
 }
 
+function timelineIdentity(source) {
+  return {
+    ...(source?.replicaId ? { replicaId: source.replicaId } : {}),
+    ...(source?.instanceId ? { instanceId: source.instanceId } : {}),
+    ...(source?.revision ? { revision: source.revision } : {}),
+  }
+}
+
 async function connect(person, destination = person.gateway, cursor) {
   runCancellation.signal.throwIfAborted()
-  const socket = new WebSocket(gates[destination].base.replace(/^http:/, 'ws:') + '/ws?token=' + token(person.id), {
+  const gate = gates[destination]
+  const connection = {
+    id: 'conn-' + (++connectionSequence),
+    clientId: person.id,
+    ...(person.room ? { roomId: person.room } : {}),
+    ...timelineIdentity(gate),
+  }
+  const socket = new WebSocket(gate.base.replace(/^http:/, 'ws:') + '/ws?token=' + token(person.id), {
     handshakeTimeout: 10000,
   })
+  socket.timelineConnection = connection
   person.socket = socket
   person.gateway = destination
   person.replaying = cursor !== undefined
@@ -467,6 +557,15 @@ async function connect(person, destination = person.gateway, cursor) {
   socket.once('open', () => {
     opened = true
     if (duringPacedTraffic()) pacedTransports.established++
+    recordTimeline('socket_opened', {
+      phase: timelinePhaseName,
+      initiator: 'harness',
+      intent: trafficStarted === undefined ? 'setup' : 'traffic',
+      connectionId: connection.id,
+      clientId: person.id,
+      ...(person.room ? { roomId: person.room } : {}),
+      ...timelineIdentity(connection),
+    })
   })
   socket.on('message', (raw) => {
     const frame = JSON.parse(String(raw))
@@ -483,10 +582,20 @@ async function connect(person, destination = person.gateway, cursor) {
     const status = response.statusCode
     response.resume()
     socket.handshakeFailure = 'http_' + status
+    socket.closeCause = { initiator: 'gateway', intent: 'unexpected', code: socket.handshakeFailure }
     socket.terminate()
   })
-  socket.on('error', () => socket.terminate())
-  socket.on('close', () => {
+  socket.on('error', (error) => {
+    recordTimeline('socket_error', {
+      phase: timelinePhaseName, initiator: 'network', intent: 'unexpected',
+      connectionId: connection.id, clientId: person.id,
+      ...(person.room ? { roomId: person.room } : {}),
+      ...timelineIdentity(connection), code: errorTag(error),
+    })
+    socket.terminate()
+  })
+  socket.on('close', (code) => {
+    finishConnection(socket, code)
     if (socket.intentional || socket.gatewayFailure) return
     person.transportDrops++
     if (opened && duringPacedTraffic()) pacedTransports.unexpectedDrops++
@@ -506,7 +615,25 @@ async function connect(person, destination = person.gateway, cursor) {
     socket.roomVerified = true
     return result
   } catch (error) {
+    const kind = classifyErrorKind(error, { signalAborted: runCancellation.signal.aborted })
+    const code = socket.handshakeFailure ?? errorTag(error)
+    if (!socket.closeCause) {
+      if (kind === 'timeout') {
+        socket.closeCause = { initiator: 'timeout', intent: 'timeout', code }
+        recordTimeline('timeout', {
+          phase: timelinePhaseName, initiator: 'timeout', intent: 'timeout',
+          connectionId: connection.id, clientId: person.id,
+          ...(person.room ? { roomId: person.room } : {}),
+          ...timelineIdentity(connection), code,
+        })
+      } else if (kind === 'cancelled') {
+        socket.closeCause = { initiator: 'harness', intent: 'cancelled', code: code === 'ERROR' ? 'ABORT_ERR' : code }
+      } else {
+        socket.closeCause = { initiator: 'unknown', intent: 'unexpected', code }
+      }
+    }
     socket.terminate()
+    finishConnection(socket, 1006)
     if (socket.handshakeFailure) throw Object.assign(error, { code: socket.handshakeFailure })
     throw error
   }
@@ -516,11 +643,11 @@ function duringPacedTraffic() {
   return trafficStarted !== undefined && performance.now() - trafficStarted < config.pacedSec * 1000
 }
 
-async function reconnect(person, gateway, phase, started, cursor) {
+async function reconnect(person, gateway, phase, started, cursor, causal) {
   const previous = person.reconnectQueue
   const attempt = (async () => {
     await previous
-    await performReconnect(person, gateway, phase, started, cursor ?? person.seq)
+    await performReconnect(person, gateway, phase, started, cursor ?? person.seq, causal)
   })()
   person.reconnectQueue = attempt
   try {
@@ -530,11 +657,29 @@ async function reconnect(person, gateway, phase, started, cursor) {
   }
 }
 
-async function performReconnect(person, gateway, phase, started, cursor) {
+function reconnectIntent(phase) {
+  if (phase === 'gateway_restart') return 'gateway_drain'
+  if (phase === 'worker_failover') return 'worker_stop'
+  return 'planned_reconnect'
+}
+
+async function performReconnect(person, gateway, phase, started, cursor, causal) {
   person.rejoined = true
   const record = { phase, clientId: person.id, gateway, requestedCursor: cursor, active: !!person.room }
   const attemptStarted = performance.now()
   reconnects.push(record)
+  const intent = causal?.intent ?? reconnectIntent(phase)
+  const requestId = 'reconnect-c' + person.id + '-' + (++reconnectSequence)
+  const oldConnection = person.socket?.timelineConnection
+  const causalFields = {
+    ...(causal?.actionId ? { actionId: causal.actionId } : {}),
+  }
+  recordTimeline('reconnect_started', {
+    phase: timelinePhaseName, initiator: 'harness', intent, requestId, clientId: person.id,
+    ...(person.room ? { roomId: person.room } : {}),
+    ...(oldConnection ? { connectionId: oldConnection.id, ...timelineIdentity(oldConnection) } : {}),
+    ...causalFields,
+  })
   if (person.socket?.gatewayFailure || (person.socket?.readyState === WebSocket.OPEN && person.socket.roomVerified)) {
     person.plannedReconnect = phase
   }
@@ -542,13 +687,28 @@ async function performReconnect(person, gateway, phase, started, cursor) {
     if (person.socket) {
       person.lastKnownRoomPhase = person.socket.roomPhase ?? person.lastKnownRoomPhase
       person.socket.intentional = true
+      if (!person.socket.closeCause) {
+        person.socket.closeCause = {
+          initiator: causal?.initiator ?? 'harness', intent,
+          ...causalFields,
+        }
+      }
       person.socket.terminate()
+      finishConnection(person.socket, 1000)
     }
     Object.assign(record, await connect(person, gateway, cursor))
     person.plannedReconnect = undefined
     const arrived = record.arrivedAt ?? performance.now()
     record.ms = arrived - started
     record.attemptMs = arrived - attemptStarted
+    const newConnection = person.socket?.timelineConnection
+    recordTimeline('reconnect_completed', {
+      phase: timelinePhaseName, initiator: 'harness', intent, requestId, clientId: person.id,
+      ...(person.room ? { roomId: person.room } : {}),
+      ...(newConnection ? { connectionId: newConnection.id, ...timelineIdentity(newConnection) } : {}),
+      ...causalFields,
+      durationMs: Math.max(0, Math.round(attemptStarted ? arrived - attemptStarted : 0)),
+    })
     if (person.socket.roomVerified && person.pendingPacedChats.size) {
       record.pacedResends = resendPacedChatsAfterReconnect(person.pendingPacedChats, {
         phase, gateway, send: (action) => send(person, action),
@@ -556,6 +716,11 @@ async function performReconnect(person, gateway, phase, started, cursor) {
     }
   } catch (error) {
     record.failure = errorTag(error)
+    recordTimeline('reconnect_failed', {
+      phase: timelinePhaseName, initiator: 'harness', intent, requestId, clientId: person.id,
+      ...(person.room ? { roomId: person.room } : {}),
+      ...causalFields, code: errorTag(error),
+    })
   }
 }
 
@@ -813,23 +978,41 @@ async function restartGateway() {
     gateway: dead.index, affected: affected.length, membersBefore: membersBefore.length, startedSinceMixedMs: started - trafficStarted,
     replicaId: dead.replicaId, previousInstanceId: dead.instanceId, previousRevision: dead.revision,
   }
-  for (const person of affected) person.socket.gatewayFailure = true
+  const drainActionId = nextActionId('drain', dead.replicaId)
+  const drainIdentity = {
+    actionId: drainActionId, replicaId: dead.replicaId, instanceId: dead.instanceId,
+    revision: dead.revision, role: 'gateway',
+  }
+  recordTimeline('gateway_drain_requested', { initiator: 'harness', intent: 'gateway_drain', ...drainIdentity })
+  for (const person of affected) {
+    person.socket.gatewayFailure = true
+    person.socket.closeCause = { initiator: 'harness', intent: 'gateway_drain', actionId: drainActionId }
+  }
   // Signal handlers can be exercised without Windows' forced signal emulation.
   const drainRecord = await lifecycle.drainGateway({
-    replicaId: dead.replicaId, actionId: nextActionId('drain', dead.replicaId), reason: 'gateway_restart',
+    replicaId: dead.replicaId, actionId: drainActionId, reason: 'gateway_restart',
     signal: runCancellation.signal,
   })
+  recordTimeline('gateway_drain_completed', { initiator: 'harness', intent: 'gateway_drain', ...drainIdentity })
   const survivors = activeGateways().map((gate) => gate.index)
   await batches(affected, config.joinConcurrency, (person) =>
-    reconnect(person, survivors[(person.id - 1) % survivors.length], 'gateway_restart', started))
+    reconnect(person, survivors[(person.id - 1) % survivors.length], 'gateway_restart', started, undefined, {
+      initiator: 'harness', intent: 'gateway_drain', actionId: drainActionId,
+    }))
+  const replaceActionId = nextActionId('replace', dead.replicaId)
   const replaceRecord = await lifecycle.replaceGateway({
     replicaId: dead.replicaId, previousInstanceId: dead.instanceId,
-    actionId: nextActionId('replace', dead.replicaId), signal: runCancellation.signal,
+    actionId: replaceActionId, signal: runCancellation.signal,
   })
   const replacement = lifecycle.getLocalProcess(dead.replicaId)
   assert.equal(replacement.instanceId, replaceRecord.nextInstanceId, 'Gateway replacement identity mismatch')
   gates[0] = replacement
   const ready = performance.now()
+  recordTimeline('replacement_ready', {
+    initiator: 'harness', intent: 'gateway_drain', actionId: replaceRecord.actionId,
+    replicaId: replaceRecord.replicaId, instanceId: replaceRecord.nextInstanceId,
+    revision: replaceRecord.nextRevision, role: replaceRecord.role,
+  })
   recordTelemetryReplacement({
     actionId: replaceRecord.actionId, runId, deploymentSha: report.revision,
     operation: replaceRecord.operation, role: replaceRecord.role, replicaId: replaceRecord.replicaId,
@@ -883,6 +1066,14 @@ async function restartRoomWorkers() {
       targetedRooms.add(victim.room)
       action = offer(victim, 'recovery', stage + '-' + slot)
       Object.assign(result, { id: action.id, targetRoom: victim.room, targetLease: lease })
+      const workerIdentity = {
+        replicaId: dead.replicaId, instanceId: dead.roomWorkerId ?? dead.instanceId,
+        revision: dead.revision, role: 'room-worker',
+      }
+      recordTimeline('fault_armed', {
+        initiator: 'harness', intent: 'traffic', actionId: action.id,
+        clientId: victim.id, roomId: action.room, ...workerIdentity,
+      })
       dead.child.send({ type: 'arm', id: action.id })
       await delay(100)
       const acknowledged = await admit(victim, action, 5000)
@@ -893,7 +1084,16 @@ async function restartRoomWorkers() {
       if (result.admissionStatus !== 'pending' || result.admissionDurableStatus !== 'pending') {
         throw Object.assign(new Error('Fault victim lacks a pending durable acknowledgement'), { code: 'fault_pending_receipt_unavailable' })
       }
+      recordTimeline('action_acknowledged', {
+        initiator: 'harness', intent: 'traffic', actionId: action.id,
+        clientId: victim.id, roomId: action.room, ...workerIdentity,
+        ...(typeof result.admissionStatus === 'string' ? { code: result.admissionStatus } : {}),
+      })
       await until(() => dead.fault.get(action.id) === stage, 7000, 'fault_barrier_timeout')
+      recordTimeline('fault_barrier_reached', {
+        initiator: 'harness', intent: 'traffic', actionId: action.id, stage,
+        clientId: victim.id, roomId: action.room, ...workerIdentity,
+      })
       await recordDurable([action])
       result.acknowledgedBeforeKill = action.durableStatus === 'pending'
       assert(result.acknowledgedBeforeKill, 'Fault victim lacks a pending durable acknowledgement')
@@ -904,18 +1104,23 @@ async function restartRoomWorkers() {
       result.previousEpoch = Number(before.rows[0].worker_epoch)
       const kill = performance.now()
       result.killedSinceMixedMs = kill - trafficStarted
+      const stopActionId = nextActionId('stop', dead.replicaId)
+      const stopIdentity = { actionId: stopActionId, ...workerIdentity, instanceId: dead.roomWorkerId ?? dead.instanceId }
+      recordTimeline('worker_stop_requested', { initiator: 'harness', intent: 'worker_stop', ...stopIdentity })
       stopRecord = await lifecycle.stopWorker({
         replicaId: dead.replicaId, instanceId: dead.roomWorkerId, expectedRevision: runContext.deploymentSha,
-        actionId: nextActionId('stop', dead.replicaId), killSignal: 'SIGKILL', signal: runCancellation.signal,
+        actionId: stopActionId, killSignal: 'SIGKILL', signal: runCancellation.signal,
       })
+      recordTimeline('worker_stop_completed', { initiator: 'harness', intent: 'worker_stop', ...stopIdentity })
       result.stopActionId = stopRecord.actionId
       result.exitedAt = stopRecord.exitedAt
       result.stopSignal = stopRecord.signal
       result.stopExitCode = stopRecord.exitCode
       result.lifecycle = { stop: stopRecord }
       const other = activeGateways().find((gate) => gate.index !== result.originalGateway)
-      if (other) await reconnect(victim, other.index, 'worker_failover', kill)
-      else await reconnect(victim, victim.gateway, 'worker_failover', kill)
+      const failoverCausal = { initiator: 'harness', intent: 'worker_stop', actionId: stopActionId }
+      if (other) await reconnect(victim, other.index, 'worker_failover', kill, undefined, failoverCausal)
+      else await reconnect(victim, victim.gateway, 'worker_failover', kill, undefined, failoverCausal)
       await waitForDurable([action], 60000, 'worker_recovery_timeout')
       const leaseReplacement = await pool.query('SELECT worker_epoch FROM rooms WHERE room_id = $1', [action.room])
       result.recoveredEpoch = Number(leaseReplacement.rows[0].worker_epoch)
@@ -924,18 +1129,33 @@ async function restartRoomWorkers() {
         result.recoveredMs = recovered - kill
         result.recoveredSinceMixedMs = recovered - trafficStarted
       }
+      recordTimeline('action_completed', {
+        initiator: 'harness', intent: 'traffic', actionId: action.id,
+        clientId: victim.id, roomId: action.room, ...workerIdentity,
+      })
       const replay = await admit(victim, action, 5000)
       result.replayedReceipt = replay?.status
       result.replayGateway = replay?.gateway
       result.resentElsewhere = replay !== undefined && replay.gateway !== result.originalGateway
+      recordTimeline('action_replayed', {
+        initiator: 'harness', intent: 'traffic', actionId: action.id,
+        clientId: victim.id, roomId: action.room, ...workerIdentity,
+        ...(typeof result.replayedReceipt === 'string' ? { code: result.replayedReceipt } : {}),
+      })
+      const replaceActionId = nextActionId('replace', dead.replicaId)
       const replaceRecord = await lifecycle.replaceWorker({
         replicaId: dead.replicaId, previousInstanceId: dead.instanceId,
-        actionId: nextActionId('replace', dead.replicaId), signal: runCancellation.signal,
+        actionId: replaceActionId, signal: runCancellation.signal,
       })
       const replacementWorker = lifecycle.getLocalProcess(dead.replicaId)
       assert.equal(replacementWorker.instanceId, replaceRecord.nextInstanceId, 'Worker replacement identity mismatch')
       workers[slot] = replacementWorker
       const replacementReady = performance.now()
+      recordTimeline('replacement_ready', {
+        initiator: 'harness', intent: 'worker_stop', actionId: replaceRecord.actionId,
+        replicaId: replaceRecord.replicaId, instanceId: replaceRecord.nextInstanceId,
+        revision: replaceRecord.nextRevision, role: replaceRecord.role,
+      })
       recordTelemetryReplacement({
         actionId: replaceRecord.actionId, runId, deploymentSha: report.revision,
         operation: replaceRecord.operation, role: replaceRecord.role, replicaId: replaceRecord.replicaId,
@@ -1174,7 +1394,7 @@ function recordWorkloadWindows(windowDefinitions) {
   })
 }
 
-function budgets(pacedActions, telemetrySummary) {
+function budgets(pacedActions, telemetrySummary, attribution) {
   const { summary, catalog: catalogSummary, reconnect, integrity } = report
   const telemetryChecks = telemetryScorecard(telemetrySummary, { scope: report.scope })
   const result = (measured, passed) => measured ? (passed ? 'passed' : 'missed') : 'unmeasured'
@@ -1245,11 +1465,36 @@ function budgets(pacedActions, telemetrySummary) {
     postgresHostTelemetry: telemetryChecks.postgresHost.status,
     objectStorageTelemetry: telemetryChecks.objectStorage.status,
     generatorTelemetry: telemetryChecks.generator.status,
+    attribution: attribution?.status ?? 'unmeasured',
     liveByok: 'unmeasured',
   }
 }
 
-let stage = 'preflight'
+function connectionTimelineFields(socket) {
+  const connection = socket?.timelineConnection
+  if (!connection) return {}
+  return { connectionId: connection.id, ...timelineIdentity(connection) }
+}
+
+function beginClientTeardown() {
+  if (teardownStarted) return
+  teardownStarted = true
+  const actionId = nextActionId('teardown', 'clients')
+  transitionPhase('teardown', 'teardown')
+  recordTimeline('teardown_started', { phase: 'teardown', initiator: 'harness', intent: 'teardown', actionId })
+  recordTimeline('cleanup_started', { phase: 'teardown', initiator: 'harness', intent: 'cleanup', actionId })
+  for (const person of clients) {
+    const socket = person.socket
+    if (!socket) continue
+    socket.intentional = true
+    if (!socket.timelineConnection?.closedRecorded) {
+      socket.closeCause = { initiator: 'harness', intent: 'teardown', actionId }
+    }
+    try { socket.terminate() } catch { /* socket already gone */ }
+    finishConnection(socket, 1000)
+  }
+}
+
 try {
   const identity = await pool.query(`
     SELECT current_database() AS db, current_user AS role, version() AS version,
@@ -1265,6 +1510,7 @@ try {
   const head = await s3.send(new HeadBucketCommand({ Bucket: objectStore.bucket }), { abortSignal: AbortSignal.timeout(5000) })
   report.objectStorage = { headMs: performance.now() - objectStarted, status: head.$metadata.httpStatusCode }
   stage = 'startup'
+  transitionPhase('startup', 'setup')
   console.log('Starting synthetic gateways and workers')
   gates.push(await start('gateway', 0))
   const preparations = []
@@ -1297,6 +1543,7 @@ try {
     if (++samplingTicks % 10 === 0) track(sampleObjectStorage())
   }, 1000)
   stage = 'fixture_data'
+  transitionPhase('fixture_data', 'setup')
   report.users = Math.max(config.owners, totalSockets)
   await seedAccounts(pool, report.users, config)
   const { rows: [seeded] } = await pool.query(`
@@ -1328,7 +1575,9 @@ try {
   })))
   assert(pins.length > 0, 'At least one coherent playable fixture is required')
   await seedRooms(pool, config.rooms, config.multiRooms, pins)
+  recordTimeline('fixture_seeded', { phase: 'fixture_data', initiator: 'harness', intent: 'setup' })
   stage = 'socket_setup'
+  transitionPhase('socket_setup', 'setup')
   console.log('Connecting ' + totalSockets + ' synthetic clients to ' + config.gateways + ' gateways')
   for (let id = 1; id <= totalSockets; id++) {
     const isOwner = id <= config.rooms
@@ -1345,8 +1594,17 @@ try {
     try {
       const frame = await connect(person)
       setup.push({ kind: 'join', id: person.id, gateway: person.gateway, ms: performance.now() - started, ...frame })
+      recordTimeline('client_joined', {
+        initiator: 'harness', intent: 'setup', clientId: person.id,
+        ...(person.room ? { roomId: person.room } : {}), ...connectionTimelineFields(person.socket),
+      })
     } catch (error) {
       setup.push({ kind: 'join', id: person.id, gateway: person.gateway, failure: errorTag(error) })
+      recordTimeline('join_failed', {
+        initiator: 'harness', intent: 'setup', clientId: person.id,
+        ...(person.room ? { roomId: person.room } : {}), ...connectionTimelineFields(person.socket),
+        code: errorTag(error),
+      })
     }
   })
   report.successfulInitialJoins = setup.filter((row) => row.kind === 'join' && !row.failure).length
@@ -1372,6 +1630,7 @@ try {
   }, first)
   occupancyPhase = 'warmup'
   const warmupStarted = performance.now()
+  transitionPhase('warmup', 'traffic')
   telemetry.beginPhase('warmup', atFor(warmupStarted))
   sampleOccupancy(occupancyPhase, warmupStarted)
   await Promise.all([paced(config.warmupSec, 'warmup'), waitForWindowEnd(warmupStarted + config.warmupSec * 1000)])
@@ -1384,6 +1643,7 @@ try {
     gateways: readyReplicas('gateway'), roomWorkers: readyReplicas('worker'), preparationWorkers: readyReplicas('prep'),
   }
   trafficStarted = performance.now()
+  transitionPhase('paced', 'traffic')
   telemetry.beginPhase('paced', atFor(trafficStarted))
   occupancyPhase = 'paced'
   workload.pacedStart = sampleOccupancy(occupancyPhase, trafficStarted)
@@ -1404,6 +1664,7 @@ try {
   const pacedWindow = waitForWindowEnd(trafficStarted + duration).then(() => {
     if (occupancyPhase !== 'paced') return
     const pacedEnded = performance.now()
+    transitionPhase('recovery', 'traffic')
     telemetry.beginPhase('recovery', atFor(pacedEnded))
     sampleOccupancy(occupancyPhase, pacedEnded)
     workload.actual.pacedMs = pacedEnded - trafficStarted
@@ -1442,6 +1703,7 @@ try {
   await Promise.all([pacedWindow, mixed, catalogWork, regularImports, importBurst, burst, reconnectWave, gatewayRestart, workerRestarts])
   occupancyPhase = undefined
   stage = 'reconcile'
+  transitionPhase('reconcile', 'cleanup')
   console.log('Reconciling receipts, room events, and preparation jobs')
   await Promise.allSettled(pendingTimers)
   await Promise.all([
@@ -1452,8 +1714,22 @@ try {
   await delay(600)
   report.integrity = await reconcile()
 } catch (error) {
-  setupFailure = { stage, code: errorTag(error) }
-  console.error('Staging harness stopped during ' + stage + ' with ' + setupFailure.code)
+  const signalAborted = runCancellation.signal.aborted
+  const kind = classifyErrorKind(error, { signalAborted })
+  const initiator = kind === 'timeout' ? 'timeout' : 'harness'
+  const intent = kind === 'timeout' ? 'timeout' : kind === 'cancelled' ? 'cancelled' : 'setup'
+  const draft = sanitizeSetupFailure(error, {
+    stage, phase: timelinePhaseName, initiator, intent, cleanup: 'pending', signalAborted,
+  })
+  const event = recordTimeline('setup_failure', {
+    phase: draft.phase, initiator: draft.initiator, intent: draft.intent, stage: draft.stage, code: draft.code,
+    name: draft.name, causeCode: draft.causeCode, cleanup: draft.cleanup,
+  })
+  setupFailure = sanitizeSetupFailure(error, {
+    stage, phase: draft.phase, initiator: draft.initiator, intent: draft.intent,
+    at: event.at, timelineId: event.timelineId, cleanup: draft.cleanup, signalAborted,
+  })
+  console.error('Staging harness stopped during ' + setupFailure.stage + ' with ' + setupFailure.code)
   process.exitCode = 1
 } finally {
   runCancellation.abort()
@@ -1513,13 +1789,23 @@ try {
   if (telemetry?.currentPhase) telemetry.endPhase(atFor(performance.now()))
   const telemetrySummary = telemetry ? telemetry.summarize() : null
   report.telemetry = telemetrySummary
-  report.budgets = budgets(pacedActions, telemetrySummary)
+  const lifecycleRecords = lifecycle.listRecords()
+  beginClientTeardown()
+  const diagnosticsReport = collectDiagnosticsReport({
+    timeline, lifecycleEvents: lifecycleRecords, clientClosed, setupFailure,
+    runId, deploymentSha: report.revision,
+  })
+  report.timeline = diagnosticsReport.timeline
+  report.diagnostics = diagnosticsReport.diagnostics
+  report.attribution = diagnosticsReport.attribution
+  report.budgets = budgets(pacedActions, telemetrySummary, diagnosticsReport.attribution)
   report.workload = { ...workload, sampledOccupancy: summarizeOccupancy(occupancySamples), ...referenceScorecard({
     ...workload, formats, samples: occupancySamples, scope: report.scope, setupFailure, telemetry: telemetrySummary,
+    diagnostics: diagnosticsReport.diagnostics,
   }) }
   report.raw = { setup, imports, catalog, reconnects, actions: [...actions.values()], provider, samples, occupancySamples, failures }
   report.lifecycle = {
-    schemaVersion: 1, runId, deploymentSha: report.revision, records: lifecycle.listRecords(),
+    schemaVersion: 1, runId, deploymentSha: report.revision, records: lifecycleRecords,
   }
   loop.disable()
   try {
@@ -1529,7 +1815,7 @@ try {
     for (const person of clients) {
       if (person.socket) {
         person.socket.intentional = true
-        person.socket.terminate()
+        try { person.socket.terminate() } catch { /* socket already gone */ }
       }
     }
     await lifecycle.close()
