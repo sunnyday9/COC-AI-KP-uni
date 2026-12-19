@@ -18,6 +18,7 @@ import {
 import { durableChatWindowMs } from '../shared/constants/chatRetryMachine.ts'
 import { observePacedActions, PACED_OBSERVATION_GRACE_MS, recordActionDelivery } from './staging/paced-observation.mjs'
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
+import { loadTargetManifest, TargetManifestError } from './staging/target-manifest.mjs'
 import { selectWorkerFaultTarget } from './staging/worker-fault-target.mjs'
 import {
   createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
@@ -25,16 +26,31 @@ import {
   summarizeClientWave, summarizeOccupancy,
 } from './staging/workload.mjs'
 
+const root = fileURLToPath(new URL('..', import.meta.url))
+const profile = process.env.STAGING_PROFILE ?? 'local'
+assert(['local', 'reference', 'target'].includes(profile), 'Unknown STAGING_PROFILE')
+
+if (profile === 'target') {
+  try {
+    const target = await loadTargetManifest()
+    console.error('Staging target manifest ' + target.manifestHash +
+      ' validates offline; distributed target runtime adapter is unavailable')
+    process.exit(3)
+  } catch (error) {
+    const known = error instanceof TargetManifestError
+    console.error('Staging target manifest rejected [' + (known ? error.code : 'TARGET_MANIFEST_INVALID') + ']' +
+      (known && error.field ? ' at ' + error.field : ''))
+    process.exit(2)
+  }
+}
+
 const require = createRequire(import.meta.url)
 const { Pool } = require('pg')
 const jwt = require('jsonwebtoken')
 const WebSocket = require('ws')
 const { S3Client, HeadBucketCommand } = require('@aws-sdk/client-s3')
-const root = fileURLToPath(new URL('..', import.meta.url))
 const tsxLoader = import.meta.resolve('tsx')
 const keeperFixture = new URL('./staging/keeper.mjs', import.meta.url).href
-const profile = process.env.STAGING_PROFILE ?? 'local'
-assert(['local', 'reference'].includes(profile), 'Unknown STAGING_PROFILE')
 const reference = profile === 'reference'
 const pacedChatRetry = process.env.STAGING_PACED_CHAT_RETRY ?? 'single'
 assert(['single', 'client'].includes(pacedChatRetry), 'Unknown STAGING_PACED_CHAT_RETRY')
