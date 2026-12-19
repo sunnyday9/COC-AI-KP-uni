@@ -18,10 +18,23 @@ import {
 
 const RUN_ID = 'run-target-lifecycle-1'
 const SHA = 'b'.repeat(40)
-const CONTEXT = Object.freeze({ runId: RUN_ID, deploymentSha: SHA })
+const CONTEXT = Object.freeze({
+  runId: RUN_ID, deploymentSha: SHA, startedAt: '2026-12-19T00:00:00.000Z',
+})
 const TOKEN = 'sentinel-controller-token-4f8e2c'
 const GATEWAY_0_ORIGIN = 'https://gateway-0.staging.example.test'
 const GATEWAY_1_ORIGIN = 'https://gateway-1.staging.example.test'
+
+function makeClock(iso = '2026-12-19T00:00:02.000Z') {
+  let currentMs = Date.parse(iso)
+  return {
+    now: () => currentMs,
+    isoNow: () => new Date(currentMs).toISOString(),
+    set(value) {
+      currentMs = Date.parse(value)
+    },
+  }
+}
 
 let tempRoot
 let tls
@@ -240,7 +253,7 @@ function createFakeController() {
 
   function replaceReplica(replica) {
     state.sequence++
-    const readyAt = '2026-12-19T00:01:' + String(state.sequence).padStart(2, '0') + '.000Z'
+    const readyAt = '2026-12-19T00:00:' + String(32 + state.sequence).padStart(2, '0') + '.000Z'
     const next = {
       ...replica,
       instanceId: replica.replicaId + '-instance-new-' + state.sequence,
@@ -400,6 +413,7 @@ test('reads replica inventory over verified TLS and resolves origins to replica 
   try {
     const backend = createTargetLifecycleBackend({
       manifest: manifest(server.endpoint), secrets: controllerSecrets(), timeoutMs: 3000,
+      clock: makeClock(),
     })
     const replicas = await backend.listReplicas({ context: CONTEXT })
     assert.equal(replicas.length, 3)
@@ -463,7 +477,7 @@ test('rejects untrusted TLS and non-CA trust anchors', async (t) => {
     }), (error) => error instanceof TargetLifecycleError &&
       error.code === 'TARGET_LIFECYCLE_SECRET_INVALID' && error.field === 'secrets.controller.caPem')
     const good = createTargetLifecycleBackend({
-      manifest: manifest(server.endpoint), secrets: controllerSecrets(),
+      manifest: manifest(server.endpoint), secrets: controllerSecrets(), clock: makeClock(),
     })
     assert.equal((await good.listReplicas({ context: CONTEXT })).length, 3)
   } finally {
@@ -481,6 +495,7 @@ test('rejects ambiguous origins and invalid controller inventory responses', asy
   try {
     const backend = createTargetLifecycleBackend({
       manifest: manifest(server.endpoint), secrets: controllerSecrets(), timeoutMs: 3000,
+      clock: makeClock(),
     })
     async function expectInvalid(code, field, mutate) {
       body = structuredClone(envelope())
@@ -613,7 +628,7 @@ test('maps drain and stop actions to exact controller requests and lifecycle rec
   try {
     const controller = createTargetLifecycleController({
       manifest: manifest(server.endpoint), secrets: controllerSecrets(),
-      runContext: CONTEXT, timeoutMs: 3000,
+      runContext: CONTEXT, timeoutMs: 3000, clock: makeClock('2026-12-19T00:00:28.000Z'),
     })
     const initial = await controller.initialize()
     assert.deepEqual(initial.map((replica) => replica.replicaId).sort(),
@@ -694,9 +709,10 @@ test('maps gateway and worker replacements and preserves controller idempotency'
   const fake = createFakeController()
   const server = await startController(fake.handler)
   try {
+    const clock = makeClock('2026-12-19T00:00:28.000Z')
     const controller = createTargetLifecycleController({
       manifest: manifest(server.endpoint), secrets: controllerSecrets(),
-      runContext: CONTEXT, timeoutMs: 3000,
+      runContext: CONTEXT, timeoutMs: 3000, clock,
     })
     await controller.initialize()
     await controller.drainGateway({ replicaId: 'gateway-1', actionId: 'drain-before-replace' })
@@ -712,7 +728,7 @@ test('maps gateway and worker replacements and preserves controller idempotency'
     assert.equal(replaced.outcome, 'replaced')
     assert.equal(replaced.previousInstanceId, 'gateway-1-instance-1')
     assert.equal(replaced.nextInstanceId, 'gateway-1-instance-new-1')
-    assert.equal(replaced.readyAt, '2026-12-19T00:01:01.000Z')
+    assert.equal(replaced.readyAt, '2026-12-19T00:00:33.000Z')
     assert.equal(replaced.evidence.targetController, true)
     assert.equal(replaced.evidence.readyObserved, true)
     const replay = await controller.replaceGateway({
@@ -725,6 +741,7 @@ test('maps gateway and worker replacements and preserves controller idempotency'
       replicaId: 'room-worker-0', instanceId: 'room-worker-0-instance-1',
       expectedRevision: SHA, actionId: 'stop-before-replace',
     })
+    clock.set('2026-12-19T00:00:29.000Z')
     const replacedWorker = await controller.replaceWorker({
       replicaId: 'room-worker-0', previousInstanceId: 'room-worker-0-instance-1',
       actionId: 'replace-worker-0',
@@ -738,8 +755,9 @@ test('maps gateway and worker replacements and preserves controller idempotency'
     assert.equal(replacedWorker.outcome, 'replaced')
     assert.equal(replacedWorker.nextInstanceId, 'room-worker-0-instance-new-2')
 
+    const prepClock = makeClock('2026-12-19T00:00:29.000Z')
     const backend = createTargetLifecycleBackend({
-      manifest: manifest(server.endpoint), secrets: controllerSecrets(),
+      manifest: manifest(server.endpoint), secrets: controllerSecrets(), clock: prepClock,
     })
     const prep = (await backend.listReplicas({ context: CONTEXT }))
       .find((entry) => entry.replicaId === 'prep-worker-0')
@@ -747,6 +765,7 @@ test('maps gateway and worker replacements and preserves controller idempotency'
       context: CONTEXT, replica: prep, actionId: 'stop-prep-0', killSignal: 'SIGTERM',
     })
     assert.equal(prepStopped.exited, true)
+    prepClock.set('2026-12-19T00:00:30.000Z')
     const prepReplaced = await backend.startReplica({
       context: CONTEXT, replicaId: 'prep-worker-0', role: 'preparation-worker',
       previousInstanceId: prep.instanceId, actionId: 'replace-prep-0',
@@ -771,8 +790,9 @@ test('controller replay and malformed or mismatched action responses fail closed
   const fake = createFakeController()
   const server = await startController(fake.handler)
   try {
+    const clock = makeClock('2026-12-19T00:00:28.000Z')
     const backend = createTargetLifecycleBackend({
-      manifest: manifest(server.endpoint), secrets: controllerSecrets(), timeoutMs: 3000,
+      manifest: manifest(server.endpoint), secrets: controllerSecrets(), timeoutMs: 3000, clock,
     })
     const replicas = await backend.listReplicas({ context: CONTEXT })
     const gateway = replicas.find((entry) => entry.replicaId === 'gateway-0')
@@ -793,6 +813,7 @@ test('controller replay and malformed or mismatched action responses fail closed
     }), (error) => error instanceof TargetLifecycleError &&
       error.code === 'TARGET_LIFECYCLE_REJECTED' && error.status === 409)
 
+    clock.set('2026-12-19T00:00:36.000Z')
     const base = {
       schemaVersion: TARGET_LIFECYCLE_VERSION, runId: RUN_ID, deploymentSha: SHA,
       actionId: 'invalid-action-check', operation: 'drainGateway',
@@ -832,6 +853,7 @@ test('controller replay and malformed or mismatched action responses fail closed
     await expectWithAction((body) => { delete body.replica.ready },
       'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.replica.ready')
 
+    clock.set('2026-12-19T00:00:46.000Z')
     const replacementBase = {
       schemaVersion: TARGET_LIFECYCLE_VERSION, runId: RUN_ID, deploymentSha: SHA,
       actionId: 'replace-invalid', operation: 'replaceGateway',
@@ -863,6 +885,161 @@ test('controller replay and malformed or mismatched action responses fail closed
   }
 })
 
+test('target lifecycle binds inventory and action evidence to the run window and request order', async (t) => {
+  if (!tls) {
+    t.skip('openssl is unavailable')
+    return
+  }
+  let mode = 'valid'
+  let posts = 0
+  const server = await startController((entry, res) => {
+    const base = {
+      schemaVersion: TARGET_LIFECYCLE_VERSION, runId: RUN_ID, deploymentSha: SHA,
+    }
+    const inventoryPath = '/control' + TARGET_LIFECYCLE_PATHS.replicas
+    const actionPath = '/control' + TARGET_LIFECYCLE_PATHS.actions
+    if (entry.method === 'GET' && entry.url === inventoryPath) {
+      const generatedAt = mode === 'old-inventory' ? '1999-01-01T00:00:00.000Z'
+        : mode === 'future-inventory' ? '2099-01-01T00:00:00.000Z'
+          : '2026-12-19T00:00:10.000Z'
+      let replicas = [gatewayView(0), gatewayView(1)]
+      if (mode === 'reversed-view') {
+        replicas = [gatewayView(0, {
+          startedAt: '2026-12-19T00:00:05.000Z', readyAt: '2026-12-19T00:00:04.000Z',
+        }), gatewayView(1)]
+      } else if (mode === 'old-view') {
+        replicas = [gatewayView(0, { startedAt: '1999-01-01T00:00:00.000Z' }), gatewayView(1)]
+      } else if (mode.endsWith('-ready')) {
+        replicas = [gatewayView(0, {
+          active: false, ready: false, exitedAt: '2026-12-19T00:00:09.000Z',
+        }), gatewayView(1)]
+      }
+      sendJson(res, { ...base, generatedAt, replicas })
+      return
+    }
+    if (entry.method === 'POST' && entry.url === actionPath) {
+      posts++
+      const request = entry.json
+      if (request.operation === 'drainGateway') {
+        const exitedAt = mode === 'old-exit' ? '1999-01-01T00:00:00.000Z'
+          : mode === 'future-exit' ? '2099-01-01T00:00:00.000Z'
+            : mode === 'reversed-exit' ? '2026-12-19T00:00:09.000Z'
+              : '2026-12-19T00:00:11.000Z'
+        const replica = { ...gatewayView(1), active: false, ready: false, exitedAt }
+        sendJson(res, {
+          ...base, actionId: request.actionId, operation: request.operation, replica,
+          exit: { exited: true, exitCode: 0, exitedAt },
+        })
+        return
+      }
+      if (request.operation === 'replaceGateway') {
+        const readyAt = mode === 'old-ready' ? '1999-01-01T00:00:00.000Z'
+          : mode === 'future-ready' ? '2099-01-01T00:00:00.000Z'
+            : mode === 'reversed-ready' ? '2026-12-19T00:00:09.000Z'
+              : '2026-12-19T00:00:11.000Z'
+        const replica = {
+          ...gatewayView(0, mode === 'old-ready' ? { startedAt: readyAt, readyAt } : {}),
+          instanceId: 'gateway-0-instance-new', active: true, ready: true, readyAt,
+        }
+        sendJson(res, {
+          ...base, actionId: request.actionId, operation: request.operation, replica, readyAt,
+        })
+        return
+      }
+    }
+    sendJson(res, { code: 'NOT_FOUND' }, 404)
+  })
+  try {
+    const clock = makeClock('2026-12-19T00:00:10.000Z')
+    const controller = createTargetLifecycleController({
+      manifest: manifest(server.endpoint), secrets: controllerSecrets(),
+      runContext: CONTEXT, timeoutMs: 3000, clock,
+    })
+    for (const [label, scenario, causeCode] of [
+      ['old-inventory', 'old-inventory', 'TARGET_LIFECYCLE_RESPONSE_INVALID'],
+      ['future-inventory', 'future-inventory', 'TARGET_LIFECYCLE_RESPONSE_INVALID'],
+      ['reversed-view', 'reversed-view', 'TARGET_LIFECYCLE_REPLICA_INVALID'],
+      ['old-view', 'old-view', 'TARGET_LIFECYCLE_RESPONSE_INVALID'],
+    ]) {
+      mode = scenario
+      posts = 0
+      await assert.rejects(controller.drainGateway({
+        replicaId: 'gateway-1', actionId: `inventory-${label}`,
+      }), (error) => {
+        assert.ok(error instanceof LifecycleError)
+        assert.equal(error.code, 'LIFECYCLE_BACKEND_FAILED')
+        assert.equal(error.causeCode, causeCode)
+        assert.equal(error.record.outcome, 'failed')
+        return true
+      })
+      assert.equal(posts, 0, label)
+    }
+
+    mode = 'valid'
+    posts = 0
+    const drained = await controller.drainGateway({
+      replicaId: 'gateway-1', actionId: 'valid-drain',
+    })
+    assert.equal(drained.outcome, 'exited')
+    assert.equal(drained.exitedAt, '2026-12-19T00:00:11.000Z')
+    assert.equal(posts, 1)
+
+    for (const [label, scenario, causeCode] of [
+      ['old-exit', 'old-exit', 'TARGET_LIFECYCLE_REPLICA_INVALID'],
+      ['future-exit', 'future-exit', 'TARGET_LIFECYCLE_RESPONSE_INVALID'],
+      ['reversed-exit', 'reversed-exit', 'TARGET_LIFECYCLE_RESPONSE_INVALID'],
+    ]) {
+      mode = scenario
+      posts = 0
+      await assert.rejects(controller.drainGateway({
+        replicaId: 'gateway-1', actionId: `action-${label}`,
+      }), (error) => {
+        assert.ok(error instanceof LifecycleError)
+        assert.equal(error.code, 'LIFECYCLE_BACKEND_FAILED')
+        assert.equal(error.causeCode, causeCode)
+        assert.equal(error.record.outcome, 'failed')
+        return true
+      })
+      assert.equal(posts, 1, label)
+      assert.ok(!controller.listRecords().some((record) =>
+        record.actionId === `action-${label}` && record.outcome !== 'failed'), label)
+    }
+
+    mode = 'valid-ready'
+    posts = 0
+    const replaced = await controller.replaceGateway({
+      replicaId: 'gateway-0', previousInstanceId: 'gateway-0-instance-1', actionId: 'valid-replace',
+    })
+    assert.equal(replaced.outcome, 'replaced')
+    assert.equal(replaced.readyAt, '2026-12-19T00:00:11.000Z')
+    assert.equal(posts, 1)
+
+    for (const [label, scenario] of [
+      ['old-ready', 'old-ready'],
+      ['future-ready', 'future-ready'],
+      ['reversed-ready', 'reversed-ready'],
+    ]) {
+      mode = scenario
+      posts = 0
+      await assert.rejects(controller.replaceGateway({
+        replicaId: 'gateway-0', previousInstanceId: 'gateway-0-instance-1', actionId: `ready-${label}`,
+      }), (error) => {
+        assert.ok(error instanceof LifecycleError)
+        assert.equal(error.code, 'LIFECYCLE_BACKEND_FAILED', `${label}:${error.cause?.field ?? error.field}`)
+        assert.equal(error.causeCode, 'TARGET_LIFECYCLE_RESPONSE_INVALID',
+          `${label}:${error.cause?.field ?? error.field}`)
+        assert.equal(error.record.outcome, 'failed')
+        return true
+      })
+      assert.equal(posts, 1, label)
+      assert.ok(!controller.listRecords().some((record) =>
+        record.actionId === `ready-${label}` && record.outcome !== 'failed'), label)
+    }
+  } finally {
+    await server.close()
+  }
+})
+
 test('wraps backend errors into lifecycle failure records without leaking secrets', async (t) => {
   if (!tls) {
     t.skip('openssl is unavailable')
@@ -873,7 +1050,7 @@ test('wraps backend errors into lifecycle failure records without leaking secret
   try {
     const controller = createTargetLifecycleController({
       manifest: manifest(server.endpoint), secrets: controllerSecrets(),
-      runContext: CONTEXT, timeoutMs: 3000,
+      runContext: CONTEXT, timeoutMs: 3000, clock: makeClock('2026-12-19T00:00:28.000Z'),
     })
     await controller.initialize()
     fake.state.overrideStatus = 503

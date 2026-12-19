@@ -385,7 +385,7 @@ test('application failures include attempted service errors and unexpected gaps,
   assert.deepEqual(failures, { offered: 3, failed: 2 })
 })
 
-const telemetryRun = 'workload-telemetry-fixture'
+const telemetryRun = attributionRunId
 const telemetrySha = 'd4e7f73edf23d75e57edecc664e4c7cf893d193e'
 const telemetryStart = Date.parse('2026-12-18T00:00:00.000Z')
 const telemetryAt = (seconds) => new Date(telemetryStart + seconds * 1000).toISOString()
@@ -529,4 +529,126 @@ test('telemetry scorecard keeps missing sources and phases unmeasured', () => {
   assert.ok(hostChecks.postgresHost.reasons.some((reason) => reason.includes('hostStorageLatencyMs')))
   assert.equal(hostChecks.status, 'unmeasured')
   assert.equal(telemetryScorecard(complete).generator.status, 'passed')
+})
+
+function completeGatewayOccupancyTelemetry() {
+  return {
+    schemaVersion: 1, runId: telemetryRun, deploymentSha: telemetrySha,
+    samples: ['gateway-1', 'gateway-2'].flatMap((replicaId) =>
+      ['warmup', 'paced', 'recovery'].map((phase, index) => ({
+        replicaId, instanceId: `${replicaId}-instance-0`, revision: telemetrySha, phase,
+        at: telemetryAt([15, 55, 115][index]), openSockets: 2, roomSubscriptions: 2,
+      }))),
+  }
+}
+
+function gatewayOccupancyReferenceArgs() {
+  const evidence = referenceEvidence()
+  return {
+    ...evidence,
+    scope: {
+      ...evidence.scope,
+      gatewayReplicaIds: ['gateway-1', 'gateway-2'],
+      requiredCrossGatewayMultiplayerRooms: 2,
+    },
+    samples: [{
+      crossGatewayMultiplayerRooms: 2,
+      gateways: [
+        { gateway: 'gateway-1', rooms: 2, sockets: 2 },
+        { gateway: 'gateway-2', rooms: 2, sockets: 2 },
+      ],
+    }],
+    telemetry: completeTelemetrySummary(),
+    gatewayTelemetry: completeGatewayOccupancyTelemetry(),
+  }
+}
+
+test('finding #9 rejects foreign or unbound telemetry and occupancy scopes', () => {
+  const args = gatewayOccupancyReferenceArgs()
+
+  const foreignRunTelemetry = { ...args.telemetry, runId: 'foreign-run' }
+  const foreignRunCheck = telemetryScorecard(foreignRunTelemetry, { scope: args.scope })
+  assert.equal(foreignRunCheck.status, 'unmeasured')
+  assert.ok(foreignRunCheck.saturation.reasons.includes('telemetry_run_mismatch'))
+  assert.ok(foreignRunCheck.replacements.reasons.includes('telemetry_run_mismatch'))
+  const foreignRunReference = referenceScorecard({ ...args, telemetry: foreignRunTelemetry })
+  assert.equal(foreignRunReference.referenceWorkload.telemetry.status, 'unmeasured')
+  assert.equal(foreignRunReference.referenceWorkload.saturation.status, 'unmeasured')
+  assert.equal(foreignRunReference.referenceAcceptance.status, 'unmeasured')
+
+  const wrongShaTelemetry = { ...args.telemetry, deploymentSha: 'e'.repeat(40) }
+  const wrongShaCheck = telemetryScorecard(wrongShaTelemetry, { scope: args.scope })
+  assert.equal(wrongShaCheck.status, 'unmeasured')
+  assert.ok(wrongShaCheck.saturation.reasons.includes('telemetry_deployment_sha_mismatch'))
+
+  const missingRunTelemetry = structuredClone(args.telemetry)
+  delete missingRunTelemetry.runId
+  const missingRunCheck = telemetryScorecard(missingRunTelemetry, { scope: args.scope })
+  assert.equal(missingRunCheck.status, 'unmeasured')
+  assert.ok(missingRunCheck.saturation.reasons.includes('telemetry_binding_missing'))
+
+  const missingScopeRun = telemetryScorecard(args.telemetry, {
+    scope: { ...args.scope, runId: undefined },
+  })
+  assert.equal(missingScopeRun.status, 'unmeasured')
+  assert.ok(missingScopeRun.saturation.reasons.includes('telemetry_scope_binding_missing'))
+  const missingScopeSha = telemetryScorecard(args.telemetry, {
+    scope: { ...args.scope, deploymentSha: undefined },
+  })
+  assert.equal(missingScopeSha.status, 'unmeasured')
+  assert.ok(missingScopeSha.saturation.reasons.includes('telemetry_scope_binding_missing'))
+
+  const foreignGatewayRun = referenceScorecard({
+    ...args,
+    gatewayTelemetry: { ...args.gatewayTelemetry, runId: 'foreign-run' },
+  }).referenceWorkload
+  assert.equal(foreignGatewayRun.gatewayPlacement.status, 'unmeasured')
+  assert.equal(foreignGatewayRun.gatewayPlacement.sampled.crossGatewayMultiplayerRooms.status, 'unmeasured')
+  assert.equal(foreignGatewayRun.sustainedOccupancy.status, 'unmeasured')
+  assert.equal(foreignGatewayRun.status, 'unmeasured')
+  assert.ok(foreignGatewayRun.gatewayPlacement.sustained.reasons.includes('gateway_telemetry_run_mismatch'))
+
+  const missingGatewayRunTelemetry = structuredClone(args.gatewayTelemetry)
+  delete missingGatewayRunTelemetry.runId
+  const missingGatewayRun = referenceScorecard({
+    ...args, gatewayTelemetry: missingGatewayRunTelemetry,
+  }).referenceWorkload
+  assert.equal(missingGatewayRun.gatewayPlacement.status, 'unmeasured')
+  assert.ok(missingGatewayRun.gatewayPlacement.sustained.reasons.includes('gateway_telemetry_run_missing'))
+
+  const wrongGatewayShaTelemetry = structuredClone(args.gatewayTelemetry)
+  wrongGatewayShaTelemetry.deploymentSha = 'e'.repeat(40)
+  for (const sample of wrongGatewayShaTelemetry.samples) sample.revision = 'e'.repeat(40)
+  const wrongGatewaySha = referenceScorecard({
+    ...args, gatewayTelemetry: wrongGatewayShaTelemetry,
+  }).referenceWorkload
+  assert.equal(wrongGatewaySha.gatewayPlacement.status, 'unmeasured')
+  assert.ok(wrongGatewaySha.gatewayPlacement.sustained.reasons.includes('gateway_telemetry_revision_mismatch'))
+
+  const missingScopeBinding = referenceScorecard({
+    ...args, scope: { ...args.scope, runId: undefined },
+  })
+  assert.equal(missingScopeBinding.referenceWorkload.gatewayPlacement.status, 'unmeasured')
+  assert.ok(missingScopeBinding.referenceWorkload.gatewayPlacement.sustained.reasons
+    .includes('gateway_scope_binding_missing'))
+  assert.equal(missingScopeBinding.referenceWorkload.telemetry.status, 'unmeasured')
+  assert.equal(missingScopeBinding.referenceAcceptance.status, 'unmeasured')
+})
+
+test('finding #9 accepts matching telemetry and occupancy bindings while acceptance stays unmeasured', () => {
+  const args = gatewayOccupancyReferenceArgs()
+  const telemetryCheck = telemetryScorecard(args.telemetry, { scope: args.scope })
+  assert.equal(telemetryCheck.status, 'passed')
+  assert.equal(telemetryCheck.saturation.status, 'passed')
+  assert.equal(telemetryCheck.replacements.status, 'passed')
+
+  const scored = referenceScorecard(args)
+  assert.equal(scored.referenceWorkload.telemetry.status, 'passed')
+  assert.equal(scored.referenceWorkload.saturation.status, 'passed')
+  assert.equal(scored.referenceWorkload.gatewayPlacement.status, 'passed')
+  assert.equal(scored.referenceWorkload.gatewayPlacement.sampled.crossGatewayMultiplayerRooms.status, 'passed')
+  assert.equal(scored.referenceWorkload.sustainedOccupancy.status, 'passed')
+  assert.equal(scored.referenceWorkload.attribution.status, 'passed')
+  assert.equal(scored.referenceWorkload.status, 'passed')
+  assert.equal(scored.referenceAcceptance.status, 'unmeasured')
 })

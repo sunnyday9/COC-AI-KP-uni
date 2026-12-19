@@ -400,6 +400,99 @@ test('replacement evidence links before and after samples and rejects stale or w
   }), 'REVISION_MISMATCH')
 })
 
+function replacementCoverageCollector() {
+  const collector = new TelemetryCollector({
+    runId: RUN, deploymentSha: SHA, startedAt: at(0), maxSampleGapMs: 5000,
+    expectedReplicas: [{
+      replicaId: 'gateway-1', role: 'gateway', revision: SHA,
+      instanceId: 'gateway-1-instance-0', memoryBytes: 1000, cpuMillis: 2000,
+    }],
+  })
+  collector.beginPhase('paced', at(10))
+  collector.endPhase(at(30))
+  return collector
+}
+
+function gatewayProcessSample(seconds, instanceId) {
+  return processSample({
+    at: at(seconds), phase: 'paced', replicaId: 'gateway-1', role: 'gateway',
+    instanceId, revision: SHA,
+  })
+}
+
+function gatewayReplacement(overrides = {}) {
+  return {
+    actionId: 'gateway-replace-1', runId: RUN, deploymentSha: SHA, operation: 'drain-replace',
+    role: 'gateway', replicaId: 'gateway-1', previousInstanceId: 'gateway-1-instance-0',
+    nextInstanceId: 'gateway-1-instance-1', previousRevision: SHA, nextRevision: SHA,
+    requestedAt: at(13), exitedAt: at(15), readyAt: at(30), outcome: 'succeeded',
+    ...overrides,
+  }
+}
+
+test('finding #8 rejects or excludes post-exit samples from coverage', () => {
+  const rejecting = replacementCoverageCollector()
+  rejecting.recordReplacement(gatewayReplacement())
+  rejecting.ingest(gatewayProcessSample(10, 'gateway-1-instance-0'))
+  rejecting.ingest(gatewayProcessSample(15, 'gateway-1-instance-0'))
+  const latePreExit = rejecting.ingest(gatewayProcessSample(14, 'gateway-1-instance-0'))
+  assert.equal(latePreExit.duplicate, false)
+  expectTelemetryError(
+    () => rejecting.ingest(gatewayProcessSample(20, 'gateway-1-instance-0')),
+    'SAMPLE_AFTER_INSTANCE_EXIT',
+  )
+  const rejectedSummary = rejecting.summarize()
+  assert.equal(rejectedSummary.processes.perReplica[0].phaseCoverage.paced.complete, false)
+  assert.equal(rejectedSummary.processes.perReplica[0].phaseCoverage.paced.maxGapMs, 15000)
+
+  const excluding = replacementCoverageCollector()
+  excluding.ingest(gatewayProcessSample(10, 'gateway-1-instance-0'))
+  excluding.ingest(gatewayProcessSample(15, 'gateway-1-instance-0'))
+  excluding.ingest(gatewayProcessSample(20, 'gateway-1-instance-0'))
+  excluding.ingest(gatewayProcessSample(25, 'gateway-1-instance-0'))
+  excluding.recordReplacement(gatewayReplacement({ readyAt: at(20) }))
+  excluding.ingest(gatewayProcessSample(30, 'gateway-1-instance-1'))
+  const summary = excluding.summarize()
+  const replica = summary.processes.perReplica[0]
+  assert.equal(replica.sampleCount, 3)
+  assert.equal(replica.phaseCoverage.paced.complete, false)
+  assert.equal(replica.phaseCoverage.paced.maxGapMs, 15000)
+  assert.equal(summary.replacements[0].before.sampleCount, 2)
+  assert.equal(summary.replacements[0].after.sampleCount, 1)
+  assert.ok(summary.replacements[0].missing.includes('after_coverage'))
+  const checks = telemetryScorecard(summary)
+  assert.equal(checks.status, 'unmeasured')
+  assert.equal(checks.saturation.status, 'unmeasured')
+  assert.ok(checks.saturation.reasons.includes('gateway:gateway-1:paced:gap_exceeded'))
+  assert.equal(checks.replacements.status, 'unmeasured')
+  assert.ok(checks.replacements.reasons.some((reason) => reason.includes('after_coverage')))
+})
+
+test('finding #8 accepts late pre-exit samples and genuine replacement coverage', () => {
+  const collector = replacementCoverageCollector()
+  collector.ingest(gatewayProcessSample(10, 'gateway-1-instance-0'))
+  collector.ingest(gatewayProcessSample(15, 'gateway-1-instance-0'))
+  collector.recordReplacement(gatewayReplacement({ readyAt: at(20) }))
+  collector.ingest(gatewayProcessSample(14, 'gateway-1-instance-0'))
+  collector.ingest(gatewayProcessSample(20, 'gateway-1-instance-1'))
+  collector.ingest(gatewayProcessSample(25, 'gateway-1-instance-1'))
+  collector.ingest(gatewayProcessSample(30, 'gateway-1-instance-1'))
+  const summary = collector.summarize()
+  const replica = summary.processes.perReplica[0]
+  assert.equal(replica.phaseCoverage.paced.complete, true)
+  assert.equal(replica.phaseCoverage.paced.maxGapMs, 5000)
+  assert.equal(summary.replacements[0].before.sampleCount, 3)
+  assert.equal(summary.replacements[0].after.sampleCount, 3)
+  assert.deepEqual(summary.replacements[0].missing, [])
+  assert.equal(telemetryScorecard(summary).replacements.status, 'passed')
+
+  const complete = buildCompleteScenario()
+  const completeChecks = telemetryScorecard(complete.summary)
+  assert.equal(completeChecks.status, 'passed')
+  assert.equal(completeChecks.saturation.status, 'passed')
+  assert.equal(completeChecks.replacements.status, 'passed')
+})
+
 test('PostgreSQL host metrics, locks and phase-scoped query percentiles are preserved', () => {
   const { summary } = buildCompleteScenario()
   assert.equal(summary.postgres.hostMetrics, true)

@@ -7,6 +7,7 @@ import { createServer } from 'node:net'
 import { setTimeout as sleepDefault } from 'node:timers/promises'
 
 export const LIFECYCLE_RECORD_VERSION = 1
+export const LIFECYCLE_CLOCK_SKEW_MS = 5000
 export const LIFECYCLE_ROLES = Object.freeze({
   gateway: 'gateway',
   roomWorker: 'room-worker',
@@ -155,6 +156,13 @@ export function validateOperationRecord(record) {
   requireRecord(isUtcIso(record.requestedAt), 'requestedAt')
   requireRecord(record.exitedAt === undefined || isUtcIso(record.exitedAt), 'exitedAt')
   requireRecord(record.readyAt === undefined || isUtcIso(record.readyAt), 'readyAt')
+  const requestedAtMs = Date.parse(record.requestedAt)
+  if (record.exitedAt !== undefined && Date.parse(record.exitedAt) < requestedAtMs) {
+    requireRecord(false, 'exitedAt')
+  }
+  if (record.readyAt !== undefined && Date.parse(record.readyAt) < requestedAtMs) {
+    requireRecord(false, 'readyAt')
+  }
   requireRecord(record.exitCode === undefined ||
     (Number.isSafeInteger(record.exitCode) && record.exitCode >= 0), 'exitCode')
   requireRecord(record.signal === undefined ||
@@ -245,6 +253,18 @@ export function validateReplicaView(view, runContext) {
     if (view[field] !== undefined && !isUtcIso(view[field])) {
       throw new LifecycleError('LIFECYCLE_CONTROLLER_UNKNOWN', { field })
     }
+  }
+  if (view.startedAt !== undefined && view.readyAt !== undefined &&
+      Date.parse(view.readyAt) < Date.parse(view.startedAt)) {
+    throw new LifecycleError('LIFECYCLE_CONTROLLER_UNKNOWN', { field: 'readyAt' })
+  }
+  if (view.startedAt !== undefined && view.exitedAt !== undefined &&
+      Date.parse(view.exitedAt) < Date.parse(view.startedAt)) {
+    throw new LifecycleError('LIFECYCLE_CONTROLLER_UNKNOWN', { field: 'exitedAt' })
+  }
+  if (view.readyAt !== undefined && view.exitedAt !== undefined &&
+      Date.parse(view.exitedAt) < Date.parse(view.readyAt)) {
+    throw new LifecycleError('LIFECYCLE_CONTROLLER_UNKNOWN', { field: 'exitedAt' })
   }
   for (const field of ['origin', 'host']) {
     if (view[field] !== undefined && (typeof view[field] !== 'string' || !view[field] || view[field].length > 2048)) {
@@ -567,6 +587,14 @@ export function createBackedLifecycleController({
     return readyAt
   }
 
+  function assertObservedTiming(value, { requestedAt, completedAt, field }) {
+    const ms = Date.parse(value)
+    if (ms < Date.parse(requestedAt)) throw new LifecycleError('LIFECYCLE_RECORD_INVALID', { field })
+    if (ms > Date.parse(completedAt) + LIFECYCLE_CLOCK_SKEW_MS) {
+      throw new LifecycleError('LIFECYCLE_CONTROLLER_UNKNOWN', { field })
+    }
+  }
+
   async function drainGateway({ replicaId, actionId, reason, signal, timeoutMs } = {}) {
     assertOpen()
     assertId(replicaId, 'LIFECYCLE_INVALID_REPLICA_ID', 'replicaId')
@@ -587,6 +615,7 @@ export function createBackedLifecycleController({
         }), { signal, timeoutMs: timeoutMs ?? operationTimeouts.drain })
         validateExitResult(result)
         const exitedAt = resolveExitTime(result)
+        assertObservedTiming(exitedAt, { requestedAt, completedAt: isoNow(), field: 'exitedAt' })
         const record = createOperationRecord({
           actionId, runId: context.runId, deploymentSha: context.deploymentSha,
           operation: 'drainGateway', role: view.role, replicaId,
@@ -630,6 +659,19 @@ export function createBackedLifecycleController({
         nextView = validateReplicaView(result.replica, context)
         validateNextReplacement(nextView, { replicaId, role: LIFECYCLE_ROLES.gateway, previousInstanceId })
         const readyAt = replacementReadyAt(nextView, result)
+        const completedAt = isoNow()
+        assertObservedTiming(readyAt, { requestedAt, completedAt, field: 'readyAt' })
+        if (nextView.startedAt !== undefined && Date.parse(readyAt) < Date.parse(nextView.startedAt)) {
+          throw new LifecycleError('LIFECYCLE_RECORD_INVALID', { field: 'readyAt' })
+        }
+        if (current.exitedAt !== undefined) {
+          if (Date.parse(current.exitedAt) > Date.parse(readyAt)) {
+            throw new LifecycleError('LIFECYCLE_RECORD_INVALID', { field: 'readyAt' })
+          }
+          if (Date.parse(current.exitedAt) > Date.parse(completedAt) + LIFECYCLE_CLOCK_SKEW_MS) {
+            throw new LifecycleError('LIFECYCLE_CONTROLLER_UNKNOWN', { field: 'exitedAt' })
+          }
+        }
         const record = createOperationRecord({
           actionId, runId: context.runId, deploymentSha: context.deploymentSha,
           operation: 'replaceGateway', role: current.role, replicaId,
@@ -687,6 +729,7 @@ export function createBackedLifecycleController({
         }), { signal, timeoutMs: timeoutMs ?? operationTimeouts.stop })
         validateExitResult(result)
         const exitedAt = resolveExitTime(result)
+        assertObservedTiming(exitedAt, { requestedAt, completedAt: isoNow(), field: 'exitedAt' })
         const record = createOperationRecord({
           actionId, runId: context.runId, deploymentSha: context.deploymentSha,
           operation: 'stopWorker', role: view.role, replicaId,
@@ -732,6 +775,19 @@ export function createBackedLifecycleController({
         nextView = validateReplicaView(result.replica, context)
         validateNextReplacement(nextView, { replicaId, role: current.role, previousInstanceId })
         const readyAt = replacementReadyAt(nextView, result)
+        const completedAt = isoNow()
+        assertObservedTiming(readyAt, { requestedAt, completedAt, field: 'readyAt' })
+        if (nextView.startedAt !== undefined && Date.parse(readyAt) < Date.parse(nextView.startedAt)) {
+          throw new LifecycleError('LIFECYCLE_RECORD_INVALID', { field: 'readyAt' })
+        }
+        if (current.exitedAt !== undefined) {
+          if (Date.parse(current.exitedAt) > Date.parse(readyAt)) {
+            throw new LifecycleError('LIFECYCLE_RECORD_INVALID', { field: 'readyAt' })
+          }
+          if (Date.parse(current.exitedAt) > Date.parse(completedAt) + LIFECYCLE_CLOCK_SKEW_MS) {
+            throw new LifecycleError('LIFECYCLE_CONTROLLER_UNKNOWN', { field: 'exitedAt' })
+          }
+        }
         const record = createOperationRecord({
           actionId, runId: context.runId, deploymentSha: context.deploymentSha,
           operation: 'replaceWorker', role: current.role, replicaId,
@@ -887,9 +943,12 @@ export function createLocalLifecycleController({
   const actions = new Map()
   const processes = new Set()
   const replicas = new Map()
+  const activeStartAborts = new Set()
+  const pendingStarts = new Set()
   let instanceSequence = 0
   let startSequence = 0
   let localClosed = false
+  let closePromise = null
 
   function makeInstanceId(replicaId, pid, startedAt) {
     instanceSequence++
@@ -1030,7 +1089,7 @@ export function createLocalLifecycleController({
         attempts++
         let probe
         try {
-          probe = await probeGateway({ origin: record.base, signal })
+          probe = await raceAbort(probeGateway({ origin: record.base, signal }), signal)
         } catch (error) {
           if (signal?.aborted) {
             const aborted = new LifecycleError('LIFECYCLE_ABORTED', { evidence: { stage: 'ready', role: record.lifecycleRole } })
@@ -1105,11 +1164,40 @@ export function createLocalLifecycleController({
     }
   }
 
+  function raceAbort(promise, signal) {
+    if (!signal) return Promise.resolve(promise)
+    if (signal.aborted) return Promise.reject(new LifecycleError('LIFECYCLE_ABORTED'))
+    return new Promise((resolve, reject) => {
+      const cleanup = () => signal.removeEventListener('abort', onAbort)
+      const onAbort = () => {
+        cleanup()
+        reject(new LifecycleError('LIFECYCLE_ABORTED'))
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      Promise.resolve(promise).then(
+        (value) => { cleanup(); resolve(value) },
+        (error) => { cleanup(); reject(error) },
+      )
+    })
+  }
+
   async function startRecord({
     roleInfo, replicaId, index, port, signal, previousInstanceId, timeoutMs,
   }) {
     const lifecycleRole = roleInfo.lifecycleRole
+    if (localClosed) throw new LifecycleError('LIFECYCLE_CLOSED')
     if (signal?.aborted) throw new LifecycleError('LIFECYCLE_ABORTED')
+    const startAbort = new AbortController()
+    const startSignal = startAbort.signal
+    const onExternalAbort = () => startAbort.abort()
+    signal?.addEventListener('abort', onExternalAbort, { once: true })
+    if (localClosed) startAbort.abort()
+    activeStartAborts.add(startAbort)
+    const checkOpen = () => {
+      if (localClosed) throw new LifecycleError('LIFECYCLE_CLOSED')
+      if (startSignal.aborted) throw new LifecycleError('LIFECYCLE_ABORTED')
+    }
+    try {
     const overallTimeout = timeoutMs ?? limits.readyMs + 1000
     const deadline = clockNow() + overallTimeout
     const previousRecord = replicas.get(replicaId)
@@ -1118,8 +1206,8 @@ export function createLocalLifecycleController({
         (!previousRecord || previousRecord.instanceId !== previousInstanceId)) {
       throw new LifecycleError('LIFECYCLE_STALE_INSTANCE', { field: 'previousInstanceId' })
     }
-    const chosenPort = port ?? previousRecord?.port ?? await waitForLocalStep(allocatePort(), { signal, deadline })
-    if (signal?.aborted) throw new LifecycleError('LIFECYCLE_ABORTED')
+    const chosenPort = port ?? previousRecord?.port ?? await waitForLocalStep(allocatePort(), { signal: startSignal, deadline })
+    checkOpen()
     if (!Number.isSafeInteger(chosenPort) || chosenPort < 1 || chosenPort > 65535) {
       throw new LifecycleError('LIFECYCLE_INVALID_PORT', { field: 'port' })
     }
@@ -1127,13 +1215,15 @@ export function createLocalLifecycleController({
     try {
       spec = await waitForLocalStep(prepareProcess({
         role: roleInfo.localRole, lifecycleRole, index, replicaId, port: chosenPort,
-        runId: context.runId, deploymentSha: context.deploymentSha, signal,
-      }), { signal, deadline })
+        runId: context.runId, deploymentSha: context.deploymentSha, signal: startSignal,
+      }), { signal: startSignal, deadline })
     } catch (error) {
+      if (localClosed) throw new LifecycleError('LIFECYCLE_CLOSED', { causeCode: 'LIFECYCLE_ABORTED', cause: error })
+      if (startSignal.aborted) throw new LifecycleError('LIFECYCLE_ABORTED', { cause: error })
       if (error instanceof LifecycleError) throw error
       throw new LifecycleError('LIFECYCLE_PREPARE_FAILED', { causeCode: safeErrorCode(error), cause: error })
     }
-    if (signal?.aborted) throw new LifecycleError('LIFECYCLE_ABORTED')
+    checkOpen()
     if (!isPlainObject(spec) || !Array.isArray(spec.args) ||
         (spec.options !== undefined && !isPlainObject(spec.options)) ||
         (spec.command !== undefined && (typeof spec.command !== 'string' || !spec.command))) {
@@ -1142,7 +1232,7 @@ export function createLocalLifecycleController({
     if (spec.revision !== undefined && spec.revision !== context.deploymentSha) {
       throw new LifecycleError('LIFECYCLE_REVISION_MISMATCH', { field: 'revision' })
     }
-    if (signal?.aborted) throw new LifecycleError('LIFECYCLE_ABORTED')
+    checkOpen()
     let child
     try {
       child = spawnProcess(spec.command ?? process.execPath, spec.args, spec.options ?? {})
@@ -1247,16 +1337,34 @@ export function createLocalLifecycleController({
     }
     let readyInfo
     try {
-      readyInfo = await waitReady(record, signal, deadline)
+      readyInfo = await waitReady(record, startSignal, deadline)
     } catch (error) {
       await cleanupFailedStart(record)
+      if (localClosed) {
+        throw attachLocalProcess(new LifecycleError('LIFECYCLE_CLOSED', {
+          causeCode: error.code ?? 'LIFECYCLE_ABORTED', cause: error,
+        }), record)
+      }
+      if (startSignal.aborted) {
+        throw attachLocalProcess(new LifecycleError('LIFECYCLE_ABORTED', {
+          causeCode: error.code ?? 'LIFECYCLE_ABORTED', cause: error,
+        }), record)
+      }
       throw attachLocalProcess(error, record)
+    }
+    if (localClosed || startSignal.aborted) {
+      await cleanupFailedStart(record)
+      const failure = localClosed
+        ? new LifecycleError('LIFECYCLE_CLOSED', { causeCode: startSignal.aborted ? 'LIFECYCLE_ABORTED' : undefined })
+        : new LifecycleError('LIFECYCLE_ABORTED')
+      throw attachLocalProcess(failure, record)
     }
     if (previousRecord && record.instanceId === previousRecord.instanceId) {
       await cleanupFailedStart(record)
       const failure = new LifecycleError('LIFECYCLE_SAME_INSTANCE', { field: 'instanceId' })
       throw attachLocalProcess(failure, record)
     }
+    checkOpen()
     record.ready = true
     record.readyAt = isoNow()
     replicas.set(replicaId, record)
@@ -1274,6 +1382,15 @@ export function createLocalLifecycleController({
         ...(readyInfo.lastProbeStatus === undefined || readyInfo.lastProbeStatus === null
           ? {} : { lastProbeStatus: readyInfo.lastProbeStatus }),
       },
+    }
+    } catch (error) {
+      if (localClosed && error instanceof LifecycleError && error.code === 'LIFECYCLE_ABORTED') {
+        throw new LifecycleError('LIFECYCLE_CLOSED', { causeCode: 'LIFECYCLE_ABORTED', cause: error })
+      }
+      throw error
+    } finally {
+      activeStartAborts.delete(startAbort)
+      signal?.removeEventListener('abort', onExternalAbort)
     }
   }
 
@@ -1335,10 +1452,22 @@ export function createLocalLifecycleController({
           `${roleInfo.prefix}-${resolvedIndex}` !== replicaId) {
         throw new LifecycleError('LIFECYCLE_INVALID_REPLICA_ID', { field: 'replicaId' })
       }
-      const started = await startRecord({
+      const pending = startRecord({
         roleInfo, replicaId, index: resolvedIndex, port, signal, previousInstanceId, timeoutMs,
       })
-      return { replica: started.view, evidence: started.evidence }
+      pendingStarts.add(pending)
+      let started
+      try {
+        started = await pending
+      } finally {
+        pendingStarts.delete(pending)
+      }
+      if (localClosed) {
+        await cleanupFailedStart(started.record)
+        if (replicas.get(replicaId) === started.record) replicas.delete(replicaId)
+        throw new LifecycleError('LIFECYCLE_CLOSED')
+      }
+      return { replica: started.view, evidence: started.evidence, record: started.record }
     },
     async stopReplica({ replica, killSignal, signal }) {
       const record = replicas.get(replica.replicaId)
@@ -1397,6 +1526,11 @@ export function createLocalLifecycleController({
           context, replicaId, role: roleInfo.lifecycleRole, revision: context.deploymentSha,
           index, port, signal, timeoutMs,
         })
+        if (localClosed) {
+          await cleanupFailedStart(started.record)
+          if (replicas.get(replicaId) === started.record) replicas.delete(replicaId)
+          throw new LifecycleError('LIFECYCLE_CLOSED')
+        }
         const record = createOperationRecord({
           actionId: resolvedActionId, runId: context.runId, deploymentSha: context.deploymentSha,
           operation: 'startReplica', role: roleInfo.lifecycleRole, replicaId,
@@ -1420,7 +1554,16 @@ export function createLocalLifecycleController({
 
   async function close() {
     localClosed = true
-    await core.close()
+    for (const controller of activeStartAborts) controller.abort()
+    if (!closePromise) {
+      closePromise = (async () => {
+        await core.close()
+        while (pendingStarts.size > 0) {
+          await Promise.allSettled([...pendingStarts])
+        }
+      })()
+    }
+    await closePromise
   }
 
   return {

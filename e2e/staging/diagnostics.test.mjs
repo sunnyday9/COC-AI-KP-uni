@@ -3,10 +3,11 @@ import { test } from 'node:test'
 import { createOperationRecord } from './lifecycle.mjs'
 import { createTimeline, validateTimeline, validateTimelineRecord } from './timeline.mjs'
 import {
-  attributionGate, classifyClientClosed, classifyErrorKind, sanitizeSetupFailure,
+  attributionGate, classifyClientClosed, classifyErrorKind, collectDiagnosticsReport, sanitizeSetupFailure,
   summarizeAttribution, validateSetupFailure,
 } from './diagnostics.mjs'
 import { isSafeDiagnosticCode, isSafeErrorName } from './safe-diagnostics.mjs'
+import { referenceScorecard } from './workload.mjs'
 
 const RUN = 'diagnostics-run-1'
 const SHA = '1234567890abcdef1234567890abcdef12345678'
@@ -684,9 +685,12 @@ test('attribution gate fails closed on missing timeline, incomplete setupFailure
   const clean = summarizeAttribution({ timeline: local.list(), clientClosed: [], runId: RUN, deploymentSha: SHA })
   assert.equal(attributionGate(clean).status, 'passed')
   const completeFixture = attributionTimeline()
+  const completeRows = completeFixture.timeline
+    .filter((event) => event.event === 'client_closed')
+    .map((event) => ({ timelineId: event.timelineId }))
   const complete = summarizeAttribution({
     timeline: completeFixture.timeline, lifecycleEvents: completeFixture.lifecycleEvents,
-    clientClosed: [{ timelineId: completeFixture.ids.reconnectClose }],
+    clientClosed: completeRows,
     runId: RUN, deploymentSha: SHA,
   })
   assert.equal(attributionGate(complete).status, 'passed')
@@ -741,4 +745,457 @@ test('attribution gate rejects inconsistent summaries and unbound diagnostics', 
   assert.deepEqual(attributionGate(passing, {
     expectedRunId: RUN, expectedDeploymentSha: 'f'.repeat(40), requireBinding: true,
   }), { status: 'unmeasured', reasons: ['attribution_binding_mismatch'], observed: null })
+})
+
+function scorecardAttribution(diagnostics) {
+  return referenceScorecard({
+    formats: [], preparedByFormat: {}, actual: {}, submissions: {}, initial: null, pacedStart: null,
+    samples: [], scope: { runId: RUN, deploymentSha: SHA }, diagnostics,
+  }).referenceWorkload.attribution
+}
+
+function appendSetupFailure(timeline, fake) {
+  fake.advance(1000)
+  const error = Object.assign(new Error('local database unavailable'), { code: 'ECONNREFUSED' })
+  const details = sanitizeSetupFailure(error, {
+    stage: 'preflight', phase: 'paced', initiator: 'harness', intent: 'setup',
+    cleanup: 'pending', at: '2026-12-18T00:00:05.000Z',
+  })
+  const tuple = { ...details }
+  delete tuple.timelineId
+  delete tuple.at
+  const event = timeline.append({ event: 'setup_failure', ...tuple })
+  return { event, projection: { ...details, at: event.at, timelineId: event.timelineId } }
+}
+
+function drainAndSetupScenario() {
+  const { timeline, fake } = timelineFixture()
+  fake.advance(1000)
+  timeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  fake.advance(1000)
+  const requested = timeline.append({
+    phase: 'paced', event: 'gateway_drain_requested', initiator: 'harness', intent: 'gateway_drain',
+    actionId: 'drain-1', replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA, role: 'gateway',
+  })
+  fake.advance(1000)
+  const close = timeline.append({
+    phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain',
+    actionId: 'drain-1', connectionId: 'conn-drain', clientId: 1, replicaId: 'gateway-0',
+    instanceId: 'gateway-0:old', revision: SHA,
+  })
+  fake.advance(1000)
+  const completed = timeline.append({
+    phase: 'paced', event: 'gateway_drain_completed', initiator: 'harness', intent: 'gateway_drain',
+    actionId: 'drain-1', replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA, role: 'gateway',
+  })
+  const drain = operation({
+    actionId: 'drain-1', operation: 'drainGateway', role: 'gateway', replicaId: 'gateway-0',
+    previousInstanceId: 'gateway-0:old', previousRevision: SHA,
+    requestedAt: requested.at, exitedAt: completed.at, outcome: 'exited', evidence: { exitedObserved: true },
+  })
+  const setup = appendSetupFailure(timeline, fake)
+  const scope = { runId: RUN, deploymentSha: SHA }
+  const base = collectDiagnosticsReport({
+    ...scope, timeline, lifecycleEvents: [drain], clientClosed: [{ timelineId: close.timelineId }],
+    setupFailure: setup.projection,
+  })
+  return { timeline, close, drain, setup, scope, base }
+}
+
+const CAUSAL_BASE_MS = Date.parse('2026-12-18T00:00:00.000Z')
+const causalAt = (seconds) => CAUSAL_BASE_MS + seconds * 1000
+const causalIso = (seconds) => new Date(causalAt(seconds)).toISOString()
+
+function causalTimeline(events) {
+  let monotonicMs = 0
+  const timeline = createTimeline({
+    runId: RUN, deploymentSha: SHA,
+    clock: { now: () => monotonicMs, isoNow: () => new Date(CAUSAL_BASE_MS + monotonicMs).toISOString() },
+  })
+  timeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  const byKey = {}
+  for (const entry of [...events].sort((left, right) => left.atMs - right.atMs)) {
+    monotonicMs = entry.atMs - CAUSAL_BASE_MS
+    byKey[entry.key] = timeline.append(entry.input)
+  }
+  return { timeline, byKey }
+}
+
+function drainRecord({ requestedSeconds, exitedSeconds, actionId = 'drain-1' }) {
+  return operation({
+    actionId, operation: 'drainGateway', role: 'gateway', replicaId: 'gateway-0',
+    previousInstanceId: 'gateway-0:old', previousRevision: SHA,
+    requestedAt: causalIso(requestedSeconds), exitedAt: causalIso(exitedSeconds),
+    outcome: 'exited', evidence: { exitedObserved: true },
+  })
+}
+
+test('finding #4 rejects missing timeline projections', () => {
+  const { timeline, fake } = timelineFixture()
+  fake.advance(10)
+  timeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  fake.advance(10)
+  const close = timeline.append({
+    phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'planned_reconnect',
+    connectionId: 'conn-1', clientId: 1, replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA,
+  })
+  const scope = { runId: RUN, deploymentSha: SHA }
+  const missingClose = collectDiagnosticsReport({ ...scope, timeline, clientClosed: [] })
+  assert.equal(missingClose.attribution.status, 'unmeasured')
+  assert.ok(missingClose.attribution.reasons.includes('client_closed_projection_missing'))
+  assert.equal(scorecardAttribution(missingClose.diagnostics).status, 'unmeasured')
+
+  const setup = appendSetupFailure(timeline, fake)
+  const missingSetup = collectDiagnosticsReport({
+    ...scope, timeline, clientClosed: [{ timelineId: close.timelineId }],
+  })
+  assert.equal(missingSetup.attribution.status, 'unmeasured')
+  assert.ok(missingSetup.attribution.reasons.includes('setup_failure_projection_missing'))
+  assert.equal(scorecardAttribution(missingSetup.diagnostics).status, 'unmeasured')
+
+  const missingBoth = collectDiagnosticsReport({ ...scope, timeline, clientClosed: [] })
+  assert.equal(missingBoth.attribution.status, 'unmeasured')
+  assert.ok(missingBoth.attribution.reasons.includes('client_closed_projection_missing'))
+  assert.ok(missingBoth.attribution.reasons.includes('setup_failure_projection_missing'))
+  assert.equal(missingBoth.diagnostics.setupFailure.present, false)
+  assert.equal(missingBoth.diagnostics.setupFailure.status, 'absent')
+  assert.equal(scorecardAttribution(missingBoth.diagnostics).status, 'unmeasured')
+  assert.equal(setup.event.event, 'setup_failure')
+})
+
+test('finding #4 accepts complete timeline projections', () => {
+  const { timeline, fake } = timelineFixture()
+  fake.advance(10)
+  timeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  fake.advance(10)
+  const close = timeline.append({
+    phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'planned_reconnect',
+    connectionId: 'conn-1', clientId: 1, replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA,
+  })
+  const setup = appendSetupFailure(timeline, fake)
+  const report = collectDiagnosticsReport({
+    runId: RUN, deploymentSha: SHA, timeline,
+    clientClosed: [{ timelineId: close.timelineId }], setupFailure: setup.projection,
+  })
+  assert.equal(report.diagnostics.clientClosed.total, 1)
+  assert.equal(report.diagnostics.clientClosed.classified, 1)
+  assert.equal(report.diagnostics.setupFailure.complete, true)
+  assert.equal(report.attribution.status, 'passed')
+  assert.equal(scorecardAttribution(report.diagnostics).status, 'passed')
+})
+
+test('finding #5 rejects contradictory attribution summaries', () => {
+  const { close, setup, base } = drainAndSetupScenario()
+  assert.equal(base.diagnostics.clientClosed.rows[0].classification, 'gateway_drain')
+
+  const missingOperation = structuredClone(base.diagnostics)
+  missingOperation.lifecycle.records = 0
+  const missingOperationGate = attributionGate(missingOperation)
+  assert.equal(missingOperationGate.status, 'unmeasured')
+  assert.ok(missingOperationGate.reasons.includes('lifecycle_summary_mismatch'))
+  assert.equal(scorecardAttribution(missingOperation).status, 'unmeasured')
+
+  const conflictingSetupId = structuredClone(base.diagnostics)
+  conflictingSetupId.setupFailure.sanitized.timelineId = close.timelineId
+  const conflictingSetupGate = attributionGate(conflictingSetupId)
+  assert.equal(conflictingSetupGate.status, 'unmeasured')
+  assert.ok(conflictingSetupGate.reasons.includes('setup_failure_summary_mismatch'))
+  assert.equal(scorecardAttribution(conflictingSetupId).status, 'unmeasured')
+
+  const overlappingTimelineId = structuredClone(base.diagnostics)
+  overlappingTimelineId.timeline.setupFailures[0].timelineId = close.timelineId
+  const overlappingGate = attributionGate(overlappingTimelineId)
+  assert.equal(overlappingGate.status, 'unmeasured')
+  assert.ok(overlappingGate.reasons.includes('timeline_summary_mismatch'))
+  assert.equal(scorecardAttribution(overlappingTimelineId).status, 'unmeasured')
+
+  const closeReferencesSetup = structuredClone(base.diagnostics)
+  closeReferencesSetup.clientClosed.rows[0].matchedBy = 'instance_id'
+  closeReferencesSetup.clientClosed.rows[0].matchedTimelineId = setup.event.timelineId
+  const closeReferencesSetupGate = attributionGate(closeReferencesSetup)
+  assert.equal(closeReferencesSetupGate.status, 'unmeasured')
+  assert.ok(closeReferencesSetupGate.reasons.includes('client_closed_summary_mismatch'))
+  assert.equal(scorecardAttribution(closeReferencesSetup).status, 'unmeasured')
+})
+
+test('finding #5 accepts consistent lifecycle and setup evidence', () => {
+  const { base } = drainAndSetupScenario()
+  assert.equal(base.diagnostics.lifecycle.records, 1)
+  assert.equal(base.diagnostics.setupFailure.complete, true)
+  assert.equal(base.attribution.status, 'passed')
+  assert.equal(scorecardAttribution(base.diagnostics).status, 'passed')
+})
+
+test('finding #6 rejects impossible causal time ordering', () => {
+  const identity = {
+    actionId: 'drain-1', replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA,
+  }
+  const closeInput = {
+    phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain',
+    ...identity, connectionId: 'conn-drain', clientId: 1,
+  }
+  const requestedInput = {
+    phase: 'paced', event: 'gateway_drain_requested', initiator: 'harness', intent: 'gateway_drain',
+    ...identity, role: 'gateway',
+  }
+  const completedInput = {
+    phase: 'paced', event: 'gateway_drain_completed', initiator: 'harness', intent: 'gateway_drain',
+    ...identity, role: 'gateway',
+  }
+  const scope = { runId: RUN, deploymentSha: SHA }
+  const scenarios = [
+    {
+      label: 'close before drain request',
+      events: [
+        { key: 'close', atMs: causalAt(1), input: closeInput },
+        { key: 'requested', atMs: causalAt(2), input: requestedInput },
+        { key: 'completed', atMs: causalAt(3), input: completedInput },
+      ],
+      record: drainRecord({ requestedSeconds: 2, exitedSeconds: 3 }),
+    },
+    {
+      label: 'drain request one hour after close',
+      events: [
+        { key: 'close', atMs: causalAt(0), input: closeInput },
+        { key: 'requested', atMs: causalAt(3600), input: requestedInput },
+        { key: 'completed', atMs: causalAt(3610), input: completedInput },
+      ],
+      record: drainRecord({ requestedSeconds: 3600, exitedSeconds: 3610 }),
+    },
+    {
+      label: 'close one hour after exit',
+      events: [
+        { key: 'requested', atMs: causalAt(0), input: requestedInput },
+        { key: 'completed', atMs: causalAt(10), input: completedInput },
+        { key: 'close', atMs: causalAt(3610), input: closeInput },
+      ],
+      record: drainRecord({ requestedSeconds: 0, exitedSeconds: 10 }),
+    },
+    {
+      label: 'drain requested after close but inside lifecycle window',
+      events: [
+        { key: 'close', atMs: causalAt(3), input: closeInput },
+        { key: 'requested', atMs: causalAt(5), input: requestedInput },
+        { key: 'completed', atMs: causalAt(10), input: completedInput },
+      ],
+      record: drainRecord({ requestedSeconds: 0, exitedSeconds: 10 }),
+    },
+    {
+      label: 'drain completed before close but inside lifecycle window',
+      events: [
+        { key: 'requested', atMs: causalAt(0), input: requestedInput },
+        { key: 'completed', atMs: causalAt(3), input: completedInput },
+        { key: 'close', atMs: causalAt(5), input: closeInput },
+      ],
+      record: drainRecord({ requestedSeconds: 0, exitedSeconds: 10 }),
+    },
+  ]
+  for (const scenario of scenarios) {
+    const { timeline, byKey } = causalTimeline(scenario.events)
+    const options = { timeline: timeline.list(), lifecycleEvents: [scenario.record], ...scope }
+    const classified = classifyClientClosed({ timelineId: byKey.close.timelineId }, options)
+    assert.equal(classified.classification, 'unclassified', scenario.label)
+    assert.equal(classified.reason, 'causal_time_order_mismatch', scenario.label)
+    const report = collectDiagnosticsReport({
+      ...scope, timeline, lifecycleEvents: [scenario.record],
+      clientClosed: [{ timelineId: byKey.close.timelineId }],
+    })
+    assert.notEqual(report.attribution.status, 'passed', scenario.label)
+    assert.equal(scorecardAttribution(report.diagnostics).status, 'missed', scenario.label)
+  }
+})
+
+test('finding #6 accepts valid drain and worker stop ordering', () => {
+  const scope = { runId: RUN, deploymentSha: SHA }
+  const drainIdentity = {
+    actionId: 'drain-1', replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA,
+  }
+  const drainTimeline = causalTimeline([
+    {
+      key: 'requested', atMs: causalAt(2),
+      input: {
+        phase: 'paced', event: 'gateway_drain_requested', initiator: 'harness', intent: 'gateway_drain',
+        ...drainIdentity, role: 'gateway',
+      },
+    },
+    {
+      key: 'close', atMs: causalAt(3),
+      input: {
+        phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain',
+        ...drainIdentity, connectionId: 'conn-drain', clientId: 1,
+      },
+    },
+    {
+      key: 'completed', atMs: causalAt(4),
+      input: {
+        phase: 'paced', event: 'gateway_drain_completed', initiator: 'harness', intent: 'gateway_drain',
+        ...drainIdentity, role: 'gateway',
+      },
+    },
+  ])
+  const drain = drainRecord({ requestedSeconds: 2, exitedSeconds: 4 })
+  const drainClassification = classifyClientClosed(
+    { timelineId: drainTimeline.byKey.close.timelineId },
+    { timeline: drainTimeline.timeline.list(), lifecycleEvents: [drain], ...scope },
+  )
+  assert.equal(drainClassification.classification, 'gateway_drain')
+  assert.equal(drainClassification.matchedBy, 'timeline_id')
+  const drainReport = collectDiagnosticsReport({
+    ...scope, timeline: drainTimeline.timeline, lifecycleEvents: [drain],
+    clientClosed: [{ timelineId: drainTimeline.byKey.close.timelineId }],
+  })
+  assert.equal(drainReport.attribution.status, 'passed')
+  assert.equal(scorecardAttribution(drainReport.diagnostics).status, 'passed')
+
+  const stopIdentity = {
+    actionId: 'stop-1', replicaId: 'room-worker-0', instanceId: 'worker-old', revision: SHA, role: 'room-worker',
+  }
+  const stopTimeline = causalTimeline([
+    {
+      key: 'requested', atMs: causalAt(2),
+      input: {
+        phase: 'paced', event: 'worker_stop_requested', initiator: 'harness', intent: 'worker_stop', ...stopIdentity,
+      },
+    },
+    {
+      key: 'close', atMs: causalAt(3),
+      input: {
+        phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'worker_stop',
+        actionId: 'stop-1', connectionId: 'conn-worker', clientId: 9, replicaId: 'gateway-1',
+        instanceId: 'gateway-1:old', revision: SHA,
+      },
+    },
+    {
+      key: 'completed', atMs: causalAt(4),
+      input: {
+        phase: 'paced', event: 'worker_stop_completed', initiator: 'harness', intent: 'worker_stop', ...stopIdentity,
+      },
+    },
+  ])
+  const stopRecord = operation({
+    actionId: 'stop-1', operation: 'stopWorker', role: 'room-worker', replicaId: 'room-worker-0',
+    previousInstanceId: 'worker-old', previousRevision: SHA,
+    requestedAt: causalIso(2), exitedAt: causalIso(4), outcome: 'stopped', evidence: { exitedObserved: true },
+  })
+  const stopClassification = classifyClientClosed(
+    { timelineId: stopTimeline.byKey.close.timelineId },
+    { timeline: stopTimeline.timeline.list(), lifecycleEvents: [stopRecord], ...scope },
+  )
+  assert.equal(stopClassification.classification, 'worker_stop')
+  const stopReport = collectDiagnosticsReport({
+    ...scope, timeline: stopTimeline.timeline, lifecycleEvents: [stopRecord],
+    clientClosed: [{ timelineId: stopTimeline.byKey.close.timelineId }],
+  })
+  assert.equal(stopReport.attribution.status, 'passed')
+
+  const stopBeforeRequest = causalTimeline([
+    {
+      key: 'close', atMs: causalAt(1),
+      input: {
+        phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'worker_stop',
+        actionId: 'stop-1', connectionId: 'conn-worker', clientId: 9, replicaId: 'gateway-1',
+        instanceId: 'gateway-1:old', revision: SHA,
+      },
+    },
+    {
+      key: 'requested', atMs: causalAt(2),
+      input: {
+        phase: 'paced', event: 'worker_stop_requested', initiator: 'harness', intent: 'worker_stop', ...stopIdentity,
+      },
+    },
+    {
+      key: 'completed', atMs: causalAt(4),
+      input: {
+        phase: 'paced', event: 'worker_stop_completed', initiator: 'harness', intent: 'worker_stop', ...stopIdentity,
+      },
+    },
+  ])
+  const invalidStop = classifyClientClosed(
+    { timelineId: stopBeforeRequest.byKey.close.timelineId },
+    { timeline: stopBeforeRequest.timeline.list(), lifecycleEvents: [stopRecord], ...scope },
+  )
+  assert.equal(invalidStop.classification, 'unclassified')
+  assert.equal(invalidStop.reason, 'causal_time_order_mismatch')
+})
+
+test('finding #7 rejects competing client_closed evidence across all selectors', () => {
+  const { timeline, fake } = timelineFixture()
+  fake.advance(10)
+  timeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  const first = timeline.append({
+    phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'planned_reconnect',
+    actionId: 'shared-action', requestId: 'shared-request', connectionId: 'conn-conflict', clientId: 1,
+    replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA,
+  })
+  const second = timeline.append({
+    phase: 'paced', event: 'client_closed', initiator: 'network', intent: 'unexpected',
+    actionId: 'shared-action', requestId: 'shared-request', connectionId: 'conn-conflict', clientId: 2,
+    replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA, code: 'close_1006',
+  })
+  const options = { timeline: timeline.list(), runId: RUN, deploymentSha: SHA }
+  const selectors = [
+    { timelineId: first.timelineId },
+    { timelineId: second.timelineId },
+    { actionId: 'shared-action' },
+    { requestId: 'shared-request' },
+    { connectionId: 'conn-conflict' },
+    { replicaId: 'gateway-0', instanceId: 'gateway-0:old' },
+    { timelineId: first.timelineId, connectionId: 'conn-conflict', clientId: 1 },
+  ]
+  for (const selector of selectors) {
+    const result = classifyClientClosed(selector, options)
+    assert.equal(result.classification, 'unclassified')
+    assert.equal(result.reason, 'ambiguous')
+  }
+  const report = collectDiagnosticsReport({
+    runId: RUN, deploymentSha: SHA, timeline, clientClosed: selectors,
+  })
+  assert.equal(report.diagnostics.clientClosed.unclassified, selectors.length)
+  assert.equal(report.attribution.status, 'missed')
+  assert.equal(scorecardAttribution(report.diagnostics).status, 'missed')
+
+  const sameClientFixture = timelineFixture()
+  sameClientFixture.fake.advance(10)
+  sameClientFixture.timeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  const sameClientFirst = sameClientFixture.timeline.append({
+    phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'planned_reconnect', clientId: 7,
+  })
+  sameClientFixture.timeline.append({
+    phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'setup', clientId: 7,
+  })
+  const sameClient = classifyClientClosed({ timelineId: sameClientFirst.timelineId }, {
+    timeline: sameClientFixture.timeline.list(), runId: RUN, deploymentSha: SHA,
+  })
+  assert.equal(sameClient.classification, 'unclassified')
+  assert.equal(sameClient.reason, 'ambiguous')
+})
+
+test('finding #7 classifies a unique legal client_closed across all selectors', () => {
+  const { timeline, fake } = timelineFixture()
+  fake.advance(10)
+  timeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  const close = timeline.append({
+    phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'planned_reconnect',
+    actionId: 'reconnect-1', requestId: 'request-1', connectionId: 'conn-unique', clientId: 11,
+    replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA,
+  })
+  const options = { timeline: timeline.list(), runId: RUN, deploymentSha: SHA }
+  const selectors = [
+    [{ timelineId: close.timelineId }, 'timeline_id'],
+    [{ actionId: 'reconnect-1' }, 'action_id'],
+    [{ requestId: 'request-1' }, 'request_id'],
+    [{ connectionId: 'conn-unique' }, 'connection_id'],
+    [{ replicaId: 'gateway-0', instanceId: 'gateway-0:old' }, 'instance_id'],
+  ]
+  for (const [selector, matchedBy] of selectors) {
+    const result = classifyClientClosed(selector, options)
+    assert.equal(result.classification, 'planned_reconnect')
+    assert.equal(result.matchedBy, matchedBy)
+    assert.equal(result.matchedTimelineId, close.timelineId)
+  }
+  const report = collectDiagnosticsReport({
+    runId: RUN, deploymentSha: SHA, timeline, clientClosed: [{ timelineId: close.timelineId }],
+  })
+  assert.equal(report.attribution.status, 'passed')
+  assert.equal(scorecardAttribution(report.diagnostics).status, 'passed')
 })
