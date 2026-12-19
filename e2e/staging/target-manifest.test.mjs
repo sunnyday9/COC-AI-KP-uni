@@ -347,6 +347,47 @@ test('requires HTTPS/TLS endpoints and rejects target loopback addresses', () =>
   expectManifestRejection(controllerLoopback, 'LOOPBACK_TARGET', 'controller.endpoint')
 })
 
+test('rejects every canonicalized loopback host representation while keeping real hostnames', () => {
+  const assignPath = (target, path, value) => {
+    const parts = path.replace(/\[(\d+)\]/g, '.$1').split('.')
+    for (let index = 0; index < parts.length - 1; index++) target = target[parts[index]]
+    target[parts.at(-1)] = value
+  }
+  const cases = [
+    ['gateways[0].origin', 'https://localhost.'],
+    ['gateways[0].origin', 'https://api.localhost.'],
+    ['gateways[0].origin', 'https://[::ffff:7f00:1]'],
+    ['gateways[0].origin', 'https://[::ffff:7f00:1]:8443'],
+    ['gateways[0].origin', 'https://[0:0:0:0:0:ffff:7f00:1]'],
+    ['gateways[0].origin', 'https://[::ffff:127.0.0.1]'],
+    ['gateways[0].origin', 'https://[::7f00:1]'],
+    ['gateways[0].origin', 'https://127.1'],
+    ['gateways[0].origin', 'https://2130706433'],
+    ['gateways[0].origin', 'https://0x7f000001'],
+    ['objectStorage.endpoint', 'https://localhost.'],
+    ['objectStorage.endpoint', 'https://[::ffff:7f00:1]'],
+    ['database.host', 'localhost.'],
+    ['database.host', '::ffff:7f00:1'],
+    ['database.host', '2130706433'],
+    ['database.host', '0x7f000001'],
+    ['database.host', '127.1'],
+    ['roomWorkers[0].host', 'localhost.'],
+    ['preparationWorkers[0].host', '127.1'],
+    ['controller.endpoint', 'https://localhost.'],
+    ['telemetry.endpoint', 'https://[::ffff:7f00:1]'],
+  ]
+  for (const [field, value] of cases) {
+    const manifest = sealedManifest()
+    assignPath(manifest, field, value)
+    expectManifestRejection(manifest, 'LOOPBACK_TARGET', field)
+  }
+  const control = sealedManifest()
+  assert.equal(validateTargetManifest(control).manifestHash, control.manifestHash)
+  const publicIpv6 = sealedManifest()
+  publicIpv6.gateways[0].origin = 'https://[2001:db8::1]'
+  expectManifestError(() => validateTargetManifest(publicIpv6), 'MANIFEST_HASH_MISMATCH', 'manifestHash')
+})
+
 test('accepts only secret store references and never inline sensitive values', () => {
   const rawPassword = 'super-secret-value-126'
   const inlineDb = sealedManifest()
