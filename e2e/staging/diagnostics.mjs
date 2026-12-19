@@ -1,6 +1,10 @@
 import { validateOperationRecord } from './lifecycle.mjs'
 import {
-  TIMELINE_INITIATORS, TIMELINE_INTENTS, TIMELINE_PHASES, TIMELINE_SCHEMA_VERSION, isUtcIso,
+  isSafeCauseCode, isSafeCleanupState, isSafeDiagnosticCode, isSafeErrorName, isSafeStage,
+  safeCauseCodeFromError, safeCleanupState, safeErrorName, safeStage,
+} from './safe-diagnostics.mjs'
+import {
+  TIMELINE_INITIATORS, TIMELINE_INTENTS, TIMELINE_PHASES, TIMELINE_ROLES, TIMELINE_SCHEMA_VERSION, isUtcIso,
   validateTimeline, validateTimelineRecord,
 } from './timeline.mjs'
 
@@ -17,7 +21,10 @@ export const SETUP_FAILURE_FIELDS = Object.freeze([
 const PHASES = new Set(TIMELINE_PHASES)
 const INITIATORS = new Set(TIMELINE_INITIATORS)
 const INTENTS = new Set(TIMELINE_INTENTS)
+const ROLES = new Set(TIMELINE_ROLES)
+const WORKER_ROLES = new Set(['room-worker', 'preparation-worker'])
 const CLASSIFICATIONS = new Set(CLIENT_CLOSED_CLASSIFICATIONS)
+const CLASSIFIED_NAMES = Object.freeze(CLIENT_CLOSED_CLASSIFICATIONS.filter((name) => name !== 'unclassified'))
 const CAUSAL_INTENT_CLASSIFICATION = Object.freeze({
   planned_reconnect: 'planned_reconnect',
   gateway_drain: 'gateway_drain',
@@ -34,14 +41,49 @@ const INSTANCE_OPERATION_EVENTS = new Set([
 const CORRELATION_FIELDS = Object.freeze([
   'connectionId', 'requestId', 'actionId', 'replicaId', 'instanceId', 'revision', 'clientId', 'roomId',
 ])
+const MATCHED_BY_VALUES = new Set(['timeline_id', 'connection_id', 'action_id', 'request_id', 'instance_id'])
+const UNCLASSIFIED_REASONS = new Set([
+  'invalid_row', 'row_binding_mismatch', 'timeline_id_not_found', 'correlation_mismatch', 'non_causal_event',
+  'not_client_closed', 'initiator_mismatch', 'timeout_code_missing', 'lifecycle_action_missing',
+  'action_mismatch', 'lifecycle_record_missing', 'lifecycle_record_ambiguous', 'lifecycle_not_successful',
+  'lifecycle_role_mismatch', 'replica_mismatch', 'instance_mismatch', 'revision_mismatch',
+  'lifecycle_correlation_mismatch', 'gateway_identity_missing', 'worker_identity_missing',
+  'action_not_found', 'request_not_found',
+  'instance_not_found', 'connection_not_found', 'ambiguous', 'missing_correlation',
+])
+const CANCELLED_CODES = new Set([
+  'ABORT_ERR', 'LIFECYCLE_ABORTED', 'ABORTED', 'ERR_CANCELED', 'ERR_ABORTED', 'TARGET_LIFECYCLE_ABORTED',
+  'AbortError',
+])
+const TIMEOUT_CODES = new Set([
+  'TimeoutError', 'join_timeout', 'worker_recovery_timeout', 'replace_timeout', 'gateway_drain_timeout',
+  'fault_barrier_timeout', 'burst_terminal_timeout', 'import_terminal_timeout', 'ETIMEDOUT', 'ESOCKETTIMEDOUT',
+  'HTTP_TIMEOUT', 'AUTH_TIMEOUT', 'IDLE_TIMEOUT', 'WEBSOCKET_OPEN_TIMEOUT', 'ROOM_STATE_TIMEOUT',
+  'TELEMETRY_SAMPLE_TIMEOUT', 'PREFLIGHT_TIMEOUT', 'TARGET_LIFECYCLE_TIMEOUT', 'LIFECYCLE_TIMEOUT',
+  'LIFECYCLE_STOP_TIMEOUT', 'LIFECYCLE_STOP_GRACE_TIMEOUT', 'LIFECYCLE_CLEANUP_TIMEOUT',
+  'RELAY_CONNECT_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT',
+  'RequestTimeout',
+])
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const SHA_PATTERN = /^[0-9a-f]{40}$/
 const HEX_SHA256_PATTERN = /^[0-9a-fA-F]{64}$/
-const CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/
-const NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,40}$/
-const STAGE_PATTERN = /^[A-Za-z0-9_]{1,40}$/
-const CLEANUP_PATTERN = /^[a-z][a-z0-9_]{0,39}$/
 const TIMELINE_ID_PATTERN = /^tl-[1-9]\d*$/
+const SETUP_SUMMARY_FIELDS = new Set([
+  'present', 'complete', 'status', 'missingFields', 'invalidFields', 'referenceVerified', 'sanitized',
+])
+const SETUP_SUMMARY_FIELD_NAMES = new Set([...SETUP_FAILURE_FIELDS, 'object', 'unexpected_fields'])
+const CLASSIFIED_ROW_FIELDS = new Set([
+  'classification', 'initiator', 'phase', 'intent', 'matchedBy', 'matchedTimelineId',
+  'clientId', 'connectionId', 'actionId', 'replicaId', 'instanceId',
+])
+const UNCLASSIFIED_ROW_FIELDS = new Set([
+  'classification', 'initiator', 'phase', 'intent', 'matchedBy', 'matchedTimelineId', 'reason',
+  'clientId', 'connectionId',
+])
+const CLIENT_CLOSED_SUMMARY_FIELDS = new Set([
+  'total', 'classified', 'classifiedCounts', 'unclassified', 'unclassifiedRows', 'rows',
+])
+const TIMELINE_SUMMARY_FIELDS = new Set(['events', 'bindingVerified', 'status', 'timelineIds'])
 
 export class DiagnosticsError extends Error {
   constructor(code, { field = null, causeCode = null } = {}) {
@@ -49,7 +91,7 @@ export class DiagnosticsError extends Error {
     this.name = 'DiagnosticsError'
     this.code = code
     this.field = field || null
-    this.causeCode = causeCode
+    this.causeCode = causeCode !== null && isSafeCauseCode(causeCode) ? causeCode : null
   }
 }
 
@@ -65,38 +107,28 @@ function safeString(value, pattern) {
 }
 
 function safeCauseCode(error) {
-  const candidates = [error?.cause?.code, error?.cause?.name, error?.causeCode]
-  for (const candidate of candidates) {
-    const safe = safeString(candidate, CODE_PATTERN)
-    if (safe) return safe
-  }
-  return null
+  return safeCauseCodeFromError(error)
 }
 
 export function classifyErrorKind(error, { signalAborted = false } = {}) {
-  const name = typeof error?.name === 'string' ? error.name : ''
-  const code = typeof error?.code === 'string' ? error.code : ''
-  if (signalAborted || name === 'AbortError' || code === 'ABORT_ERR' || code === 'LIFECYCLE_ABORTED' ||
-      code === 'ABORTED' || code === 'ERR_CANCELED') {
-    return 'cancelled'
-  }
-  if (name === 'TimeoutError' || /timeout/i.test(code) || code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT') {
-    return 'timeout'
-  }
+  const name = isSafeErrorName(error?.name) ? error.name : null
+  const code = isSafeDiagnosticCode(error?.code) ? error.code : null
+  if (signalAborted || name === 'AbortError' || CANCELLED_CODES.has(code)) return 'cancelled'
+  if (name === 'TimeoutError' || TIMEOUT_CODES.has(code)) return 'timeout'
   return 'error'
 }
 
 function isTimeoutCode(code) {
-  const safe = safeString(code, CODE_PATTERN)
-  return safe !== null && (/timeout/i.test(safe) || safe === 'ETIMEDOUT' || safe === 'ESOCKETTIMEDOUT')
+  return isSafeDiagnosticCode(code) && TIMEOUT_CODES.has(code)
 }
 
 export function sanitizeSetupFailure(error, context = {}) {
   if (!isPlainObject(context)) fail('DIAGNOSTICS_INVALID_CONTEXT')
   const kind = classifyErrorKind(error, { signalAborted: context.signalAborted === true })
-  const stage = safeString(context.stage, STAGE_PATTERN) ?? 'unknown'
-  const code = safeString(error?.code, CODE_PATTERN) ?? safeString(error?.name, CODE_PATTERN) ?? 'ERROR'
-  const name = safeString(error?.name, NAME_PATTERN) ?? 'Error'
+  const stage = safeStage(context.stage)
+  const code = isSafeDiagnosticCode(error?.code) ? error.code
+    : isSafeDiagnosticCode(error?.name) ? error.name : 'ERROR'
+  const name = safeErrorName(error?.name)
   const phase = PHASES.has(context.phase) ? context.phase : 'setup'
   const initiator = INITIATORS.has(context.initiator) ? context.initiator
     : kind === 'timeout' ? 'timeout' : 'harness'
@@ -104,7 +136,7 @@ export function sanitizeSetupFailure(error, context = {}) {
     : kind === 'timeout' ? 'timeout' : kind === 'cancelled' ? 'cancelled' : 'setup'
   const at = isUtcIso(context.at) ? context.at : new Date().toISOString()
   const timelineId = safeString(context.timelineId, TIMELINE_ID_PATTERN)
-  const cleanup = safeString(context.cleanup, CLEANUP_PATTERN) ?? 'unknown'
+  const cleanup = safeCleanupState(context.cleanup)
   return {
     stage,
     code,
@@ -186,6 +218,9 @@ function validateSetupFailureWithEvidence(failure, evidence) {
   const missingFields = []
   const invalidFields = []
   const sanitized = {}
+  const addInvalid = (field) => {
+    if (!invalidFields.includes(field)) invalidFields.push(field)
+  }
   if (!isPlainObject(failure)) {
     return {
       present: true, complete: false, status: 'incomplete', missingFields: [...SETUP_FAILURE_FIELDS],
@@ -197,8 +232,7 @@ function validateSetupFailureWithEvidence(failure, evidence) {
   }
   for (const key of Object.keys(failure)) {
     if (!SETUP_FAILURE_FIELDS.includes(key)) {
-      if (!invalidFields.includes('unexpected_fields')) invalidFields.push('unexpected_fields')
-      break
+      addInvalid('unexpected_fields')
     }
   }
   const validScratch = (field) => {
@@ -206,34 +240,37 @@ function validateSetupFailureWithEvidence(failure, evidence) {
     const value = failure[field]
     const check = (valid, safeValue) => {
       if (valid) sanitized[field] = safeValue
-      else invalidFields.push(field)
+      else addInvalid(field)
     }
-    if (field === 'stage') check(safeString(value, STAGE_PATTERN) !== null, safeString(value, STAGE_PATTERN))
-    else if (field === 'code') check(safeString(value, CODE_PATTERN) !== null, safeString(value, CODE_PATTERN))
-    else if (field === 'name') check(safeString(value, NAME_PATTERN) !== null, safeString(value, NAME_PATTERN))
+    if (field === 'stage') check(isSafeStage(value), value)
+    else if (field === 'code') check(isSafeDiagnosticCode(value), value)
+    else if (field === 'name') check(isSafeErrorName(value), value)
     else if (field === 'phase') check(PHASES.has(value), value)
     else if (field === 'initiator') check(INITIATORS.has(value), value)
     else if (field === 'intent') check(INTENTS.has(value), value)
     else if (field === 'at') check(isUtcIso(value), value)
     else if (field === 'timelineId') check(safeString(value, TIMELINE_ID_PATTERN) !== null, value)
-    else if (field === 'causeCode') check(value === null || safeString(value, CODE_PATTERN) !== null, value)
-    else if (field === 'cleanup') check(safeString(value, CLEANUP_PATTERN) !== null, value)
+    else if (field === 'causeCode') check(value === null || isSafeCauseCode(value), value)
+    else if (field === 'cleanup') check(isSafeCleanupState(value), value)
   }
   for (const field of SETUP_FAILURE_FIELDS) validScratch(field)
   let referenceVerified = false
-  if (missingFields.length === 0 && !invalidFields.includes('timelineId') &&
-      typeof failure.timelineId === 'string' && TIMELINE_ID_PATTERN.test(failure.timelineId) &&
-      evidence.timelineBinding !== null) {
+  const timelineIdUsable = missingFields.length === 0 && !invalidFields.includes('timelineId') &&
+    typeof failure.timelineId === 'string' && TIMELINE_ID_PATTERN.test(failure.timelineId)
+  if (timelineIdUsable && invalidFields.length === 0 && evidence.timelineBinding !== null) {
     const event = evidence.timelineById.get(failure.timelineId)
-    if (event && event.event === 'setup_failure' && event.stage === failure.stage && event.code === failure.code &&
-        event.phase === failure.phase && event.initiator === failure.initiator && event.intent === failure.intent) {
+    if (event && event.timelineId === failure.timelineId && event.event === 'setup_failure' &&
+        event.stage === failure.stage && event.code === failure.code && event.name === failure.name &&
+        event.phase === failure.phase && event.initiator === failure.initiator && event.intent === failure.intent &&
+        event.at === failure.at && event.causeCode === failure.causeCode && event.cleanup === failure.cleanup) {
       referenceVerified = true
     } else {
-      invalidFields.push('timelineId')
+      addInvalid('timelineId')
+      delete sanitized.timelineId
     }
-  } else if (missingFields.length === 0 && typeof failure.timelineId === 'string' &&
-      TIMELINE_ID_PATTERN.test(failure.timelineId)) {
-    invalidFields.push('timelineId')
+  } else if (timelineIdUsable) {
+    addInvalid('timelineId')
+    delete sanitized.timelineId
   }
   const complete = missingFields.length === 0 && invalidFields.length === 0 && referenceVerified
   return {
@@ -277,8 +314,10 @@ function normalizeClientClosedRow(row) {
     if (typeof row.revision !== 'string' || !SHA_PATTERN.test(row.revision)) return invalid('invalid_row')
     normalized.revision = row.revision
   }
-  const code = safeString(row.code, CODE_PATTERN)
-  if (code !== null) normalized.code = code
+  if (row.code !== undefined) {
+    if (!isSafeDiagnosticCode(row.code)) return invalid('invalid_row')
+    normalized.code = row.code
+  }
   const phase = row.phase
   if (phase !== undefined) {
     if (typeof phase !== 'string' || !PHASES.has(phase)) return invalid('invalid_row')
@@ -293,6 +332,10 @@ function normalizeClientClosedRow(row) {
   if (intent !== undefined) {
     if (typeof intent !== 'string' || !INTENTS.has(intent)) return invalid('invalid_row')
     normalized.intent = intent
+  }
+  if (row.role !== undefined) {
+    if (typeof row.role !== 'string' || !ROLES.has(row.role)) return invalid('invalid_row')
+    normalized.role = row.role
   }
   return normalized
 }
@@ -313,12 +356,12 @@ function unclassifiedResult(reason, row) {
 
 function eventMatchesRow(row, event) {
   for (const field of CORRELATION_FIELDS) {
-    if (row[field] !== undefined && event[field] !== undefined && row[field] !== event[field]) return false
-  }
-  for (const field of ['phase', 'initiator', 'intent']) {
     if (row[field] !== undefined && event[field] !== row[field]) return false
   }
-  if (row.code !== undefined && event.code !== undefined && row.code !== event.code) return false
+  if (row.deploymentSha !== undefined && event.deploymentSha !== row.deploymentSha) return false
+  for (const field of ['phase', 'initiator', 'intent', 'role', 'code']) {
+    if (row[field] !== undefined && event[field] !== row[field]) return false
+  }
   return true
 }
 
@@ -335,13 +378,27 @@ function lifecycleRecordMatchesRow(record, row) {
   if (row.actionId !== undefined && record.actionId !== row.actionId) return false
   if (row.replicaId !== undefined && record.replicaId !== row.replicaId) return false
   if (row.instanceId !== undefined && record.previousInstanceId !== row.instanceId) return false
-  if (record.runId !== undefined && row.runId !== undefined && record.runId !== row.runId) return false
+  if (row.revision !== undefined && record.previousRevision !== row.revision) return false
+  if (row.runId !== undefined && record.runId !== row.runId) return false
+  if (row.deploymentSha !== undefined && record.deploymentSha !== row.deploymentSha) return false
+  if (row.role !== undefined && record.role !== row.role) return false
   return true
 }
 
 function verifyCausalEvent(row, event, evidence) {
   const classification = CAUSAL_INTENT_CLASSIFICATION[event.intent]
   if (!classification) return { ok: false, reason: 'non_causal_event' }
+  if (classification === 'gateway_drain') {
+    if (!['client_closed', 'gateway_drain_requested', 'gateway_drain_completed'].includes(event.event)) {
+      return { ok: false, reason: 'non_causal_event' }
+    }
+  } else if (classification === 'worker_stop') {
+    if (!['client_closed', 'worker_stop_requested', 'worker_stop_completed'].includes(event.event)) {
+      return { ok: false, reason: 'non_causal_event' }
+    }
+  } else if (event.event !== 'client_closed') {
+    return { ok: false, reason: 'non_causal_event' }
+  }
   const eventInitiator = event.initiator
   if (classification === 'planned_reconnect') {
     if (eventInitiator !== 'harness') return { ok: false, reason: 'initiator_mismatch' }
@@ -368,19 +425,52 @@ function verifyCausalEvent(row, event, evidence) {
     if (record.outcome !== expectedOutcome) return { ok: false, reason: 'lifecycle_not_successful' }
     if (classification === 'gateway_drain') {
       if (record.role !== 'gateway') return { ok: false, reason: 'lifecycle_role_mismatch' }
-      if (event.replicaId !== undefined && record.replicaId !== event.replicaId) return { ok: false, reason: 'replica_mismatch' }
-      if (event.instanceId !== undefined && record.previousInstanceId !== event.instanceId) {
+      if (event.role !== undefined && event.role !== 'gateway') return { ok: false, reason: 'lifecycle_role_mismatch' }
+      if (event.replicaId === undefined || event.instanceId === undefined || event.revision === undefined) {
+        return { ok: false, reason: 'gateway_identity_missing' }
+      }
+      if (event.replicaId !== record.replicaId || (row.replicaId !== undefined && row.replicaId !== record.replicaId)) {
+        return { ok: false, reason: 'replica_mismatch' }
+      }
+      if (event.instanceId !== record.previousInstanceId ||
+          (row.instanceId !== undefined && row.instanceId !== record.previousInstanceId)) {
         return { ok: false, reason: 'instance_mismatch' }
       }
-      if (row.replicaId !== undefined && record.replicaId !== row.replicaId) return { ok: false, reason: 'replica_mismatch' }
-      if (row.instanceId !== undefined && record.previousInstanceId !== row.instanceId) {
-        return { ok: false, reason: 'instance_mismatch' }
+      if (event.revision !== record.previousRevision ||
+          (row.revision !== undefined && row.revision !== record.previousRevision)) {
+        return { ok: false, reason: 'revision_mismatch' }
       }
       if (!lifecycleRecordMatchesRow(record, row)) return { ok: false, reason: 'lifecycle_correlation_mismatch' }
     } else {
+      if (record.operation !== 'stopWorker' || record.outcome !== 'stopped') {
+        return { ok: false, reason: 'lifecycle_not_successful' }
+      }
       if (!['room-worker', 'preparation-worker'].includes(record.role)) return { ok: false, reason: 'lifecycle_role_mismatch' }
       if (row.actionId !== undefined && row.actionId !== record.actionId) {
         return { ok: false, reason: 'lifecycle_correlation_mismatch' }
+      }
+      if (event.role !== undefined || event.event !== 'client_closed') {
+        if (event.role !== undefined && (!WORKER_ROLES.has(event.role) || event.role !== record.role)) {
+          return { ok: false, reason: 'lifecycle_role_mismatch' }
+        }
+        if (event.role === undefined || event.replicaId === undefined ||
+            event.instanceId === undefined || event.revision === undefined) {
+          return { ok: false, reason: 'worker_identity_missing' }
+        }
+        if (event.replicaId !== record.replicaId ||
+            (row.replicaId !== undefined && row.replicaId !== record.replicaId)) {
+          return { ok: false, reason: 'replica_mismatch' }
+        }
+        if (event.instanceId !== record.previousInstanceId ||
+            (row.instanceId !== undefined && row.instanceId !== record.previousInstanceId)) {
+          return { ok: false, reason: 'instance_mismatch' }
+        }
+        if (event.revision !== record.previousRevision ||
+            (row.revision !== undefined && row.revision !== record.previousRevision)) {
+          return { ok: false, reason: 'revision_mismatch' }
+        }
+      } else if (row.role !== undefined) {
+        return { ok: false, reason: 'lifecycle_role_mismatch' }
       }
     }
   }
@@ -409,13 +499,11 @@ function isCausalEvent(event) {
 
 function selectByAction(row, evidence) {
   const events = evidence.timelineRecords.filter((event) =>
-    event.actionId === row.actionId && isCausalEvent(event) && eventMatchesRow(row, event))
+    event.event === 'client_closed' && event.actionId === row.actionId && isCausalEvent(event) &&
+    eventMatchesRow(row, event))
   if (events.length === 0) return { ok: false, reason: 'action_not_found' }
-  const signatures = new Set(events.map((event) =>
-    `${CAUSAL_INTENT_CLASSIFICATION[event.intent]}|${event.initiator}|${event.phase}|${event.intent}`))
-  if (signatures.size !== 1) return { ok: false, reason: 'ambiguous' }
-  const sorted = [...events].sort((left, right) => left.seq - right.seq)
-  const selected = sorted[0]
+  if (events.length > 1) return { ok: false, reason: 'ambiguous' }
+  const selected = events[0]
   const verification = verifyCausalEvent(row, selected, evidence)
   if (!verification.ok) return verification
   return { ok: true, event: selected, classification: verification.classification }
@@ -423,12 +511,11 @@ function selectByAction(row, evidence) {
 
 function selectByRequest(row, evidence) {
   const events = evidence.timelineRecords.filter((event) =>
-    event.requestId === row.requestId && isCausalEvent(event) && eventMatchesRow(row, event))
+    event.event === 'client_closed' && event.requestId === row.requestId && isCausalEvent(event) &&
+    eventMatchesRow(row, event))
   if (events.length === 0) return { ok: false, reason: 'request_not_found' }
-  const signatures = new Set(events.map((event) =>
-    `${CAUSAL_INTENT_CLASSIFICATION[event.intent]}|${event.initiator}|${event.phase}|${event.intent}`))
-  if (signatures.size !== 1) return { ok: false, reason: 'ambiguous' }
-  const selected = [...events].sort((left, right) => left.seq - right.seq)[0]
+  if (events.length > 1) return { ok: false, reason: 'ambiguous' }
+  const selected = events[0]
   const verification = verifyCausalEvent(row, selected, evidence)
   if (!verification.ok) return verification
   return { ok: true, event: selected, classification: verification.classification }
@@ -439,10 +526,8 @@ function selectByInstance(row, evidence) {
     INSTANCE_OPERATION_EVENTS.has(event.event) && isCausalEvent(event) && eventMatchesRow(row, event) &&
     event.replicaId === row.replicaId && event.instanceId === row.instanceId)
   if (events.length === 0) return { ok: false, reason: 'instance_not_found' }
-  const signatures = new Set(events.map((event) =>
-    `${CAUSAL_INTENT_CLASSIFICATION[event.intent]}|${event.initiator}|${event.phase}|${event.intent}`))
-  if (signatures.size !== 1) return { ok: false, reason: 'ambiguous' }
-  const selected = [...events].sort((left, right) => left.seq - right.seq)[0]
+  if (events.length > 1) return { ok: false, reason: 'ambiguous' }
+  const selected = events[0]
   const verification = verifyCausalEvent(row, selected, evidence)
   if (!verification.ok) return verification
   return { ok: true, event: selected, classification: verification.classification }
@@ -456,6 +541,7 @@ function classifyRow(row, evidence) {
     const event = evidence.timelineById.get(normalized.timelineId)
     if (!event) return unclassifiedResult('timeline_id_not_found', normalized)
     if (!eventMatchesRow(normalized, event)) return unclassifiedResult('correlation_mismatch', normalized)
+    if (event.event !== 'client_closed') return unclassifiedResult('not_client_closed', normalized)
     if (!isCausalEvent(event)) return unclassifiedResult('non_causal_event', normalized)
     const verification = verifyCausalEvent(normalized, event, evidence)
     if (!verification.ok) return unclassifiedResult(verification.reason, normalized)
@@ -518,6 +604,7 @@ export function summarizeAttribution({
       events: evidence.timelineRecords.length,
       bindingVerified: evidence.timelineBinding !== null,
       status: evidence.timelineRecords.length ? 'present' : 'missing',
+      timelineIds: evidence.timelineRecords.map((record) => record.timelineId),
     },
     lifecycle: { records: evidence.lifecycleRecords.length },
     clientClosed: {
@@ -532,52 +619,279 @@ export function summarizeAttribution({
   }
 }
 
-export function attributionGate(summary) {
+function pushReason(reasons, reason) {
+  if (!reasons.includes(reason)) reasons.push(reason)
+}
+
+function validSummaryId(value) {
+  return typeof value === 'string' && ID_PATTERN.test(value)
+}
+
+function validSummarySha(value) {
+  return typeof value === 'string' && SHA_PATTERN.test(value) && !/^0{40}$/.test(value)
+}
+
+function hasOnlyKeys(value, allowed) {
+  return Object.keys(value).every((key) => allowed.has(key))
+}
+
+function optionalIdFieldValid(row, field) {
+  return !Object.hasOwn(row, field) || (typeof row[field] === 'string' && ID_PATTERN.test(row[field]))
+}
+
+function optionalClientIdFieldValid(row) {
+  return !Object.hasOwn(row, 'clientId') ||
+    (Number.isSafeInteger(row.clientId) && row.clientId >= 1 && row.clientId <= 1_000_000_000)
+}
+
+function attributionBindingProblem(summary, options) {
+  if (!validSummaryId(summary.runId) || !validSummarySha(summary.deploymentSha)) {
+    return 'attribution_binding_missing'
+  }
+  const config = isPlainObject(options) ? options : {}
+  const expectedRunId = config.expectedRunId ?? null
+  const expectedDeploymentSha = config.expectedDeploymentSha ?? null
+  const requireBinding = config.requireBinding === true
+  if (!requireBinding && expectedRunId === null && expectedDeploymentSha === null) return null
+  if (!validSummaryId(expectedRunId) || !validSummarySha(expectedDeploymentSha)) {
+    return 'attribution_binding_missing'
+  }
+  if (summary.runId !== expectedRunId || summary.deploymentSha !== expectedDeploymentSha) {
+    return 'attribution_binding_mismatch'
+  }
+  return null
+}
+
+function validateAttributionTimeline(timeline) {
+  if (!isPlainObject(timeline)) {
+    return { kind: 'missing', valid: false, events: null, ids: [], bindingVerified: null }
+  }
+  let valid = hasOnlyKeys(timeline, TIMELINE_SUMMARY_FIELDS)
+  const eventsValid = Number.isSafeInteger(timeline.events) && timeline.events >= 0
+  if (!eventsValid || typeof timeline.bindingVerified !== 'boolean') valid = false
+  let ids = []
+  if (!Array.isArray(timeline.timelineIds)) {
+    valid = false
+  } else if (eventsValid && timeline.timelineIds.length === timeline.events) {
+    ids = timeline.timelineIds
+    for (let index = 0; index < ids.length; index++) {
+      if (ids[index] !== `tl-${index + 1}`) {
+        valid = false
+        break
+      }
+    }
+  } else {
+    valid = false
+  }
+  const expectedStatus = eventsValid ? (timeline.events > 0 ? 'present' : 'missing') : null
+  if (timeline.status !== expectedStatus) valid = false
+  if (valid && eventsValid && timeline.events === 0 && timeline.bindingVerified !== false) valid = false
+  return {
+    kind: valid ? 'valid' : 'invalid', valid,
+    events: eventsValid ? timeline.events : null,
+    ids: ids.filter((id) => typeof id === 'string'),
+    bindingVerified: typeof timeline.bindingVerified === 'boolean' ? timeline.bindingVerified : null,
+  }
+}
+
+function validateClientClosedSummary(closed, timelineIds) {
+  if (!isPlainObject(closed) || !Array.isArray(closed.rows)) {
+    return { kind: 'missing', valid: false, total: null, classified: null, unclassified: null }
+  }
+  const rows = closed.rows
+  const timelineSet = new Set(timelineIds)
+  const counts = Object.fromEntries(CLASSIFIED_NAMES.map((name) => [name, 0]))
+  let valid = hasOnlyKeys(closed, CLIENT_CLOSED_SUMMARY_FIELDS)
+  let unclassified = 0
+  for (const row of rows) {
+    if (!isPlainObject(row) || !CLASSIFICATIONS.has(row.classification)) {
+      valid = false
+      continue
+    }
+    const classification = row.classification
+    if (classification === 'unclassified') {
+      if (!hasOnlyKeys(row, UNCLASSIFIED_ROW_FIELDS) ||
+          row.initiator !== 'unknown' || row.phase !== 'unknown' || row.intent !== 'unclassified' ||
+          row.matchedBy !== null || row.matchedTimelineId !== null ||
+          typeof row.reason !== 'string' || !UNCLASSIFIED_REASONS.has(row.reason) ||
+          !optionalClientIdFieldValid(row) || !optionalIdFieldValid(row, 'connectionId')) {
+        valid = false
+      }
+      unclassified++
+      continue
+    }
+    if (!hasOnlyKeys(row, CLASSIFIED_ROW_FIELDS) ||
+        !INITIATORS.has(row.initiator) || !PHASES.has(row.phase) || !INTENTS.has(row.intent) ||
+        CAUSAL_INTENT_CLASSIFICATION[row.intent] !== classification ||
+        !MATCHED_BY_VALUES.has(row.matchedBy) ||
+        typeof row.matchedTimelineId !== 'string' || !TIMELINE_ID_PATTERN.test(row.matchedTimelineId) ||
+        !timelineSet.has(row.matchedTimelineId) ||
+        !optionalClientIdFieldValid(row) ||
+        !['connectionId', 'actionId', 'replicaId', 'instanceId'].every((field) => optionalIdFieldValid(row, field))) {
+      valid = false
+    }
+    counts[classification]++
+  }
+  if (!Number.isSafeInteger(closed.total) || closed.total !== rows.length) valid = false
+  if (!Number.isSafeInteger(closed.unclassified) || closed.unclassified !== unclassified) valid = false
+  if (!Number.isSafeInteger(closed.unclassifiedRows) || closed.unclassifiedRows !== unclassified) valid = false
+  if (!Number.isSafeInteger(closed.classified) || closed.classified !== rows.length - unclassified) valid = false
+  if (!isPlainObject(closed.classifiedCounts)) {
+    valid = false
+  } else {
+    if (Object.keys(closed.classifiedCounts).length !== CLASSIFIED_NAMES.length) valid = false
+    for (const name of CLASSIFIED_NAMES) {
+      if (!Object.hasOwn(closed.classifiedCounts, name) || closed.classifiedCounts[name] !== counts[name]) valid = false
+    }
+  }
+  return {
+    kind: valid ? 'valid' : 'invalid', valid,
+    total: rows.length, classified: rows.length - unclassified, unclassified, counts,
+  }
+}
+
+function validSetupFieldList(value, allowed) {
+  if (!Array.isArray(value)) return null
+  const seen = new Set()
+  for (const entry of value) {
+    if (typeof entry !== 'string' || !allowed.has(entry) || seen.has(entry)) return null
+    seen.add(entry)
+  }
+  return seen
+}
+
+function validSanitizedSetupValue(field, value, timelineIds, requireTimelineReference) {
+  if (field === 'stage') return isSafeStage(value)
+  if (field === 'code') return isSafeDiagnosticCode(value)
+  if (field === 'name') return isSafeErrorName(value)
+  if (field === 'phase') return PHASES.has(value)
+  if (field === 'initiator') return INITIATORS.has(value)
+  if (field === 'intent') return INTENTS.has(value)
+  if (field === 'at') return isUtcIso(value)
+  if (field === 'timelineId') {
+    return typeof value === 'string' && TIMELINE_ID_PATTERN.test(value) &&
+      (!requireTimelineReference || timelineIds.has(value))
+  }
+  if (field === 'causeCode') return value === null || isSafeCauseCode(value)
+  if (field === 'cleanup') return isSafeCleanupState(value)
+  return false
+}
+
+function validateSetupFailureSummary(setup, timelineIds) {
+  if (!isPlainObject(setup)) return { kind: 'missing' }
+  if (!hasOnlyKeys(setup, SETUP_SUMMARY_FIELDS)) return { kind: 'invalid' }
+  if (typeof setup.present !== 'boolean' || typeof setup.complete !== 'boolean' ||
+      typeof setup.referenceVerified !== 'boolean' || !['absent', 'incomplete', 'complete'].includes(setup.status)) {
+    return { kind: 'invalid' }
+  }
+  const missing = validSetupFieldList(setup.missingFields, new Set(SETUP_FAILURE_FIELDS))
+  const invalid = validSetupFieldList(setup.invalidFields, SETUP_SUMMARY_FIELD_NAMES)
+  if (!missing || !invalid) return { kind: 'invalid' }
+  for (const field of missing) {
+    if (invalid.has(field)) return { kind: 'invalid' }
+  }
+  const timelineSet = new Set(timelineIds)
+  if (!setup.present) {
+    if (setup.complete !== true || setup.status !== 'absent' || setup.referenceVerified !== false ||
+        missing.size !== 0 || invalid.size !== 0 || setup.sanitized !== null) {
+      return { kind: 'invalid' }
+    }
+    return { kind: 'absent' }
+  }
+  if (setup.complete) {
+    if (setup.status !== 'complete' || setup.referenceVerified !== true ||
+        missing.size !== 0 || invalid.size !== 0 || !isPlainObject(setup.sanitized) ||
+        Object.keys(setup.sanitized).length !== SETUP_FAILURE_FIELDS.length) {
+      return { kind: 'invalid' }
+    }
+    for (const field of SETUP_FAILURE_FIELDS) {
+      if (!Object.hasOwn(setup.sanitized, field) ||
+          !validSanitizedSetupValue(field, setup.sanitized[field], timelineSet, true)) {
+        return { kind: 'invalid' }
+      }
+    }
+    return { kind: 'complete' }
+  }
+  if (setup.status !== 'incomplete' || setup.referenceVerified !== false ||
+      (missing.size === 0 && invalid.size === 0)) {
+    return { kind: 'invalid' }
+  }
+  const expectedFields = SETUP_FAILURE_FIELDS.filter((field) => !missing.has(field) && !invalid.has(field))
+  if (expectedFields.length === 0) {
+    if (setup.sanitized !== null) return { kind: 'invalid' }
+  } else {
+    if (!isPlainObject(setup.sanitized) || Object.keys(setup.sanitized).length !== expectedFields.length) {
+      return { kind: 'invalid' }
+    }
+    for (const field of expectedFields) {
+      if (!Object.hasOwn(setup.sanitized, field) ||
+          !validSanitizedSetupValue(field, setup.sanitized[field], timelineSet, false)) {
+        return { kind: 'invalid' }
+      }
+    }
+    if (Object.keys(setup.sanitized).some((field) => !expectedFields.includes(field))) return { kind: 'invalid' }
+  }
+  return { kind: 'incomplete', fields: [...setup.missingFields, ...setup.invalidFields] }
+}
+
+export function attributionGate(summary, options = {}) {
   if (!isPlainObject(summary) || summary.schemaVersion !== DIAGNOSTICS_SCHEMA_VERSION) {
     return { status: 'unmeasured', reasons: ['diagnostics_missing'], observed: null }
   }
+  const bindingProblem = attributionBindingProblem(summary, options)
+  if (bindingProblem !== null) {
+    return { status: 'unmeasured', reasons: [bindingProblem], observed: null }
+  }
   const reasons = []
   const misses = []
-  const timeline = summary.timeline
-  if (!isPlainObject(timeline) || !Number.isSafeInteger(timeline.events) || timeline.events < 1) {
-    reasons.push('timeline_missing')
+  let structuralInvalid = false
+  if (!isPlainObject(summary.lifecycle) || !Number.isSafeInteger(summary.lifecycle.records) ||
+      summary.lifecycle.records < 0) {
+    pushReason(reasons, 'lifecycle_summary_mismatch')
+    structuralInvalid = true
+  }
+  const timeline = validateAttributionTimeline(summary.timeline)
+  if (timeline.kind === 'missing') {
+    pushReason(reasons, 'timeline_missing')
+  } else if (!timeline.valid) {
+    pushReason(reasons, 'timeline_summary_mismatch')
+    structuralInvalid = true
+  } else if (timeline.events === 0) {
+    pushReason(reasons, 'timeline_missing')
   } else if (timeline.bindingVerified !== true) {
-    reasons.push('timeline_binding_unverified')
+    pushReason(reasons, 'timeline_binding_unverified')
   }
-  const closed = summary.clientClosed
-  let unclassified = 0
-  if (!isPlainObject(closed) || !Array.isArray(closed.rows) || !Number.isSafeInteger(closed.total)) {
-    reasons.push('client_closed_evidence_missing')
-  } else {
-    const incomplete = closed.rows.filter((row) =>
-      !isPlainObject(row) || !CLASSIFICATIONS.has(row.classification) ||
-      (row.classification !== 'unclassified' &&
-        (typeof row.initiator !== 'string' || typeof row.phase !== 'string' || typeof row.intent !== 'string' ||
-         typeof row.matchedBy !== 'string' || typeof row.matchedTimelineId !== 'string')))
-    unclassified = closed.rows.filter((row) => row?.classification === 'unclassified').length
-    if (unclassified > 0) misses.push(`client_closed_unclassified:${unclassified}`)
-    if (incomplete.length > 0) misses.push(`client_closed_attribution_incomplete:${incomplete.length}`)
-    if (closed.total !== closed.rows.length || closed.unclassified !== unclassified) {
-      reasons.push('client_closed_summary_mismatch')
-    }
+  const closed = validateClientClosedSummary(summary.clientClosed, timeline.ids)
+  if (closed.kind === 'missing') {
+    pushReason(reasons, 'client_closed_evidence_missing')
+    structuralInvalid = true
+  } else if (!closed.valid) {
+    pushReason(reasons, 'client_closed_summary_mismatch')
+    structuralInvalid = true
+  } else if (closed.unclassified > 0) {
+    misses.push(`client_closed_unclassified:${closed.unclassified}`)
   }
-  const setup = summary.setupFailure
-  if (!isPlainObject(setup) || typeof setup.present !== 'boolean') {
-    reasons.push('setup_failure_evidence_missing')
-  } else if (setup.present && setup.complete !== true) {
-    const fields = [...(Array.isArray(setup.missingFields) ? setup.missingFields : []),
-      ...(Array.isArray(setup.invalidFields) ? setup.invalidFields : [])]
-      .filter((field) => typeof field === 'string' && NAME_PATTERN.test(field))
-    reasons.push(fields.length ? `setup_failure_incomplete:${fields.join(',')}` : 'setup_failure_incomplete')
+  const setup = validateSetupFailureSummary(summary.setupFailure, timeline.ids)
+  if (setup.kind === 'missing') {
+    pushReason(reasons, 'setup_failure_evidence_missing')
+    structuralInvalid = true
+  } else if (setup.kind === 'invalid') {
+    pushReason(reasons, 'setup_failure_summary_mismatch')
+    structuralInvalid = true
+  } else if (setup.kind === 'incomplete') {
+    const suffix = setup.fields.length ? ':' + setup.fields.join(',') : ''
+    pushReason(reasons, 'setup_failure_incomplete' + suffix)
   }
+  const setupObserved = setup.kind === 'absent' || setup.kind === 'incomplete' || setup.kind === 'complete'
   const observed = {
-    timelineEvents: Number.isSafeInteger(timeline?.events) ? timeline.events : null,
-    clientClosedTotal: Number.isSafeInteger(closed?.total) ? closed.total : null,
-    clientClosedClassified: Number.isSafeInteger(closed?.classified) ? closed.classified : null,
-    clientClosedUnclassified: unclassified,
-    setupFailurePresent: typeof setup?.present === 'boolean' ? setup.present : null,
-    setupFailureComplete: typeof setup?.complete === 'boolean' ? setup.complete : null,
+    timelineEvents: timeline.valid ? timeline.events : null,
+    clientClosedTotal: closed.valid ? closed.total : null,
+    clientClosedClassified: closed.valid ? closed.classified : null,
+    clientClosedUnclassified: closed.valid ? closed.unclassified : null,
+    setupFailurePresent: setupObserved ? summary.setupFailure.present : null,
+    setupFailureComplete: setupObserved ? summary.setupFailure.complete : null,
   }
+  if (structuralInvalid) return { status: 'unmeasured', reasons, observed }
   if (misses.length > 0) return { status: 'missed', ...(reasons.length ? { reasons } : {}), misses, observed }
   if (reasons.length > 0) return { status: 'unmeasured', reasons, observed }
   return { status: 'passed', observed }

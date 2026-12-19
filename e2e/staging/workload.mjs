@@ -688,24 +688,17 @@ export function gatewayOccupancyScorecard({
   }
 }
 
-function normalizeAttributionCheck(attribution, diagnostics) {
-  if (attribution !== undefined) {
-    if (!attribution || typeof attribution !== 'object' || !['passed', 'missed', 'unmeasured'].includes(attribution.status)) {
-      return { status: 'unmeasured', reasons: ['diagnostics_missing'], observed: null }
-    }
-    return {
-      status: attribution.status,
-      ...(Array.isArray(attribution.reasons) && attribution.reasons.length ? { reasons: attribution.reasons } : {}),
-      ...(Array.isArray(attribution.misses) && attribution.misses.length ? { misses: attribution.misses } : {}),
-      observed: attribution.observed ?? null,
-    }
-  }
-  return attributionGate(diagnostics)
+function normalizeAttributionCheck(scope, diagnostics) {
+  return attributionGate(diagnostics, {
+    expectedRunId: scope?.runId,
+    expectedDeploymentSha: scope?.deploymentSha,
+    requireBinding: true,
+  })
 }
 
 export function referenceScorecard({
   formats, preparedByFormat, actual, submissions, initial, pacedStart, samples, scope,
-  setupFailure, telemetry, gatewayTelemetry, diagnostics, attribution,
+  setupFailure, telemetry, gatewayTelemetry, diagnostics,
 }) {
   const equals = (target, observed) => ({ target, observed: observed ?? null, status:
     observed == null ? 'unmeasured' : observed === target ? 'passed' : 'missed' })
@@ -760,7 +753,7 @@ export function referenceScorecard({
   const gatewayChecks = gatewayPlacement
     ? [gatewayPlacement.sampled.crossGatewayMultiplayerRooms, gatewayPlacement.sampled.subscriptionCap, gatewayPlacement.sustained]
     : []
-  const attributionResult = normalizeAttributionCheck(attribution, diagnostics)
+  const attributionResult = normalizeAttributionCheck(scope, diagnostics)
   const checks = [
     ...Object.values(counts), ...Object.values(prepared), ...Object.values(initialOccupancy),
     ...Object.values(pacedStartOccupancy), ...Object.values(pacedReadyReplicas), ...Object.values(pacedRates),

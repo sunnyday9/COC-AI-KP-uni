@@ -1,3 +1,7 @@
+import {
+  isSafeCauseCode, isSafeCleanupState, isSafeDiagnosticCode, isSafeErrorName, isSafeStage,
+} from './safe-diagnostics.mjs'
+
 export const TIMELINE_SCHEMA_VERSION = 1
 export const TIMELINE_PHASES = Object.freeze([
   'setup', 'startup', 'fixture_data', 'socket_setup', 'warmup', 'paced', 'recovery', 'reconcile', 'teardown',
@@ -28,12 +32,10 @@ const ROLES = new Set(TIMELINE_ROLES)
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const SHA_PATTERN = /^[0-9a-f]{40}$/
 const UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
-const CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/
-const STAGE_PATTERN = /^[A-Za-z0-9_]{1,40}$/
 const TIMELINE_ID_PATTERN = /^tl-[1-9]\d*$/
 const OPTIONAL_FIELDS = Object.freeze([
   'replicaId', 'instanceId', 'revision', 'actionId', 'requestId', 'connectionId', 'clientId', 'roomId',
-  'code', 'role', 'durationMs', 'causeTimelineId', 'stage',
+  'code', 'role', 'durationMs', 'causeTimelineId', 'stage', 'name', 'causeCode', 'cleanup',
 ])
 const RESERVED_INPUT_FIELDS = new Set([
   'seq', 'timelineId', 'at', 'sinceStartMs', 'runId', 'deploymentSha',
@@ -109,11 +111,20 @@ function checkRecord(record, { expectedSeq = null, runId = null, deploymentSha =
       (!Number.isSafeInteger(record.clientId) || record.clientId < 1 || record.clientId > 1_000_000_000)) {
     fail('TIMELINE_INVALID_FIELD', 'clientId')
   }
-  if (record.code !== undefined && (typeof record.code !== 'string' || !CODE_PATTERN.test(record.code))) {
+  if (record.code !== undefined && !isSafeDiagnosticCode(record.code)) {
     fail('TIMELINE_INVALID_FIELD', 'code')
   }
-  if (record.stage !== undefined && (typeof record.stage !== 'string' || !STAGE_PATTERN.test(record.stage))) {
+  if (record.stage !== undefined && !isSafeStage(record.stage)) {
     fail('TIMELINE_INVALID_FIELD', 'stage')
+  }
+  if (record.name !== undefined && !isSafeErrorName(record.name)) {
+    fail('TIMELINE_INVALID_FIELD', 'name')
+  }
+  if (record.causeCode !== undefined && record.causeCode !== null && !isSafeCauseCode(record.causeCode)) {
+    fail('TIMELINE_INVALID_FIELD', 'causeCode')
+  }
+  if (record.cleanup !== undefined && !isSafeCleanupState(record.cleanup)) {
+    fail('TIMELINE_INVALID_FIELD', 'cleanup')
   }
   if (record.role !== undefined && !ROLES.has(record.role)) fail('TIMELINE_INVALID_FIELD', 'role')
   if (record.durationMs !== undefined &&
@@ -173,6 +184,7 @@ export function createTimeline({ runId, deploymentSha, startedAt, clock } = {}) 
   if (!Number.isFinite(originMs)) fail('TIMELINE_CLOCK_INVALID')
   const records = []
   const byId = new Map()
+  let previousSinceStartMs = -1
 
   function append(input) {
     if (!isPlainObject(input)) fail('TIMELINE_RECORD_INVALID')
@@ -185,12 +197,14 @@ export function createTimeline({ runId, deploymentSha, startedAt, clock } = {}) 
     const seq = records.length + 1
     const now = monotonicNow()
     if (!Number.isFinite(now)) fail('TIMELINE_CLOCK_INVALID')
+    const sinceStartMs = Math.max(0, Math.round(now - originMs))
+    if (sinceStartMs < previousSinceStartMs) fail('TIMELINE_CLOCK_REGRESSION', 'sinceStartMs')
     const at = isoNow()
     const candidate = {
       seq,
       timelineId: `tl-${seq}`,
       at,
-      sinceStartMs: Math.max(0, Math.round(now - originMs)),
+      sinceStartMs,
       runId,
       deploymentSha,
       phase: input.phase,
@@ -205,6 +219,7 @@ export function createTimeline({ runId, deploymentSha, startedAt, clock } = {}) 
     const checked = checkRecord(candidate, { expectedSeq: seq, runId, deploymentSha })
     records.push(checked)
     byId.set(checked.timelineId, checked)
+    previousSinceStartMs = sinceStartMs
     return structuredClone(checked)
   }
 

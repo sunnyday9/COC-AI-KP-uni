@@ -28,6 +28,7 @@ import {
 import { createLocalLifecycleController } from './staging/lifecycle.mjs'
 import { createTimeline } from './staging/timeline.mjs'
 import { classifyErrorKind, collectDiagnosticsReport, sanitizeSetupFailure } from './staging/diagnostics.mjs'
+import { errorTag } from './staging/safe-diagnostics.mjs'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const profile = process.env.STAGING_PROFILE ?? 'local'
@@ -149,6 +150,8 @@ const runId = 'local-' + randomBytes(8).toString('hex')
 const runContext = Object.freeze({ runId, deploymentSha: report.revision, startedAt: report.started })
 report.runId = runId
 report.deploymentSha = report.revision
+report.scope.runId = runId
+report.scope.deploymentSha = report.revision
 const timeline = createTimeline({
   runId, deploymentSha: report.revision, startedAt: report.started,
   clock: { now: () => performance.now(), isoNow: () => atFor(performance.now()) },
@@ -189,15 +192,6 @@ let setupFailure
 let sampling
 let occupancyPhase
 let telemetry
-
-function errorTag(error) {
-  return typeof error?.code === 'string' && /^[A-Za-z0-9_]{1,40}$/.test(error.code) ? error.code : error?.name
-}
-
-function safeCode(error) {
-  const tag = errorTag(error)
-  return typeof tag === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/.test(tag) ? tag : 'ERROR'
-}
 
 function finishConnection(socket, closeCode) {
   const connection = socket?.timelineConnection
@@ -390,7 +384,7 @@ async function start(role, index, priorPort) {
     const diagnostic = error?.localProcess?.diagnostic ?? ''
     const recognized = diagnostic.match(/\b(?:ERR_[A-Z0-9_]+|[A-Za-z]+Error)\b|PostgreSQL operation failed \([A-Z0-9]{5}\)/g)
     setup.push({ role, index, failure: errorTag(error), diagnostics: [...new Set(recognized ?? [])] })
-    recordTimeline('replica_start_failed', { initiator: 'harness', intent: 'setup', actionId, code: safeCode(error) })
+    recordTimeline('replica_start_failed', { initiator: 'harness', intent: 'setup', actionId, code: errorTag(error) })
     if (error?.code === 'LIFECYCLE_ABORTED' && runCancellation.signal.aborted) {
       throw runCancellation.signal.reason ?? error
     }
@@ -596,7 +590,7 @@ async function connect(person, destination = person.gateway, cursor) {
       phase: timelinePhaseName, initiator: 'network', intent: 'unexpected',
       connectionId: connection.id, clientId: person.id,
       ...(person.room ? { roomId: person.room } : {}),
-      ...timelineIdentity(connection), code: safeCode(error),
+      ...timelineIdentity(connection), code: errorTag(error),
     })
     socket.terminate()
   })
@@ -622,7 +616,7 @@ async function connect(person, destination = person.gateway, cursor) {
     return result
   } catch (error) {
     const kind = classifyErrorKind(error, { signalAborted: runCancellation.signal.aborted })
-    const code = socket.handshakeFailure ?? safeCode(error)
+    const code = socket.handshakeFailure ?? errorTag(error)
     if (!socket.closeCause) {
       if (kind === 'timeout') {
         socket.closeCause = { initiator: 'timeout', intent: 'timeout', code }
@@ -725,7 +719,7 @@ async function performReconnect(person, gateway, phase, started, cursor, causal)
     recordTimeline('reconnect_failed', {
       phase: timelinePhaseName, initiator: 'harness', intent, requestId, clientId: person.id,
       ...(person.room ? { roomId: person.room } : {}),
-      ...causalFields, code: safeCode(error),
+      ...causalFields, code: errorTag(error),
     })
   }
 }
@@ -1609,7 +1603,7 @@ try {
       recordTimeline('join_failed', {
         initiator: 'harness', intent: 'setup', clientId: person.id,
         ...(person.room ? { roomId: person.room } : {}), ...connectionTimelineFields(person.socket),
-        code: safeCode(error),
+        code: errorTag(error),
       })
     }
   })
@@ -1729,10 +1723,11 @@ try {
   })
   const event = recordTimeline('setup_failure', {
     phase: draft.phase, initiator: draft.initiator, intent: draft.intent, stage: draft.stage, code: draft.code,
+    name: draft.name, causeCode: draft.causeCode, cleanup: draft.cleanup,
   })
   setupFailure = sanitizeSetupFailure(error, {
     stage, phase: draft.phase, initiator: draft.initiator, intent: draft.intent,
-    at: event.at, timelineId: event.timelineId, cleanup: 'pending', signalAborted,
+    at: event.at, timelineId: event.timelineId, cleanup: draft.cleanup, signalAborted,
   })
   console.error('Staging harness stopped during ' + setupFailure.stage + ' with ' + setupFailure.code)
   process.exitCode = 1
@@ -1806,7 +1801,7 @@ try {
   report.budgets = budgets(pacedActions, telemetrySummary, diagnosticsReport.attribution)
   report.workload = { ...workload, sampledOccupancy: summarizeOccupancy(occupancySamples), ...referenceScorecard({
     ...workload, formats, samples: occupancySamples, scope: report.scope, setupFailure, telemetry: telemetrySummary,
-    diagnostics: diagnosticsReport.diagnostics, attribution: diagnosticsReport.attribution,
+    diagnostics: diagnosticsReport.diagnostics,
   }) }
   report.raw = { setup, imports, catalog, reconnects, actions: [...actions.values()], provider, samples, occupancySamples, failures }
   report.lifecycle = {

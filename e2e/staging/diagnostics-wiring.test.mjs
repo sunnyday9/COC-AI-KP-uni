@@ -24,10 +24,10 @@ function fakeClock() {
   }
 }
 
-function scorecardAttribution(diagnostics, attribution) {
+function scorecardAttribution(diagnostics) {
   return referenceScorecard({
     formats: [], preparedByFormat: {}, actual: {}, submissions: {}, initial: null, pacedStart: null,
-    samples: [], scope: {}, diagnostics, attribution,
+    samples: [], scope: { runId: RUN, deploymentSha: SHA }, diagnostics,
   }).referenceWorkload.attribution
 }
 
@@ -44,7 +44,7 @@ test('collectDiagnosticsReport keeps report, budgets, and rendered scorecard att
   assert.deepEqual(missing.attribution.misses, ['client_closed_unclassified:1'])
   assert.equal(missing.timeline.schemaVersion, 1)
   assert.equal(missing.timeline.events.length, 1)
-  assert.equal(scorecardAttribution(missing.diagnostics, missing.attribution).status, 'missed')
+  assert.equal(scorecardAttribution(missing.diagnostics).status, 'missed')
 
   const incomplete = collectDiagnosticsReport({
     timeline: timeline.list(), setupFailure: { stage: 'traffic', code: 'Error' },
@@ -52,7 +52,7 @@ test('collectDiagnosticsReport keeps report, budgets, and rendered scorecard att
   })
   assert.equal(incomplete.attribution.status, 'unmeasured')
   assert.ok(incomplete.attribution.reasons.some((reason) => reason.startsWith('setup_failure_incomplete:')))
-  assert.equal(scorecardAttribution(incomplete.diagnostics, incomplete.attribution).status, 'unmeasured')
+  assert.equal(scorecardAttribution(incomplete.diagnostics).status, 'unmeasured')
 
   const noTimeline = collectDiagnosticsReport({ clientClosed: [], runId: RUN, deploymentSha: SHA })
   assert.equal(noTimeline.attribution.status, 'unmeasured')
@@ -145,7 +145,7 @@ test('loopback probe writes only its output report, keeps sentinel secrets out o
     advance()
     const failureEvent = timeline.append({
       phase: 'paced', event: 'setup_failure', initiator: draft.initiator, intent: draft.intent,
-      stage: draft.stage, code: draft.code,
+      stage: draft.stage, code: draft.code, name: draft.name, causeCode: draft.causeCode, cleanup: draft.cleanup,
     })
     const setupFailure = sanitizeSetupFailure(error, {
       stage: 'traffic', phase: draft.phase, initiator: draft.initiator, intent: draft.intent,
@@ -160,8 +160,7 @@ test('loopback probe writes only its output report, keeps sentinel secrets out o
     })
     const scorecard = referenceScorecard({
       formats: [], preparedByFormat: {}, actual: {}, submissions: {}, initial: null, pacedStart: null,
-      samples: [], scope: {}, setupFailure, diagnostics: diagnosticsReport.diagnostics,
-      attribution: diagnosticsReport.attribution,
+      samples: [], scope: { runId, deploymentSha: sha }, setupFailure, diagnostics: diagnosticsReport.diagnostics,
     })
     const report = {
       schemaVersion: 1, runId, deploymentSha: sha,

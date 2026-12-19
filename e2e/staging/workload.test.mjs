@@ -58,24 +58,26 @@ function referenceEvidence() {
     initial,
     pacedStart: initial,
     samples: [initial],
-    scope: { pacedReadyReplicas: { gateways: 6, roomWorkers: 5, preparationWorkers: 2 } },
+    scope: {
+      runId: attributionRunId, deploymentSha: attributionSha,
+      pacedReadyReplicas: { gateways: 6, roomWorkers: 5, preparationWorkers: 2 },
+    },
     diagnostics: passingDiagnostics(),
   }
 }
 
-test('reference workload attribution gate fails closed on missing or incomplete diagnostics', () => {
+test('reference workload attribution ignores caller overrides and requires bound diagnostics', () => {
   const evidence = referenceEvidence()
   const withoutDiagnostics = referenceScorecard({ ...evidence, diagnostics: undefined }).referenceWorkload
   assert.equal(withoutDiagnostics.attribution.status, 'unmeasured')
   assert.deepEqual(withoutDiagnostics.attribution.reasons, ['diagnostics_missing'])
   assert.equal(withoutDiagnostics.status, 'unmeasured')
 
-  const missed = referenceScorecard({
-    ...evidence, attribution: { status: 'missed', misses: ['client_closed_unclassified:2'], observed: { clientClosedUnclassified: 2 } },
+  const overrideWithoutDiagnostics = referenceScorecard({
+    ...evidence, diagnostics: undefined, attribution: { status: 'passed' },
   }).referenceWorkload
-  assert.equal(missed.attribution.status, 'missed')
-  assert.deepEqual(missed.attribution.misses, ['client_closed_unclassified:2'])
-  assert.equal(missed.status, 'missed')
+  assert.equal(overrideWithoutDiagnostics.attribution.status, 'unmeasured')
+  assert.deepEqual(overrideWithoutDiagnostics.attribution.reasons, ['diagnostics_missing'])
 
   const timeline = createTimeline({
     runId: attributionRunId, deploymentSha: attributionSha,
@@ -86,10 +88,50 @@ test('reference workload attribution gate fails closed on missing or incomplete 
     timeline: timeline.list(), clientClosed: [{ timestamp: '2026-12-18T00:00:00.000Z' }],
     runId: attributionRunId, deploymentSha: attributionSha,
   })
-  const withUnclassified = referenceScorecard({ ...evidence, diagnostics: unclassifiedDiagnostics })
+  const withUnclassified = referenceScorecard({
+    ...evidence, diagnostics: unclassifiedDiagnostics,
+    attribution: { status: 'passed', observed: { clientClosedUnclassified: 0 } },
+  })
   assert.equal(withUnclassified.referenceWorkload.attribution.status, 'missed')
+  assert.deepEqual(withUnclassified.referenceWorkload.attribution.misses, ['client_closed_unclassified:1'])
   assert.equal(withUnclassified.referenceWorkload.status, 'missed')
   assert.equal(withUnclassified.referenceAcceptance.status, 'unmeasured')
+
+  const missingScope = referenceScorecard({
+    ...evidence, scope: { pacedReadyReplicas: evidence.scope.pacedReadyReplicas },
+  }).referenceWorkload
+  assert.equal(missingScope.attribution.status, 'unmeasured')
+  assert.deepEqual(missingScope.attribution.reasons, ['attribution_binding_missing'])
+  assert.equal(missingScope.status, 'unmeasured')
+
+  const foreignRunTimeline = createTimeline({
+    runId: 'foreign-reference-run', deploymentSha: attributionSha,
+    clock: { now: () => 0, isoNow: () => '2026-12-18T00:00:00.000Z' },
+  })
+  foreignRunTimeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  const foreignRunDiagnostics = summarizeAttribution({
+    timeline: foreignRunTimeline.list(), clientClosed: [],
+    runId: 'foreign-reference-run', deploymentSha: attributionSha,
+  })
+  const withForeignRun = referenceScorecard({ ...evidence, diagnostics: foreignRunDiagnostics }).referenceWorkload
+  assert.equal(withForeignRun.attribution.status, 'unmeasured')
+  assert.deepEqual(withForeignRun.attribution.reasons, ['attribution_binding_mismatch'])
+  assert.equal(withForeignRun.status, 'unmeasured')
+
+  const foreignSha = 'f'.repeat(40)
+  const foreignShaTimeline = createTimeline({
+    runId: attributionRunId, deploymentSha: foreignSha,
+    clock: { now: () => 0, isoNow: () => '2026-12-18T00:00:00.000Z' },
+  })
+  foreignShaTimeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  const foreignShaDiagnostics = summarizeAttribution({
+    timeline: foreignShaTimeline.list(), clientClosed: [],
+    runId: attributionRunId, deploymentSha: foreignSha,
+  })
+  const withForeignSha = referenceScorecard({ ...evidence, diagnostics: foreignShaDiagnostics }).referenceWorkload
+  assert.equal(withForeignSha.attribution.status, 'unmeasured')
+  assert.deepEqual(withForeignSha.attribution.reasons, ['attribution_binding_mismatch'])
+  assert.equal(withForeignSha.status, 'unmeasured')
 
   const incompleteSetup = summarizeAttribution({
     timeline: timeline.list(), setupFailure: { stage: 'traffic', code: 'Error' },
