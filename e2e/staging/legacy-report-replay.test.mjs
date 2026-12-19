@@ -161,7 +161,8 @@ test('a complete synthetic event fixture passes attribution while timeout setupF
     timeline: timeline.list(), runId: RUN, deploymentSha: SHA,
   }).complete, true)
   const failed = summarizeAttribution({
-    timeline: timeline.list(), clientClosed: [], setupFailure, runId: RUN, deploymentSha: SHA,
+    timeline: timeline.list(), clientClosed: [{ timelineId: close.timelineId }], setupFailure,
+    runId: RUN, deploymentSha: SHA,
   })
   assert.equal(attributionGate(failed).status, 'passed')
 })
