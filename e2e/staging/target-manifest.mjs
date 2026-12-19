@@ -189,6 +189,11 @@ function checkHttpsEndpoint(value, field, { originOnly = false } = {}) {
   return parsed
 }
 
+function canonicalOriginKey(parsed) {
+  const hostname = parsed.hostname.toLowerCase().replace(/\.+$/, '')
+  return `${parsed.protocol}//${hostname}${parsed.port ? `:${parsed.port}` : ''}`
+}
+
 function validateBoundary(value) {
   checkObject(value, 'boundary', ['environment', 'production', 'dedicated'])
   if (value.environment !== 'staging') fail('NON_STAGING_BOUNDARY', 'boundary.environment')
@@ -327,8 +332,8 @@ function validateManifestFields(manifest) {
     unique(replica.replicaId, joinField(field, 'replicaId'), replicaIds, 'DUPLICATE_REPLICA_ID')
     unique(replica.instanceId, joinField(field, 'instanceId'), instanceIds, 'DUPLICATE_INSTANCE_ID')
     if (replica.revision !== manifest.deploymentSha) fail('SHA_MISMATCH', `${field}.revision`)
-    checkHttpsEndpoint(replica.origin, `${field}.origin`, { originOnly: true })
-    unique(replica.origin, `${field}.origin`, gatewayOrigins, 'DUPLICATE_ORIGIN')
+    const origin = checkHttpsEndpoint(replica.origin, `${field}.origin`, { originOnly: true })
+    unique(canonicalOriginKey(origin), `${field}.origin`, gatewayOrigins, 'DUPLICATE_ORIGIN')
     if (Object.hasOwn(replica, 'caSecretRef')) checkSecretRef(replica.caSecretRef, `${field}.caSecretRef`)
   })
 

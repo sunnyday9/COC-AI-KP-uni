@@ -389,6 +389,20 @@ test('rejects every canonicalized loopback host representation while keeping rea
   expectManifestError(() => validateTargetManifest(publicIpv6), 'MANIFEST_HASH_MISMATCH', 'manifestHash')
 })
 
+test('rejects gateway origins that duplicate after trailing DNS dots are normalized', () => {
+  const duplicate = baseManifest()
+  duplicate.gateways[0].origin = 'https://gateway-a.staging.example.test:8443'
+  duplicate.gateways[1].origin = 'https://gateway-a.staging.example.test.:8443'
+  expectManifestError(() => validateTargetManifest(sealTargetManifest(duplicate)),
+    'DUPLICATE_ORIGIN', 'gateways[1].origin')
+
+  const distinct = baseManifest()
+  distinct.gateways[0].origin = 'https://gateway-a.staging.example.test.'
+  distinct.gateways[1].origin = 'https://gateway-a.staging.example.test:8443'
+  const sealed = sealTargetManifest(distinct)
+  assert.equal(validateTargetManifest(sealed).manifestHash, sealed.manifestHash)
+})
+
 test('rejects IPv4-embedding IPv6 transition prefixes that can unwrap to loopback', () => {
   const endpointFields = [
     'gateways[0].origin',
