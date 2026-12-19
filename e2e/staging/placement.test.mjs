@@ -12,6 +12,7 @@ import { PreflightRunError, runStagingPreflight } from './preflight-runner.mjs'
 import { gatewayOccupancyScorecard, occupancy } from './workload.mjs'
 
 const SHA = 'a'.repeat(40)
+const RUN = 'run-126'
 const OPEN = 1
 
 function gatewayReplica(index, overrides = {}) {
@@ -347,7 +348,7 @@ function completeGatewayTelemetry(overrides = {}) {
       }))
     }
   }
-  return { schemaVersion: 1, runId: 'run-126', deploymentSha: SHA, samples }
+  return { schemaVersion: 1, runId: RUN, deploymentSha: SHA, samples }
 }
 
 const gatewaySamples = [
@@ -381,6 +382,7 @@ test('gateway occupancy leaves sustained status unmeasured until complete gatewa
     gatewayTelemetry: missingPhase,
     requiredCrossGatewayMultiplayerRooms: 2,
     deploymentSha: SHA,
+    runId: RUN,
   })
   assert.equal(phaseResult.sustained.status, 'unmeasured')
   assert.ok(phaseResult.sustained.reasons.includes('gateway_telemetry_missing_phase:gateway-1:recovery'))
@@ -391,6 +393,7 @@ test('gateway occupancy leaves sustained status unmeasured until complete gatewa
     gatewayTelemetry: completeGatewayTelemetry(),
     requiredCrossGatewayMultiplayerRooms: 2,
     deploymentSha: SHA,
+    runId: RUN,
   })
   assert.equal(complete.status, 'passed')
   assert.equal(complete.sustained.status, 'passed')
@@ -412,6 +415,7 @@ test('gateway occupancy enforces the 1024 subscription cap and cross-gateway pla
     }) }),
     requiredCrossGatewayMultiplayerRooms: 2,
     deploymentSha: SHA,
+    runId: RUN,
   })
   assert.equal(exactCap.status, 'passed')
   assert.equal(exactCap.sampled.subscriptionCap.observedPeak, 1024)
@@ -428,6 +432,7 @@ test('gateway occupancy enforces the 1024 subscription cap and cross-gateway pla
     gatewayTelemetry: completeGatewayTelemetry(),
     requiredCrossGatewayMultiplayerRooms: 2,
     deploymentSha: SHA,
+    runId: RUN,
   })
   assert.equal(sampleOverCap.sampled.subscriptionCap.status, 'missed')
   assert.equal(sampleOverCap.status, 'missed')
@@ -439,6 +444,7 @@ test('gateway occupancy enforces the 1024 subscription cap and cross-gateway pla
       replicaId === 'gateway-1' ? { openSockets: 1025, roomSubscriptions: 1025 } : {} }),
     requiredCrossGatewayMultiplayerRooms: 2,
     deploymentSha: SHA,
+    runId: RUN,
   })
   assert.equal(telemetryOverCap.sustained.status, 'missed')
   assert.ok(telemetryOverCap.sustained.misses.some((miss) => miss.includes('cap_exceeded')))
@@ -450,6 +456,7 @@ test('gateway occupancy enforces the 1024 subscription cap and cross-gateway pla
     gatewayTelemetry: completeGatewayTelemetry(),
     requiredCrossGatewayMultiplayerRooms: 2,
     deploymentSha: SHA,
+    runId: RUN,
   })
   assert.equal(crossMissed.sampled.crossGatewayMultiplayerRooms.status, 'missed')
   assert.equal(crossMissed.status, 'missed')
@@ -462,9 +469,71 @@ test('gateway occupancy enforces the 1024 subscription cap and cross-gateway pla
     gatewayTelemetry: unknownReplica,
     requiredCrossGatewayMultiplayerRooms: 2,
     deploymentSha: SHA,
+    runId: RUN,
   })
   assert.equal(unknownResult.sustained.status, 'unmeasured')
   assert.equal(unknownResult.status, 'unmeasured')
+})
+
+test('finding #9 gateway occupancy enforces run and deployment SHA binding', () => {
+  const base = {
+    samples: gatewaySamples,
+    expectedGatewayIds: ['gateway-0', 'gateway-1'],
+    gatewayTelemetry: completeGatewayTelemetry(),
+    requiredCrossGatewayMultiplayerRooms: 2,
+    deploymentSha: SHA,
+    runId: RUN,
+  }
+  const matched = gatewayOccupancyScorecard(base)
+  assert.equal(matched.status, 'passed')
+  assert.equal(matched.sampled.crossGatewayMultiplayerRooms.status, 'passed')
+  assert.equal(matched.sustained.status, 'passed')
+
+  const foreignTelemetry = completeGatewayTelemetry()
+  foreignTelemetry.runId = 'foreign-run'
+  const foreign = gatewayOccupancyScorecard({ ...base, gatewayTelemetry: foreignTelemetry })
+  assert.equal(foreign.status, 'unmeasured')
+  assert.equal(foreign.sampled.crossGatewayMultiplayerRooms.status, 'unmeasured')
+  assert.equal(foreign.sampled.subscriptionCap.status, 'unmeasured')
+  assert.equal(foreign.sustained.status, 'unmeasured')
+  assert.ok(foreign.sustained.reasons.includes('gateway_telemetry_run_mismatch'))
+
+  const wrongShaTelemetry = completeGatewayTelemetry()
+  wrongShaTelemetry.deploymentSha = 'f'.repeat(40)
+  for (const sample of wrongShaTelemetry.samples) sample.revision = 'f'.repeat(40)
+  const wrongSha = gatewayOccupancyScorecard({ ...base, gatewayTelemetry: wrongShaTelemetry })
+  assert.equal(wrongSha.status, 'unmeasured')
+  assert.equal(wrongSha.sampled.crossGatewayMultiplayerRooms.status, 'unmeasured')
+  assert.equal(wrongSha.sustained.status, 'unmeasured')
+  assert.ok(wrongSha.sustained.reasons.includes('gateway_telemetry_revision_mismatch'))
+
+  const missingRunTelemetry = completeGatewayTelemetry()
+  delete missingRunTelemetry.runId
+  const missingRun = gatewayOccupancyScorecard({ ...base, gatewayTelemetry: missingRunTelemetry })
+  assert.equal(missingRun.status, 'unmeasured')
+  assert.equal(missingRun.sustained.status, 'unmeasured')
+  assert.ok(missingRun.sustained.reasons.includes('gateway_telemetry_run_missing'))
+
+  const missingScopeRun = gatewayOccupancyScorecard({ ...base, runId: undefined })
+  assert.equal(missingScopeRun.status, 'unmeasured')
+  assert.equal(missingScopeRun.sampled.crossGatewayMultiplayerRooms.status, 'unmeasured')
+  assert.equal(missingScopeRun.sustained.status, 'unmeasured')
+  assert.ok(missingScopeRun.sustained.reasons.includes('gateway_scope_binding_missing'))
+
+  const missingScopeSha = gatewayOccupancyScorecard({ ...base, deploymentSha: undefined })
+  assert.equal(missingScopeSha.status, 'unmeasured')
+  assert.ok(missingScopeSha.sustained.reasons.includes('gateway_scope_binding_missing'))
+
+  const unbound = gatewayOccupancyScorecard({
+    samples: gatewaySamples,
+    expectedGatewayIds: ['gateway-0', 'gateway-1'],
+    gatewayTelemetry: completeGatewayTelemetry(),
+    requiredCrossGatewayMultiplayerRooms: 2,
+  })
+  assert.equal(unbound.status, 'unmeasured')
+  assert.equal(unbound.sampled.crossGatewayMultiplayerRooms.status, 'unmeasured')
+  assert.equal(unbound.sustained.status, 'unmeasured')
+  assert.ok(unbound.sustained.reasons.includes('gateway_scope_binding_missing'))
 })
 
 test('preflight runner captures raw JSON and exact 0/1/2 exit codes without echoing credentials', async () => {
