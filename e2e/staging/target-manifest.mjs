@@ -120,8 +120,17 @@ function parseIpv6Groups(host) {
   return groups.every((group) => Number.isInteger(group) && group >= 0 && group <= 0xffff) ? groups : null
 }
 
-function isLoopbackIpv6(groups) {
+function isLocalhostHostname(host) {
+  return host === 'localhost' || host.endsWith('.localhost') ||
+    host === 'localhost.localdomain' || host.endsWith('.localhost.localdomain')
+}
+
+function isLoopbackOrTransitionIpv6(groups) {
   const [g0, g1, g2, g3, g4, g5, g6, g7] = groups
+  if (g0 === 0x0064 && g1 === 0xff9b) return true
+  if (g0 === 0x2002) return true
+  if (g0 === 0x2001 && g1 === 0) return true
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) return true
   const lowFiveZero = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0
   if (lowFiveZero && g5 === 0) {
     if (g6 === 0 && (g7 === 0 || g7 === 1)) return true
@@ -138,10 +147,10 @@ function isLoopbackHost(hostname) {
   if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
   host = host.replace(/\.+$/, '')
   if (!host) return false
-  if (host === 'localhost' || host.endsWith('.localhost')) return true
+  if (isLocalhostHostname(host)) return true
   if (host.includes(':')) {
     const groups = parseIpv6Groups(host)
-    return groups !== null && isLoopbackIpv6(groups)
+    return groups !== null && isLoopbackOrTransitionIpv6(groups)
   }
   let canonical = host
   try {
@@ -149,7 +158,7 @@ function isLoopbackHost(hostname) {
   } catch {
     return false
   }
-  if (canonical === 'localhost' || canonical.endsWith('.localhost')) return true
+  if (isLocalhostHostname(canonical)) return true
   const octets = canonical.split('.')
   if (octets.length !== 4 || !octets.every((part) => /^\d{1,3}$/.test(part))) return false
   const numbers = octets.map(Number)
