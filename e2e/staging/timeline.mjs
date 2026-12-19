@@ -1,0 +1,240 @@
+export const TIMELINE_SCHEMA_VERSION = 1
+export const TIMELINE_PHASES = Object.freeze([
+  'setup', 'startup', 'fixture_data', 'socket_setup', 'warmup', 'paced', 'recovery', 'reconcile', 'teardown',
+])
+export const TIMELINE_EVENTS = Object.freeze([
+  'run_started', 'phase_changed', 'replica_start_requested', 'replica_ready', 'replica_start_failed',
+  'fixture_seeded', 'client_joined', 'join_failed', 'socket_opened', 'socket_error', 'client_closed',
+  'reconnect_started', 'reconnect_completed', 'reconnect_failed', 'fault_armed', 'fault_barrier_reached',
+  'action_acknowledged', 'action_completed', 'action_replayed', 'gateway_drain_requested',
+  'gateway_drain_completed', 'worker_stop_requested', 'worker_stop_completed', 'replacement_ready',
+  'timeout', 'setup_failure', 'teardown_started', 'cleanup_started', 'cleanup_completed', 'provider_mock_event',
+])
+export const TIMELINE_INITIATORS = Object.freeze([
+  'harness', 'controller', 'gateway', 'room-worker', 'preparation-worker', 'client', 'network', 'timeout',
+  'teardown', 'synthetic-keeper', 'unknown',
+])
+export const TIMELINE_INTENTS = Object.freeze([
+  'setup', 'traffic', 'planned_reconnect', 'gateway_drain', 'worker_stop', 'worker_fault', 'teardown',
+  'timeout', 'cancelled', 'unexpected', 'cleanup', 'synthetic_provider',
+])
+export const TIMELINE_ROLES = Object.freeze(['gateway', 'room-worker', 'preparation-worker'])
+
+const PHASES = new Set(TIMELINE_PHASES)
+const EVENTS = new Set(TIMELINE_EVENTS)
+const INITIATORS = new Set(TIMELINE_INITIATORS)
+const INTENTS = new Set(TIMELINE_INTENTS)
+const ROLES = new Set(TIMELINE_ROLES)
+const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const SHA_PATTERN = /^[0-9a-f]{40}$/
+const UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+const CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/
+const STAGE_PATTERN = /^[A-Za-z0-9_]{1,40}$/
+const TIMELINE_ID_PATTERN = /^tl-[1-9]\d*$/
+const OPTIONAL_FIELDS = Object.freeze([
+  'replicaId', 'instanceId', 'revision', 'actionId', 'requestId', 'connectionId', 'clientId', 'roomId',
+  'code', 'role', 'durationMs', 'causeTimelineId', 'stage',
+])
+const RESERVED_INPUT_FIELDS = new Set([
+  'seq', 'timelineId', 'at', 'sinceStartMs', 'runId', 'deploymentSha',
+])
+const RECORD_FIELDS = new Set([
+  'seq', 'timelineId', 'at', 'sinceStartMs', 'runId', 'deploymentSha', 'phase', 'event', 'initiator', 'intent',
+  ...OPTIONAL_FIELDS,
+])
+
+export class TimelineError extends Error {
+  constructor(code, { field = null } = {}) {
+    super(field ? `${code} at ${field}` : code)
+    this.name = 'TimelineError'
+    this.code = code
+    this.field = field || null
+  }
+}
+
+const isPlainObject = (value) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
+
+function fail(code, field = null) {
+  throw new TimelineError(code, { field })
+}
+
+export function isUtcIso(value) {
+  return typeof value === 'string' && UTC_PATTERN.test(value) &&
+    Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
+}
+
+function checkId(value, field) {
+  if (typeof value !== 'string' || !ID_PATTERN.test(value)) fail('TIMELINE_INVALID_FIELD', field)
+  return value
+}
+
+function checkOptionalId(record, field) {
+  if (record[field] !== undefined) checkId(record[field], field)
+}
+
+function checkRecord(record, { expectedSeq = null, runId = null, deploymentSha = null } = {}) {
+  if (!isPlainObject(record)) fail('TIMELINE_RECORD_INVALID')
+  for (const key of Object.keys(record)) {
+    if (!RECORD_FIELDS.has(key)) fail('TIMELINE_UNKNOWN_FIELD')
+  }
+  for (const key of ['seq', 'timelineId', 'at', 'sinceStartMs', 'runId', 'deploymentSha', 'phase', 'event', 'initiator', 'intent']) {
+    if (!Object.hasOwn(record, key)) fail('TIMELINE_MISSING_FIELD', key)
+  }
+  if (!Number.isSafeInteger(record.seq) || record.seq < 1) fail('TIMELINE_INVALID_FIELD', 'seq')
+  if (expectedSeq !== null && record.seq !== expectedSeq) fail('TIMELINE_SEQUENCE_INVALID', 'seq')
+  if (record.timelineId !== `tl-${record.seq}` || !TIMELINE_ID_PATTERN.test(record.timelineId)) {
+    fail('TIMELINE_INVALID_FIELD', 'timelineId')
+  }
+  if (!isUtcIso(record.at)) fail('TIMELINE_INVALID_FIELD', 'at')
+  if (!Number.isFinite(record.sinceStartMs) || record.sinceStartMs < 0) fail('TIMELINE_INVALID_FIELD', 'sinceStartMs')
+  checkId(record.runId, 'runId')
+  if (typeof record.deploymentSha !== 'string' || !SHA_PATTERN.test(record.deploymentSha) || /^0{40}$/.test(record.deploymentSha)) {
+    fail('TIMELINE_INVALID_FIELD', 'deploymentSha')
+  }
+  if (runId !== null && record.runId !== runId) fail('TIMELINE_BINDING_MISMATCH', 'runId')
+  if (deploymentSha !== null && record.deploymentSha !== deploymentSha) fail('TIMELINE_BINDING_MISMATCH', 'deploymentSha')
+  if (!PHASES.has(record.phase)) fail('TIMELINE_INVALID_FIELD', 'phase')
+  if (!EVENTS.has(record.event)) fail('TIMELINE_INVALID_FIELD', 'event')
+  if (!INITIATORS.has(record.initiator)) fail('TIMELINE_INVALID_FIELD', 'initiator')
+  if (!INTENTS.has(record.intent)) fail('TIMELINE_INVALID_FIELD', 'intent')
+  for (const field of ['replicaId', 'instanceId', 'actionId', 'requestId', 'connectionId', 'roomId']) {
+    checkOptionalId(record, field)
+  }
+  if (record.revision !== undefined) {
+    if (typeof record.revision !== 'string' || !SHA_PATTERN.test(record.revision)) fail('TIMELINE_INVALID_FIELD', 'revision')
+    if (record.revision !== record.deploymentSha) fail('TIMELINE_REVISION_MISMATCH', 'revision')
+  }
+  if (record.clientId !== undefined &&
+      (!Number.isSafeInteger(record.clientId) || record.clientId < 1 || record.clientId > 1_000_000_000)) {
+    fail('TIMELINE_INVALID_FIELD', 'clientId')
+  }
+  if (record.code !== undefined && (typeof record.code !== 'string' || !CODE_PATTERN.test(record.code))) {
+    fail('TIMELINE_INVALID_FIELD', 'code')
+  }
+  if (record.stage !== undefined && (typeof record.stage !== 'string' || !STAGE_PATTERN.test(record.stage))) {
+    fail('TIMELINE_INVALID_FIELD', 'stage')
+  }
+  if (record.role !== undefined && !ROLES.has(record.role)) fail('TIMELINE_INVALID_FIELD', 'role')
+  if (record.durationMs !== undefined &&
+      (!Number.isFinite(record.durationMs) || record.durationMs < 0 || record.durationMs > 86_400_000)) {
+    fail('TIMELINE_INVALID_FIELD', 'durationMs')
+  }
+  if (record.causeTimelineId !== undefined &&
+      (typeof record.causeTimelineId !== 'string' || !TIMELINE_ID_PATTERN.test(record.causeTimelineId))) {
+    fail('TIMELINE_INVALID_FIELD', 'causeTimelineId')
+  }
+  return Object.freeze({ ...record })
+}
+
+export function validateTimelineRecord(record, options = {}) {
+  if (!isPlainObject(options)) fail('TIMELINE_OPTIONS_INVALID')
+  return checkRecord(record, {
+    runId: options.runId ?? null,
+    deploymentSha: options.deploymentSha ?? null,
+  })
+}
+
+export function validateTimeline(records, { runId = null, deploymentSha = null } = {}) {
+  if (!Array.isArray(records)) fail('TIMELINE_RECORD_INVALID')
+  const seen = new Map()
+  let binding = null
+  let previousSinceStartMs = -1
+  const validated = []
+  for (const [index, record] of records.entries()) {
+    const checked = checkRecord(record, { expectedSeq: index + 1, runId, deploymentSha })
+    if (binding === null) binding = { runId: checked.runId, deploymentSha: checked.deploymentSha }
+    else if (binding.runId !== checked.runId || binding.deploymentSha !== checked.deploymentSha) {
+      fail('TIMELINE_BINDING_MISMATCH')
+    }
+    if (checked.sinceStartMs < previousSinceStartMs) fail('TIMELINE_CLOCK_REGRESSION', 'sinceStartMs')
+    previousSinceStartMs = checked.sinceStartMs
+    if (checked.causeTimelineId !== undefined) {
+      const cause = seen.get(checked.causeTimelineId)
+      if (!cause || cause.seq >= checked.seq) fail('TIMELINE_CAUSE_UNKNOWN', 'causeTimelineId')
+    }
+    seen.set(checked.timelineId, checked)
+    validated.push(checked)
+  }
+  return binding
+}
+
+export function createTimeline({ runId, deploymentSha, startedAt, clock } = {}) {
+  if (typeof runId !== 'string' || !ID_PATTERN.test(runId)) fail('TIMELINE_INVALID_FIELD', 'runId')
+  if (typeof deploymentSha !== 'string' || !SHA_PATTERN.test(deploymentSha) || /^0{40}$/.test(deploymentSha)) {
+    fail('TIMELINE_INVALID_FIELD', 'deploymentSha')
+  }
+  if (startedAt !== undefined && !isUtcIso(startedAt)) fail('TIMELINE_INVALID_FIELD', 'startedAt')
+  const source = clock ?? {}
+  const isoNow = source.isoNow ?? (() => new Date().toISOString())
+  const monotonicNow = source.now ?? (() => performance.now())
+  if (typeof isoNow !== 'function' || typeof monotonicNow !== 'function') fail('TIMELINE_CLOCK_INVALID')
+  const originMs = monotonicNow()
+  if (!Number.isFinite(originMs)) fail('TIMELINE_CLOCK_INVALID')
+  const records = []
+  const byId = new Map()
+
+  function append(input) {
+    if (!isPlainObject(input)) fail('TIMELINE_RECORD_INVALID')
+    for (const key of Object.keys(input)) {
+      if (RESERVED_INPUT_FIELDS.has(key)) fail('TIMELINE_RESERVED_FIELD')
+      if (key !== 'phase' && key !== 'event' && key !== 'initiator' && key !== 'intent' && !OPTIONAL_FIELDS.includes(key)) {
+        fail('TIMELINE_UNKNOWN_FIELD')
+      }
+    }
+    const seq = records.length + 1
+    const now = monotonicNow()
+    if (!Number.isFinite(now)) fail('TIMELINE_CLOCK_INVALID')
+    const at = isoNow()
+    const candidate = {
+      seq,
+      timelineId: `tl-${seq}`,
+      at,
+      sinceStartMs: Math.max(0, Math.round(now - originMs)),
+      runId,
+      deploymentSha,
+      phase: input.phase,
+      event: input.event,
+      initiator: input.initiator,
+      intent: input.intent,
+      ...Object.fromEntries(OPTIONAL_FIELDS.filter((field) => input[field] !== undefined).map((field) => [field, input[field]])),
+    }
+    if (candidate.causeTimelineId !== undefined && !byId.has(candidate.causeTimelineId)) {
+      fail('TIMELINE_CAUSE_UNKNOWN', 'causeTimelineId')
+    }
+    const checked = checkRecord(candidate, { expectedSeq: seq, runId, deploymentSha })
+    records.push(checked)
+    byId.set(checked.timelineId, checked)
+    return structuredClone(checked)
+  }
+
+  function list() {
+    return records.map((record) => structuredClone(record))
+  }
+
+  function get(timelineId) {
+    if (typeof timelineId !== 'string' || !TIMELINE_ID_PATTERN.test(timelineId)) return null
+    const record = byId.get(timelineId)
+    return record ? structuredClone(record) : null
+  }
+
+  function toJSON() {
+    return {
+      schemaVersion: TIMELINE_SCHEMA_VERSION,
+      runId,
+      deploymentSha,
+      ...(startedAt === undefined ? {} : { startedAt }),
+      events: list(),
+    }
+  }
+
+  return {
+    append,
+    get,
+    list,
+    toJSON,
+    get size() { return records.length },
+    runId,
+    deploymentSha,
+  }
+}

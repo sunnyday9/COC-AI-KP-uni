@@ -6,9 +6,28 @@ import {
   telemetryScorecard,
 } from './workload.mjs'
 import { TelemetryCollector } from './telemetry.mjs'
+import { createTimeline } from './timeline.mjs'
+import { summarizeAttribution } from './diagnostics.mjs'
 
 const OPEN = 1
 const formats = ['txt', 'docx', 'pdf']
+const attributionRunId = 'workload-reference-fixture'
+const attributionSha = 'd4e7f73edf23d75e57edecc664e4c7cf893d193e'
+let passingAttribution
+
+function passingDiagnostics() {
+  if (!passingAttribution) {
+    const timeline = createTimeline({
+      runId: attributionRunId, deploymentSha: attributionSha,
+      clock: { now: () => 0, isoNow: () => '2026-12-18T00:00:00.000Z' },
+    })
+    timeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+    passingAttribution = summarizeAttribution({
+      timeline: timeline.list(), runId: attributionRunId, deploymentSha: attributionSha,
+    })
+  }
+  return passingAttribution
+}
 
 function referenceEvidence() {
   const clients = Array.from({ length: 5000 }, (_, index) => {
@@ -40,8 +59,49 @@ function referenceEvidence() {
     pacedStart: initial,
     samples: [initial],
     scope: { pacedReadyReplicas: { gateways: 6, roomWorkers: 5, preparationWorkers: 2 } },
+    diagnostics: passingDiagnostics(),
   }
 }
+
+test('reference workload attribution gate fails closed on missing or incomplete diagnostics', () => {
+  const evidence = referenceEvidence()
+  const withoutDiagnostics = referenceScorecard({ ...evidence, diagnostics: undefined }).referenceWorkload
+  assert.equal(withoutDiagnostics.attribution.status, 'unmeasured')
+  assert.deepEqual(withoutDiagnostics.attribution.reasons, ['diagnostics_missing'])
+  assert.equal(withoutDiagnostics.status, 'unmeasured')
+
+  const missed = referenceScorecard({
+    ...evidence, attribution: { status: 'missed', misses: ['client_closed_unclassified:2'], observed: { clientClosedUnclassified: 2 } },
+  }).referenceWorkload
+  assert.equal(missed.attribution.status, 'missed')
+  assert.deepEqual(missed.attribution.misses, ['client_closed_unclassified:2'])
+  assert.equal(missed.status, 'missed')
+
+  const timeline = createTimeline({
+    runId: attributionRunId, deploymentSha: attributionSha,
+    clock: { now: () => 0, isoNow: () => '2026-12-18T00:00:00.000Z' },
+  })
+  timeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+  const unclassifiedDiagnostics = summarizeAttribution({
+    timeline: timeline.list(), clientClosed: [{ timestamp: '2026-12-18T00:00:00.000Z' }],
+    runId: attributionRunId, deploymentSha: attributionSha,
+  })
+  const withUnclassified = referenceScorecard({ ...evidence, diagnostics: unclassifiedDiagnostics })
+  assert.equal(withUnclassified.referenceWorkload.attribution.status, 'missed')
+  assert.equal(withUnclassified.referenceWorkload.status, 'missed')
+  assert.equal(withUnclassified.referenceAcceptance.status, 'unmeasured')
+
+  const incompleteSetup = summarizeAttribution({
+    timeline: timeline.list(), setupFailure: { stage: 'traffic', code: 'Error' },
+    runId: attributionRunId, deploymentSha: attributionSha,
+  })
+  const withIncompleteSetup = referenceScorecard({ ...evidence, diagnostics: incompleteSetup })
+  assert.equal(withIncompleteSetup.referenceWorkload.attribution.status, 'unmeasured')
+  assert.ok(withIncompleteSetup.referenceWorkload.attribution.reasons.some((reason) =>
+    reason.startsWith('setup_failure_incomplete:')))
+  assert.equal(withIncompleteSetup.referenceWorkload.status, 'unmeasured')
+  assert.equal(withIncompleteSetup.referenceAcceptance.status, 'unmeasured')
+})
 
 test('the observed reference workload can pass while deployment acceptance remains unmeasured', () => {
   const evidence = referenceEvidence()
