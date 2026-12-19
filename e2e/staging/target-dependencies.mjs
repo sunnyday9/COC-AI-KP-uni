@@ -935,6 +935,7 @@ export async function createTargetDependencyEnvironment({ manifest, secrets, opt
     STORY_S3_REGION: manifest.objectStorage.region,
     STORY_S3_ENDPOINT: manifest.objectStorage.endpoint,
     STORY_S3_FORCE_PATH_STYLE: 'true',
+    STORY_S3_KEY_PREFIX: manifest.cleanup.objectPrefix,
     AWS_ACCESS_KEY_ID: secrets.objectStorage.accessKeyId,
     AWS_SECRET_ACCESS_KEY: secrets.objectStorage.secretAccessKey,
     ...(secrets.objectStorage.sessionToken ? { AWS_SESSION_TOKEN: secrets.objectStorage.sessionToken } : {}),
@@ -1027,7 +1028,7 @@ function describeConfirmation(confirmation) {
 
 export async function executeTargetFixtureLifecycle(options) {
   const {
-    manifest, manifestHash, secretStore, fixtureController, seedPlan, preparePins, runAfterSeed,
+    manifest, manifestHash, secretStore, fixtureController, seedPlan, beforeSeed, preparePins, runAfterSeed,
     signal, now = () => new Date(), createPool = createTargetDatabasePool,
     createStorageClient = createTargetObjectStorageClient,
     requestConfirmation = requestFixtureConfirmation,
@@ -1115,6 +1116,11 @@ export async function executeTargetFixtureLifecycle(options) {
       objectStorage: objectIdentity,
     }
     checkAborted(signal, 'preflight')
+    if (beforeSeed) {
+      stage = 'beforeSeed'
+      await beforeSeed({ pool, storageClient, storage, manifest, confirmation, preflight: proof.preflight, signal })
+      checkAborted(signal, 'beforeSeed')
+    }
     stage = 'seed'
     mutationStarted = true
     const seed = await seedTargetFixture({ pool, plan: seedPlan, preparePins, signal })
