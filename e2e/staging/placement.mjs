@@ -410,7 +410,9 @@ export function createGatewayPlacementPlanner({ gatewayIds, policy = DEFAULT_PLA
         rejected,
       }
     }
-    if (allowSameGatewayPeer && effectiveRoomId !== null && peers.size > 0) {
+    const activeDrain = drainingSet.size > 0 &&
+      [...drainingSet].every((gateway) => statuses.get(gateway) === 'draining')
+    if (allowSameGatewayPeer && effectiveRoomId !== null && peers.size > 0 && activeDrain) {
       for (const gateway of candidates) {
         if (!peers.has(gateway) || drainingSet.has(gateway) || statuses.get(gateway) !== 'ready') continue
         if (!canSubscribe(gateway, effectiveRoomId)) continue

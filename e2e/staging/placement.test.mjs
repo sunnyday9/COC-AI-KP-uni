@@ -169,6 +169,67 @@ test('records same-gateway peer traffic during drain as an explicit constraint e
   assert.equal(planner.snapshot().rooms.find((room) => room.roomId === 'room-x').members.length, 2)
 })
 
+test('same-gateway peer reconnect exception requires a verifiable active drain', () => {
+  const outage = createGatewayPlacementPlanner({ gatewayIds: ['gateway-a', 'gateway-b'] })
+  outage.planInitialPlacement({ clientId: 'owner', roomId: 'room-1' })
+  outage.planInitialPlacement({ clientId: 'member', roomId: 'room-1' })
+  outage.markUnavailable('gateway-b')
+  const missing = outage.planReconnect({
+    clientId: 'member', roomId: 'room-1', fromGateway: 'gateway-b', allowSameGatewayPeer: true,
+  })
+  assert.equal(missing.status, 'unplaced')
+  assert.equal(missing.code, 'NO_RECONNECT_GATEWAY')
+  assert.equal(missing.constraintException, undefined)
+  assert.ok(missing.rejected.some((entry) =>
+    entry.gateway === 'gateway-a' && entry.reason === 'PEER_GATEWAY_CONFLICT'))
+
+  const capped = createGatewayPlacementPlanner({ gatewayIds: ['gateway-a', 'gateway-b'] })
+  capped.planInitialPlacement({ clientId: 'owner', roomId: 'room-1', preferredGateways: ['gateway-a'] })
+  capped.planInitialPlacement({ clientId: 'member', roomId: 'room-1', preferredGateways: ['gateway-b'] })
+  capped.disconnectClient({ clientId: 'member', fromGateway: 'gateway-b' })
+  for (let index = 0; index < 1024; index++) {
+    const placed = capped.planInitialPlacement({
+      clientId: `filler-${index}`, roomId: `filled-${index}`, preferredGateways: ['gateway-b'],
+    })
+    assert.equal(placed.status, 'placed')
+  }
+  assert.equal(capped.subscriptionCount('gateway-b'), 1024)
+  const cappedResult = capped.planReconnect({
+    clientId: 'member', roomId: 'room-1', fromGateway: 'gateway-b', allowSameGatewayPeer: true,
+  })
+  assert.equal(cappedResult.status, 'unplaced')
+  assert.equal(cappedResult.code, 'NO_RECONNECT_GATEWAY')
+  assert.equal(cappedResult.constraintException, undefined)
+  assert.equal(capped.subscriptionCount('gateway-b'), 1024)
+  assert.ok(cappedResult.rejected.some((entry) =>
+    entry.gateway === 'gateway-b' && entry.reason === 'SUBSCRIPTION_CAP'))
+
+  const notDraining = createGatewayPlacementPlanner({ gatewayIds: ['gateway-0', 'gateway-1'] })
+  notDraining.planInitialPlacement({ clientId: 'owner', roomId: 'room-x', preferredGateways: ['gateway-0'] })
+  notDraining.planInitialPlacement({ clientId: 'member', roomId: 'room-x', preferredGateways: ['gateway-1'] })
+  const claimed = notDraining.planReconnect({
+    clientId: 'member', roomId: 'room-x', fromGateway: 'gateway-1',
+    drainingGateways: ['gateway-1'], allowSameGatewayPeer: true,
+  })
+  assert.equal(claimed.status, 'unplaced')
+  assert.equal(claimed.code, 'NO_RECONNECT_GATEWAY')
+  assert.equal(claimed.constraintException, undefined)
+
+  notDraining.markDraining('gateway-1')
+  const realDrain = notDraining.planReconnect({
+    clientId: 'member', roomId: 'room-x', fromGateway: 'gateway-1',
+    drainingGateways: ['gateway-1'], allowSameGatewayPeer: true,
+  })
+  assert.equal(realDrain.status, 'placed')
+  assert.equal(realDrain.gateway, 'gateway-0')
+  assert.deepEqual(realDrain.constraintException, {
+    code: 'SAME_GATEWAY_PEER_DURING_DRAIN',
+    peerGateways: ['gateway-0'],
+    drainingGateways: ['gateway-1'],
+  })
+  assert.equal(notDraining.subscriptionCount('gateway-0'), 1)
+})
+
 test('allows exactly 1024 unique room subscriptions and rejects a 1025th room', () => {
   const planner = createGatewayPlacementPlanner({ gatewayIds: ['gateway-0'] })
   for (let index = 0; index < 1024; index++) {
@@ -418,11 +479,15 @@ test('preflight runner captures raw JSON and exact 0/1/2 exit codes without echo
       'if (!credentialsPresent) process.exit(3)',
       'const status = room === `fail-room` ? `failed` : room === `invalid-room` ? `invalid_input` : `passed`',
       'const failed = status === `failed`',
+      'const passedSteps = () => [`http_readiness`, `login`, `websocket_handshake`, `room_subscription`].map((step) => ({ step, status: `passed` }))',
+      'const failedSteps = () => [`http_readiness`, `login`, `websocket_handshake`, `room_subscription`].map((step, index) => index === 0',
+      '  ? { step, status: `failed`, code: `NOT_READY` }',
+      '  : { step, status: `skipped`, blockedBy: `http_readiness` })',
       'const report = status === `invalid_input`',
       '  ? { schemaVersion: 1, status, code: `INVALID_GATEWAY_ORIGIN` }',
       '  : { schemaVersion: 1, status, roomId: room, revision: room === `mismatch-room` ? `0`.repeat(40) : read(`--revision`), identitySource: `operator`, gateways: [',
-      '    { gateway: `A`, origin: read(`--gateway-a`), instance: read(`--instance-a`), steps: [], failureStep: null, status: `passed` },',
-      '    { gateway: `B`, origin: read(`--gateway-b`), instance: read(`--instance-b`), steps: [], failureStep: failed ? `http_readiness` : null, status: failed ? `failed` : `passed` },',
+      '    { gateway: `A`, origin: read(`--gateway-a`), instance: read(`--instance-a`), steps: passedSteps(), failureStep: null, status: `passed` },',
+      '    { gateway: `B`, origin: read(`--gateway-b`), instance: read(`--instance-b`), steps: failed ? failedSteps() : passedSteps(), failureStep: failed ? `http_readiness` : null, status: failed ? `failed` : `passed` },',
       '  ], crossGatewaySubscription: failed',
       '    ? { status: `failed`, code: `GATEWAY_STEP_FAILED`, failedGateways: [{ gateway: `B`, step: `http_readiness` }] }',
       '    : { status: `passed`, bothSocketsOpen: true, sameAccount: true } }',
@@ -526,14 +591,27 @@ const room = read('--room')
 const username = process.env.STAGING_PREFLIGHT_USERNAME
 const password = process.env.STAGING_PREFLIGHT_PASSWORD
 if (!username || !password) process.exit(3)
-const gatewayA = { gateway: 'A', origin: read('--gateway-a'), instance: read('--instance-a'), steps: [], failureStep: null, status: 'passed' }
-const gatewayB = { gateway: 'B', origin: read('--gateway-b'), instance: read('--instance-b'), steps: [], failureStep: null, status: 'passed' }
+const stepNames = ['http_readiness', 'login', 'websocket_handshake', 'room_subscription']
+const passedSteps = () => stepNames.map((step) => ({ step, status: 'passed' }))
+const failedSteps = (failureStep) => {
+  let failed = false
+  return stepNames.map((step) => {
+    if (step === failureStep) {
+      failed = true
+      return { step, status: 'failed', code: 'NOT_READY' }
+    }
+    return failed ? { step, status: 'skipped', blockedBy: failureStep } : { step, status: 'passed' }
+  })
+}
+const gatewayA = { gateway: 'A', origin: read('--gateway-a'), instance: read('--instance-a'), steps: passedSteps(), failureStep: null, status: 'passed' }
+const gatewayB = { gateway: 'B', origin: read('--gateway-b'), instance: read('--instance-b'), steps: passedSteps(), failureStep: null, status: 'passed' }
 const report = { schemaVersion: 1, status: 'passed', roomId: room, revision: read('--revision'), identitySource: 'operator', gateways: [gatewayA, gatewayB], crossGatewaySubscription: { status: 'passed', bothSocketsOpen: true, sameAccount: true } }
 let exitCode = 0
 if (room === 'clean-fail') {
   report.status = 'failed'
   gatewayB.status = 'failed'
   gatewayB.failureStep = 'http_readiness'
+  gatewayB.steps = failedSteps('http_readiness')
   report.crossGatewaySubscription = { status: 'failed', code: 'GATEWAY_STEP_FAILED', failedGateways: [{ gateway: 'B', step: 'http_readiness' }] }
   exitCode = 1
 } else if (room === 'clean-invalid') {
@@ -603,6 +681,256 @@ process.exitCode = exitCode
         })
         assert.ok(!rendered.includes(passwordMarker))
         assert.ok(!rendered.includes(usernameMarker))
+        return true
+      })
+    }
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
+})
+
+test('preflight runner validates step, gateway and cross-gateway failure consistency', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'aikp-preflight-consistency-'))
+  try {
+    const scriptPath = path.join(temp, 'fake-preflight-consistency.mjs')
+    await writeFile(scriptPath, `
+const args = process.argv.slice(2)
+const read = (name) => args[args.indexOf(name) + 1]
+const scenario = read('--room')
+const stepNames = ['http_readiness', 'login', 'websocket_handshake', 'room_subscription']
+const passedSteps = () => stepNames.map((step) => ({ step, status: 'passed' }))
+const failedSteps = (failureStep) => {
+  let failed = false
+  return stepNames.map((step) => {
+    if (step === failureStep) {
+      failed = true
+      return { step, status: 'failed', code: 'NOT_READY' }
+    }
+    return failed ? { step, status: 'skipped', blockedBy: failureStep } : { step, status: 'passed' }
+  })
+}
+const gateway = (label) => ({
+  gateway: label, origin: read('--gateway-' + label.toLowerCase()),
+  instance: read('--instance-' + label.toLowerCase()),
+  steps: passedSteps(), failureStep: null, status: 'passed',
+})
+let report = {
+  schemaVersion: 1, status: 'passed', roomId: scenario, revision: read('--revision'),
+  identitySource: 'operator', elapsedMs: 1, gateways: [gateway('A'), gateway('B')],
+  crossGatewaySubscription: { status: 'passed', bothSocketsOpen: true, sameAccount: true },
+}
+let exitCode = 0
+const failB = (failureStep) => {
+  const row = report.gateways[1]
+  row.status = 'failed'
+  row.failureStep = failureStep
+  row.steps = failedSteps(failureStep)
+  report.status = 'failed'
+  report.crossGatewaySubscription = {
+    status: 'failed', code: 'GATEWAY_STEP_FAILED',
+    failedGateways: [{ gateway: 'B', step: failureStep }],
+  }
+  exitCode = 1
+}
+if (scenario === 'passed') {
+} else if (scenario === 'gateway-step-failed') {
+  failB('room_subscription')
+} else if (scenario === 'account-mismatch') {
+  report.status = 'failed'
+  report.crossGatewaySubscription = { status: 'failed', code: 'ACCOUNT_MISMATCH', failedGateways: [] }
+  exitCode = 1
+} else if (scenario === 'invalid-input') {
+  report = { schemaVersion: 1, status: 'invalid_input', code: 'INVALID_GATEWAY_ORIGIN' }
+  exitCode = 2
+} else if (scenario === 'contradictory-step') {
+  report.gateways[1].steps[3] = { step: 'room_subscription', status: 'failed', code: 'ROOM_JOIN_REJECTED' }
+} else if (scenario === 'skipped-without-failure') {
+  report.gateways[1].steps[1] = { step: 'login', status: 'skipped', blockedBy: 'http_readiness' }
+} else if (scenario === 'failed-without-step') {
+  failB('http_readiness')
+  report.gateways[1].steps = passedSteps()
+} else if (scenario === 'missing-steps') {
+  report.status = 'failed'
+  report.gateways[1].status = 'failed'
+  report.gateways[1].failureStep = 'http_readiness'
+  delete report.gateways[1].steps
+  report.crossGatewaySubscription = {
+    status: 'failed', code: 'GATEWAY_STEP_FAILED',
+    failedGateways: [{ gateway: 'B', step: 'http_readiness' }],
+  }
+  exitCode = 1
+} else if (scenario === 'two-failed-steps') {
+  failB('http_readiness')
+  report.gateways[1].steps[1] = { step: 'login', status: 'failed', code: 'NOT_READY' }
+} else if (scenario === 'passed-after-failure') {
+  failB('http_readiness')
+  report.gateways[1].steps[1] = { step: 'login', status: 'passed' }
+} else if (scenario === 'bad-skipped-blocker') {
+  failB('http_readiness')
+  report.gateways[1].steps[1].blockedBy = 'login'
+} else if (scenario === 'wrong-failure-step') {
+  failB('http_readiness')
+  report.gateways[1].failureStep = 'login'
+  report.crossGatewaySubscription.failedGateways = [{ gateway: 'B', step: 'login' }]
+} else if (scenario === 'cross-code-on-pass') {
+  report.crossGatewaySubscription.code = 'GATEWAY_STEP_FAILED'
+  report.crossGatewaySubscription.failedGateways = [{ gateway: 'B', step: 'room_subscription' }]
+} else if (scenario === 'cross-failed-details-mismatch') {
+  failB('http_readiness')
+  report.crossGatewaySubscription.failedGateways = [{ gateway: 'A', step: 'http_readiness' }]
+} else if (scenario === 'cross-missing-details') {
+  failB('http_readiness')
+  report.crossGatewaySubscription.failedGateways = []
+} else if (scenario === 'account-mismatch-with-gateway-failure') {
+  failB('http_readiness')
+  report.crossGatewaySubscription = { status: 'failed', code: 'ACCOUNT_MISMATCH', failedGateways: [] }
+}
+process.stdout.write(JSON.stringify(report) + String.fromCharCode(10))
+process.exitCode = exitCode
+`)
+    const base = {
+      gatewayA: { origin: 'https://a.staging.example.test', instanceId: 'instance-a' },
+      gatewayB: { origin: 'https://b.staging.example.test', instanceId: 'instance-b' },
+      revision: SHA,
+      credentials: { username: 'preflight_user', password: 'synthetic-preflight-password' },
+      scriptPath,
+      env: { PATH: process.env.PATH ?? '', SYSTEMROOT: process.env.SYSTEMROOT ?? '' },
+    }
+    for (const [roomId, expectedExit, expectedStatus] of [
+      ['passed', 0, 'passed'],
+      ['gateway-step-failed', 1, 'failed'],
+      ['account-mismatch', 1, 'failed'],
+      ['invalid-input', 2, 'invalid_input'],
+    ]) {
+      const result = await runStagingPreflight({ ...base, roomId })
+      assert.equal(result.exitCode, expectedExit, roomId)
+      assert.equal(result.status, expectedStatus, roomId)
+      if (roomId === 'gateway-step-failed') {
+        const failedGateway = result.report.gateways.find((gateway) => gateway.gateway === 'B')
+        assert.equal(failedGateway.failureStep, 'room_subscription')
+        assert.deepEqual(failedGateway.steps.map((step) => step.status),
+          ['passed', 'passed', 'passed', 'failed'])
+        assert.deepEqual(result.report.crossGatewaySubscription.failedGateways,
+          [{ gateway: 'B', step: 'room_subscription' }])
+      }
+    }
+    for (const scenario of [
+      'contradictory-step', 'skipped-without-failure', 'failed-without-step', 'missing-steps',
+      'two-failed-steps', 'passed-after-failure', 'bad-skipped-blocker', 'wrong-failure-step',
+      'cross-code-on-pass', 'cross-failed-details-mismatch', 'cross-missing-details',
+      'account-mismatch-with-gateway-failure',
+    ]) {
+      await assert.rejects(runStagingPreflight({ ...base, roomId: scenario }), (error) => {
+        assert.ok(error instanceof PreflightRunError, scenario)
+        assert.equal(error.code, 'PREFLIGHT_REPORT_MISMATCH', scenario)
+        return true
+      })
+    }
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
+})
+
+test('preflight runner accepts legitimate fixed reports for short synthetic usernames without allowing secrets', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'aikp-preflight-short-user-'))
+  try {
+    const passwordMarker = 'p@ss word/' + randomBytes(12).toString('hex')
+    const scriptPath = path.join(temp, 'fake-preflight-short-user.mjs')
+    await writeFile(scriptPath, `
+const args = process.argv.slice(2)
+const read = (name) => args[args.indexOf(name) + 1]
+const room = read('--room')
+const username = process.env.STAGING_PREFLIGHT_USERNAME
+const password = process.env.STAGING_PREFLIGHT_PASSWORD
+if (!username || !password) process.exit(3)
+const stepNames = ['http_readiness', 'login', 'websocket_handshake', 'room_subscription']
+const passedSteps = () => stepNames.map((step) => ({ step, status: 'passed' }))
+const failedSteps = (failureStep) => {
+  let failed = false
+  return stepNames.map((step) => {
+    if (step === failureStep) {
+      failed = true
+      return { step, status: 'failed', code: 'NOT_READY' }
+    }
+    return failed ? { step, status: 'skipped', blockedBy: failureStep } : { step, status: 'passed' }
+  })
+}
+const gateway = (label) => ({
+  gateway: label, origin: read('--gateway-' + label.toLowerCase()),
+  instance: read('--instance-' + label.toLowerCase()),
+  steps: passedSteps(), failureStep: null, status: 'passed',
+})
+let report = {
+  schemaVersion: 1, status: 'passed', roomId: room, revision: read('--revision'),
+  identitySource: 'operator', elapsedMs: 1, gateways: [gateway('A'), gateway('B')],
+  crossGatewaySubscription: { status: 'passed', bothSocketsOpen: true, sameAccount: true },
+}
+let exitCode = 0
+if (room === 'fail') {
+  report.status = 'failed'
+  report.gateways[1].status = 'failed'
+  report.gateways[1].failureStep = 'http_readiness'
+  report.gateways[1].steps = failedSteps('http_readiness')
+  report.crossGatewaySubscription = {
+    status: 'failed', code: 'GATEWAY_STEP_FAILED',
+    failedGateways: [{ gateway: 'B', step: 'http_readiness' }],
+  }
+  exitCode = 1
+} else if (room === 'invalid') {
+  report = { schemaVersion: 1, status: 'invalid_input', code: 'INVALID_GATEWAY_ORIGIN' }
+  exitCode = 2
+} else if (room === 'credential-field') {
+  report.password = password
+} else if (room === 'username-field') {
+  report.username = username
+} else if (room === 'echo-unknown') {
+  report.detail = username
+} else if (room === 'password-stdout') {
+  process.stdout.write(password + String.fromCharCode(10))
+} else if (room === 'password-uri') {
+  report.detail = encodeURIComponent(password)
+}
+process.stdout.write(JSON.stringify(report) + String.fromCharCode(10))
+process.exitCode = exitCode
+`)
+    const base = {
+      gatewayA: { origin: 'https://a.staging.example.test', instanceId: 'instance-a' },
+      gatewayB: { origin: 'https://b.staging.example.test', instanceId: 'instance-b' },
+      revision: SHA,
+      scriptPath,
+      env: { PATH: process.env.PATH ?? '', SYSTEMROOT: process.env.SYSTEMROOT ?? '' },
+    }
+    for (const username of [
+      'status', 'A', 'passed', 'a', 'room_subscription', 'operator', 'failed', 'gateway', 'type',
+    ]) {
+      for (const [roomId, expectedExit, expectedStatus] of [
+        ['ok', 0, 'passed'], ['fail', 1, 'failed'], ['invalid', 2, 'invalid_input'],
+      ]) {
+        const result = await runStagingPreflight({
+          ...base, roomId, credentials: { username, password: passwordMarker },
+        })
+        assert.equal(result.exitCode, expectedExit, `${username}/${roomId}`)
+        assert.equal(result.status, expectedStatus, `${username}/${roomId}`)
+        const rendered = JSON.stringify(result)
+        assert.ok(!rendered.includes(passwordMarker), `${username}/${roomId}`)
+        assert.ok(!rendered.includes(encodeURIComponent(passwordMarker)), `${username}/${roomId}`)
+      }
+    }
+    for (const [username, roomId] of [
+      ['status', 'credential-field'], ['username', 'username-field'], ['a', 'echo-unknown'],
+      ['status', 'echo-unknown'], ['preflight_user', 'password-stdout'],
+      ['preflight_user', 'password-uri'],
+    ]) {
+      await assert.rejects(runStagingPreflight({
+        ...base, roomId, credentials: { username, password: passwordMarker },
+      }), (error) => {
+        assert.ok(error instanceof PreflightRunError)
+        assert.equal(error.code, 'PREFLIGHT_REPORT_INVALID')
+        const rendered = JSON.stringify({
+          name: error.name, message: error.message, ...error, stack: error.stack,
+        })
+        assert.ok(!rendered.includes(passwordMarker))
+        assert.ok(!rendered.includes(encodeURIComponent(passwordMarker)))
         return true
       })
     }
