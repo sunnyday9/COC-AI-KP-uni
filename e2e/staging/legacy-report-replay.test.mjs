@@ -151,7 +151,7 @@ test('a complete synthetic event fixture passes attribution while timeout setupF
   })
   const failureEvent = timeline.append({
     phase: 'paced', event: 'setup_failure', initiator: draft.initiator, intent: draft.intent,
-    stage: draft.stage, code: draft.code,
+    stage: draft.stage, code: draft.code, name: draft.name, causeCode: draft.causeCode, cleanup: draft.cleanup,
   })
   const setupFailure = sanitizeSetupFailure(timeoutError, {
     stage: 'traffic', phase: draft.phase, initiator: draft.initiator, intent: draft.intent,
