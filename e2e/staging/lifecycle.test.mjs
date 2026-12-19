@@ -10,6 +10,10 @@ const SHA = 'd4e7f73edf23d75e57edecc664e4c7cf893d193e'
 const OTHER_SHA = '9458f48f7a0bcf4495fe70daf2118406fc9779f5'
 const RUN_ID = 'unit3-lifecycle-test'
 const CONTEXT = Object.freeze({ runId: RUN_ID, deploymentSha: SHA, startedAt: '2026-12-18T00:00:00.000Z' })
+const TEST_CLOCK = Object.freeze({
+  now: () => Date.parse(CONTEXT.startedAt),
+  isoNow: () => CONTEXT.startedAt,
+})
 const FAST_TIMEOUTS = Object.freeze({
   resolveMs: 500, readyMs: 500, drainMs: 500, stopGraceMs: 200, stopKillMs: 100,
   cleanupMs: 100, pollMs: 5, probeMs: 50,
@@ -247,7 +251,7 @@ test('validates run context, queries, replica views, and operation records', asy
   }), (error) => error.code === 'LIFECYCLE_EVIDENCE_INVALID')
 
   const { backend } = makeBackend({ list: [replicaView()], resolve: replicaView() })
-  const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS })
+  const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK })
   assert.deepEqual(await controller.initialize(), [view])
   assert.deepEqual(await controller.resolveReplica({ replicaId: 'gateway-0' }), view)
   assert.deepEqual(await controller.resolveReplica({ origin: 'https://gateway-0.staging.example.test' }), view)
@@ -256,14 +260,14 @@ test('validates run context, queries, replica views, and operation records', asy
 
   const duplicate = makeBackend({ list: [replicaView(), replicaView()] })
   const duplicateController = createBackedLifecycleController({
-    backend: duplicate.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS,
+    backend: duplicate.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK,
   })
   await expectCode(duplicateController.initialize(), 'LIFECYCLE_CONTROLLER_UNKNOWN')
 })
 
 test('drainGateway records exit evidence and is idempotent per actionId', async () => {
   const { backend, calls } = makeBackend({ resolve: replicaView() })
-  const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS })
+  const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK })
   const record = await controller.drainGateway({
     replicaId: 'gateway-0', actionId: 'drain-gateway-0-1', reason: 'gateway_restart',
   })
@@ -315,7 +319,7 @@ test('drainGateway validates role, revision, run, and live instance before drain
   ]
   for (const [index, scenario] of scenarios.entries()) {
     const { backend, calls } = makeBackend({ resolve: scenario.resolve })
-    const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS })
+    const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK })
     await assert.rejects(controller.drainGateway({
       replicaId: scenario.replicaId, actionId: `drain-reject-${index}`,
     }), (error) => {
@@ -342,7 +346,7 @@ test('replaceGateway rejects stale, live, same-instance, wrong-revision, and unr
     resolve: oldView,
     start: { replica: newView, evidence: { readyBy: 'fake-controller' } },
   })
-  const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS })
+  const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK })
   const record = await controller.replaceGateway({
     replicaId: 'gateway-0', previousInstanceId: 'gateway-instance-old', actionId: 'replace-gateway-0-1',
   })
@@ -415,7 +419,7 @@ test('replaceGateway rejects stale, live, same-instance, wrong-revision, and unr
   ]
   for (const [index, entry] of failureCases.entries()) {
     const controller2 = createBackedLifecycleController({
-      backend: entry.backend.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS,
+      backend: entry.backend.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK,
     })
     await assert.rejects(controller2.replaceGateway({
       replicaId: entry.name === 'wrong-role' ? 'room-worker-0' : 'gateway-0',
@@ -447,7 +451,7 @@ test('worker stop and replacement require the exact live instance and expected r
     stop: { exited: true, signal: 'SIGKILL', exitedAt: '2026-12-18T00:00:04.000Z', evidence: { forced: true } },
   })
   const stopController = createBackedLifecycleController({
-    backend: stopBackend.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS,
+    backend: stopBackend.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK,
   })
   const stopped = await stopController.stopWorker({
     replicaId: 'room-worker-0', instanceId: 'worker-instance-old', expectedRevision: SHA,
@@ -494,7 +498,7 @@ test('worker stop and replacement require the exact live instance and expected r
   for (const [index, entry] of stopRejections.entries()) {
     const fixture = makeBackend({ resolve: entry.resolve })
     const controller = createBackedLifecycleController({
-      backend: fixture.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS,
+      backend: fixture.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK,
     })
     const base = {
       replicaId: 'room-worker-0', instanceId: 'worker-instance-old', expectedRevision: SHA,
@@ -516,7 +520,7 @@ test('worker stop and replacement require the exact live instance and expected r
     start: { replica: newWorker, evidence: { readyBy: 'fake-controller' } },
   })
   const replaceController = createBackedLifecycleController({
-    backend: replaceBackend.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS,
+    backend: replaceBackend.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK,
   })
   const replaced = await replaceController.replaceWorker({
     replicaId: 'room-worker-0', previousInstanceId: 'worker-instance-old', actionId: 'replace-worker-0-1',
@@ -547,7 +551,7 @@ test('bounds stalled backend calls and aborts pending work with failure records'
       return new Promise(() => {})
     },
   })
-  const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS })
+  const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK })
   const started = performance.now()
   await assert.rejects(controller.drainGateway({
     replicaId: 'gateway-0', actionId: 'drain-timeout-1', timeoutMs: 25,
@@ -574,7 +578,7 @@ test('bounds stalled backend calls and aborts pending work with failure records'
   })
   const abortSource = new AbortController()
   const abortLifecycle = createBackedLifecycleController({
-    backend: never.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS,
+    backend: never.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK,
   })
   const pending = abortLifecycle.drainGateway({
     replicaId: 'gateway-0', actionId: 'drain-abort-2', signal: abortSource.signal,
@@ -591,7 +595,7 @@ test('bounds stalled backend calls and aborts pending work with failure records'
 
   const rejectedBefore = makeBackend({ resolve: replicaView(), drain: () => new Promise(() => {}) })
   const alreadyAborted = createBackedLifecycleController({
-    backend: rejectedBefore.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS,
+    backend: rejectedBefore.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK,
   })
   await assert.rejects(alreadyAborted.drainGateway({
     replicaId: 'gateway-0', actionId: 'drain-abort-3', signal: AbortSignal.abort(),
@@ -606,7 +610,7 @@ test('bounds stalled backend calls and aborts pending work with failure records'
 
 test('close is idempotent and rejects later controller operations', async () => {
   const { backend, calls } = makeBackend({ resolve: replicaView() })
-  const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS })
+  const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK })
   await controller.close()
   await controller.close()
   assert.equal(calls.close, 1)
@@ -617,9 +621,98 @@ test('close is idempotent and rejects later controller operations', async () => 
 
   const failingClose = makeBackend({ close: async () => { throw new Error('close failed') } })
   const bestEffort = createBackedLifecycleController({
-    backend: failingClose.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS,
+    backend: failingClose.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock: TEST_CLOCK,
   })
   await bestEffort.close()
+})
+
+test('lifecycle records and replacement ready evidence enforce causal request times', async () => {
+  const record = createOperationRecord({
+    actionId: 'time-order-record', runId: RUN_ID, deploymentSha: SHA,
+    operation: 'drainGateway', role: LIFECYCLE_ROLES.gateway, replicaId: 'gateway-0',
+    previousInstanceId: 'gateway-instance-old', previousRevision: SHA,
+    requestedAt: '2026-12-19T00:00:10.000Z', exitedAt: '2026-12-19T00:00:11.000Z',
+    outcome: 'exited', evidence: {},
+  })
+  assert.throws(() => validateOperationRecord({ ...record, exitedAt: '2026-12-19T00:00:09.000Z' }),
+    (error) => error instanceof LifecycleError && error.code === 'LIFECYCLE_RECORD_INVALID' &&
+      error.field === 'exitedAt')
+  assert.throws(() => validateOperationRecord({
+    ...record, operation: 'replaceGateway', outcome: 'replaced', exitedAt: undefined,
+    nextInstanceId: 'gateway-instance-new', nextRevision: SHA, readyAt: '2026-12-19T00:00:09.000Z',
+  }), (error) => error.code === 'LIFECYCLE_RECORD_INVALID' && error.field === 'readyAt')
+  assert.throws(() => validateReplicaView(replicaView({
+    startedAt: '2026-12-19T00:00:05.000Z', readyAt: '2026-12-19T00:00:04.000Z',
+  }), CONTEXT), (error) => error.code === 'LIFECYCLE_CONTROLLER_UNKNOWN' && error.field === 'readyAt')
+
+  const clock = Object.freeze({
+    now: () => Date.parse('2026-12-19T00:00:10.000Z'),
+    isoNow: () => '2026-12-19T00:00:10.000Z',
+  })
+  const oldView = replicaView({
+    active: false, ready: false, exitedAt: '2026-12-18T00:00:02.000Z',
+  })
+  for (const [label, drainTime, code] of [
+    ['valid', '2026-12-19T00:00:11.000Z', null],
+    ['old', '1999-01-01T00:00:00.000Z', 'LIFECYCLE_RECORD_INVALID'],
+    ['future', '2099-01-01T00:00:00.000Z', 'LIFECYCLE_CONTROLLER_UNKNOWN'],
+    ['reversed', '2026-12-19T00:00:09.000Z', 'LIFECYCLE_RECORD_INVALID'],
+  ]) {
+    const fixture = makeBackend({
+      resolve: replicaView(),
+      drain: { exited: true, exitCode: 0, exitedAt: drainTime, evidence: {} },
+    })
+    const controller = createBackedLifecycleController({
+      backend: fixture.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock,
+    })
+    if (code === null) {
+      const exited = await controller.drainGateway({ replicaId: 'gateway-0', actionId: `order-${label}` })
+      assert.equal(exited.outcome, 'exited', label)
+      assert.equal(exited.exitedAt, drainTime)
+    } else {
+      await assert.rejects(controller.drainGateway({
+        replicaId: 'gateway-0', actionId: `order-${label}`,
+      }), (error) => {
+        assert.equal(error.code, code, label)
+        assert.equal(error.record.outcome, 'failed')
+        validateOperationRecord(error.record)
+        return true
+      })
+    }
+  }
+  for (const [label, readyAt, code] of [
+    ['valid', '2026-12-19T00:00:11.000Z', null],
+    ['old', '1999-01-01T00:00:00.000Z', 'LIFECYCLE_CONTROLLER_UNKNOWN'],
+    ['future', '2099-01-01T00:00:00.000Z', 'LIFECYCLE_CONTROLLER_UNKNOWN'],
+    ['reversed', '2026-12-19T00:00:09.000Z', 'LIFECYCLE_RECORD_INVALID'],
+  ]) {
+    const nextView = replicaView({
+      instanceId: 'gateway-instance-new', readyAt, active: true, ready: true,
+    })
+    const fixture = makeBackend({
+      resolve: oldView,
+      start: { replica: nextView, evidence: {} },
+    })
+    const controller = createBackedLifecycleController({
+      backend: fixture.backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock,
+    })
+    if (code === null) {
+      const replaced = await controller.replaceGateway({
+        replicaId: 'gateway-0', previousInstanceId: 'gateway-instance-old', actionId: `ready-${label}`,
+      })
+      assert.equal(replaced.outcome, 'replaced', label)
+      assert.equal(replaced.readyAt, readyAt)
+    } else {
+      await assert.rejects(controller.replaceGateway({
+        replicaId: 'gateway-0', previousInstanceId: 'gateway-instance-old', actionId: `ready-${label}`,
+      }), (error) => {
+        assert.equal(error.code, code, label)
+        assert.equal(error.record.outcome, 'failed')
+        validateOperationRecord(error.record)
+        return true
+      })
+    }
+  }
 })
 
 test('local controller starts gateways through the injected runtime and records UTC readiness', async () => {
@@ -1068,6 +1161,70 @@ test('failed local replacement kills the new child, keeps the old record, and re
   assert.equal(staleView.spawned[0].child.sent.length, 0)
   await harness.controller.close()
   await staleView.controller.close()
+})
+
+test('local close cancels pending starts or cleans spawned children before returning', async () => {
+  let markPrepareEntered
+  const prepareEntered = new Promise((resolve) => { markPrepareEntered = resolve })
+  let releasePrepare
+  const pendingPrepare = new Promise((resolve) => { releasePrepare = resolve })
+  const prepareHarness = createLocalHarness({
+    prepareProcess: async () => {
+      markPrepareEntered()
+      return await pendingPrepare
+    },
+  })
+  const pendingStart = prepareHarness.controller.startReplica({
+    role: 'gateway', index: 0, actionId: 'close-during-prepare',
+  }).then((record) => ({ status: 'ready', active: record.active }), (error) => ({
+    status: 'error', code: error.code,
+  }))
+  await prepareEntered
+  await prepareHarness.controller.close()
+  assert.equal(prepareHarness.spawned.length, 0)
+  await prepareHarness.controller.close()
+  assert.equal(prepareHarness.spawned.length, 0)
+  releasePrepare({ args: [] })
+  await Promise.resolve()
+  const prepareOutcome = await pendingStart
+  assert.equal(prepareOutcome.status, 'error')
+  assert.equal(prepareOutcome.code, 'LIFECYCLE_CLOSED')
+  assert.equal(prepareHarness.spawned.length, 0)
+  assert.equal(prepareHarness.controller.getLocalProcess('gateway-0'), undefined)
+  assert.equal(prepareHarness.controller.getLocalProcesses().filter((record) => record.active).length, 0)
+
+  let markProbeEntered
+  const probeEntered = new Promise((resolve) => { markProbeEntered = resolve })
+  let releaseProbe
+  const pendingProbe = new Promise((resolve) => { releaseProbe = resolve })
+  const readyHarness = createLocalHarness({
+    probeGateway: async () => {
+      markProbeEntered()
+      return await pendingProbe
+    },
+  })
+  const pendingReady = readyHarness.controller.startReplica({
+    role: 'gateway', index: 0, actionId: 'close-during-readiness',
+  }).then((record) => ({ status: 'ready', active: record.active }), (error) => ({
+    status: 'error', code: error.code,
+  }))
+  await probeEntered
+  assert.equal(readyHarness.spawned.length, 1)
+  await readyHarness.controller.close()
+  assert.ok(readyHarness.spawned[0].child.killed.length >= 1)
+  assert.ok(readyHarness.spawned[0].child.killed.every((signal) => signal === 'SIGKILL'))
+  const killedAtClose = readyHarness.spawned[0].child.killed.length
+  await readyHarness.controller.close()
+  assert.equal(readyHarness.spawned.length, 1)
+  assert.equal(readyHarness.spawned[0].child.killed.length, killedAtClose)
+  releaseProbe({ ready: true, status: 200 })
+  await Promise.resolve()
+  const readyOutcome = await pendingReady
+  assert.equal(readyOutcome.status, 'error')
+  assert.equal(readyOutcome.code, 'LIFECYCLE_CLOSED')
+  assert.equal(readyHarness.spawned.length, 1)
+  assert.equal(readyHarness.controller.getLocalProcess('gateway-0'), undefined)
+  assert.equal(readyHarness.controller.getLocalProcesses().filter((record) => record.active).length, 0)
 })
 
 test('default timeout timers clear when bounded lifecycle operations finish', async () => {

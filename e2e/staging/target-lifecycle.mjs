@@ -7,6 +7,8 @@ import { LifecycleError, createBackedLifecycleController, validateReplicaView } 
 import { canonicalGatewayOrigin } from './placement.mjs'
 
 export const TARGET_LIFECYCLE_VERSION = 1
+export const TARGET_LIFECYCLE_WINDOW_SKEW_MS = 5000
+export const TARGET_LIFECYCLE_MAX_INVENTORY_AGE_MS = 24 * 60 * 60 * 1000
 export const TARGET_LIFECYCLE_PATHS = Object.freeze({
   replicas: '/v1/replicas',
   actions: '/v1/actions',
@@ -56,6 +58,55 @@ function isUtcIso(value) {
 function validateTime(value, field) {
   if (!isUtcIso(value)) fail('TARGET_LIFECYCLE_RESPONSE_INVALID', field)
   return value
+}
+
+function normalizeClock(clock) {
+  if (clock === undefined) {
+    return { isoNow: () => new Date().toISOString() }
+  }
+  if (!isPlainObject(clock) || (typeof clock.isoNow !== 'function' && typeof clock.now !== 'function')) {
+    fail('TARGET_LIFECYCLE_CONFIG_INVALID', 'clock')
+  }
+  return {
+    isoNow: () => {
+      let value
+      try {
+        value = typeof clock.isoNow === 'function'
+          ? clock.isoNow()
+          : new Date(clock.now()).toISOString()
+      } catch {
+        fail('TARGET_LIFECYCLE_CONFIG_INVALID', 'clock')
+      }
+      if (!isUtcIso(value)) fail('TARGET_LIFECYCLE_CONFIG_INVALID', 'clock')
+      return value
+    },
+  }
+}
+
+function timeWindow(context, receivedAtIso) {
+  const receivedAtMs = Date.parse(receivedAtIso)
+  return {
+    windowStartMs: context.startedAt === undefined
+      ? receivedAtMs - TARGET_LIFECYCLE_MAX_INVENTORY_AGE_MS
+      : Date.parse(context.startedAt),
+    windowEndMs: receivedAtMs + TARGET_LIFECYCLE_WINDOW_SKEW_MS,
+  }
+}
+
+function checkTimeInWindow(value, field, bounds) {
+  const ms = Date.parse(value)
+  if (ms < bounds.windowStartMs || ms > bounds.windowEndMs) {
+    fail('TARGET_LIFECYCLE_RESPONSE_INVALID', field)
+  }
+  return ms
+}
+
+function checkObservedTime(value, field, bounds, requestedAtIso) {
+  const ms = checkTimeInWindow(value, field, bounds)
+  if (requestedAtIso !== undefined && ms < Date.parse(requestedAtIso)) {
+    fail('TARGET_LIFECYCLE_RESPONSE_INVALID', field)
+  }
+  return ms
 }
 
 function normalizeCertificatePem(text) {
@@ -178,7 +229,15 @@ function parseControllerReplica(raw, envelope, field, context) {
   return view
 }
 
-function parseReplicaEnvelope(text, context, manifest) {
+function validateReplicaTimesInWindow(view, field, bounds) {
+  for (const timeField of ['startedAt', 'readyAt', 'exitedAt']) {
+    if (view[timeField] !== undefined) {
+      checkTimeInWindow(view[timeField], `${field}.${timeField}`, bounds)
+    }
+  }
+}
+
+function parseReplicaEnvelope(text, context, manifest, receivedAtIso) {
   let body
   try {
     body = JSON.parse(text)
@@ -195,12 +254,17 @@ function parseReplicaEnvelope(text, context, manifest) {
   if (body.deploymentSha !== manifest.deploymentSha || body.deploymentSha !== context.deploymentSha) {
     fail('TARGET_LIFECYCLE_SHA_MISMATCH', 'response.deploymentSha')
   }
-  if (body.generatedAt !== undefined) validateTime(body.generatedAt, 'response.generatedAt')
+  const bounds = timeWindow(context, receivedAtIso)
+  if (body.generatedAt !== undefined) {
+    validateTime(body.generatedAt, 'response.generatedAt')
+    checkTimeInWindow(body.generatedAt, 'response.generatedAt', bounds)
+  }
   if (!Array.isArray(body.replicas)) fail('TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.replicas')
   const replicaIds = new Set()
   const instanceIds = new Set()
   const replicas = body.replicas.map((raw, index) => {
     const view = parseControllerReplica(raw, body, `response.replicas[${index}]`, context)
+    validateReplicaTimesInWindow(view, `response.replicas[${index}]`, bounds)
     if (replicaIds.has(view.replicaId)) {
       fail('TARGET_LIFECYCLE_RESPONSE_INVALID', `response.replicas[${index}].replicaId`)
     }
@@ -214,7 +278,7 @@ function parseReplicaEnvelope(text, context, manifest) {
   return { runId: body.runId, deploymentSha: body.deploymentSha, replicas }
 }
 
-function parseActionResponse(text, request, manifest, context) {
+function parseActionResponse(text, request, manifest, context, timing) {
   let body
   try {
     body = JSON.parse(text)
@@ -246,14 +310,28 @@ function parseActionResponse(text, request, manifest, context) {
   if (replica.role !== request.role) {
     fail('TARGET_LIFECYCLE_RESPONSE_MISMATCH', 'response.replica.role')
   }
+  const bounds = timeWindow(context, timing.receivedAt)
+  validateReplicaTimesInWindow(replica, 'response.replica', bounds)
   if (replacing) {
     if (!replica.active || !replica.ready) fail('TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.replica.ready')
     if (replica.instanceId === request.previousInstanceId) {
       fail('TARGET_LIFECYCLE_RESPONSE_MISMATCH', 'response.replica.instanceId')
     }
+    if (body.readyAt !== undefined && replica.readyAt !== undefined && body.readyAt !== replica.readyAt) {
+      fail('TARGET_LIFECYCLE_RESPONSE_MISMATCH', 'response.readyAt')
+    }
     const readyAt = body.readyAt === undefined ? replica.readyAt : body.readyAt
     if (readyAt === undefined) fail('TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.readyAt')
     validateTime(readyAt, body.readyAt === undefined ? 'response.replica.readyAt' : 'response.readyAt')
+    const readyAtMs = checkObservedTime(
+      readyAt,
+      body.readyAt === undefined ? 'response.replica.readyAt' : 'response.readyAt',
+      bounds,
+      timing.requestedAt,
+    )
+    if (replica.startedAt !== undefined && readyAtMs < Date.parse(replica.startedAt)) {
+      fail('TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.readyAt')
+    }
     return {
       replica,
       readyAt,
@@ -272,9 +350,18 @@ function parseActionResponse(text, request, manifest, context) {
   if (exit.signal !== undefined && (typeof exit.signal !== 'string' || !SIGNAL_PATTERN.test(exit.signal))) {
     fail('TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.exit.signal')
   }
+  if (exit.exitedAt !== undefined && replica.exitedAt !== undefined &&
+      exit.exitedAt !== replica.exitedAt) {
+    fail('TARGET_LIFECYCLE_RESPONSE_MISMATCH', 'response.exit.exitedAt')
+  }
   const exitedAt = exit.exitedAt ?? replica.exitedAt
   if (exitedAt === undefined) fail('TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.exit.exitedAt')
-  validateTime(exitedAt, exit.exitedAt === undefined ? 'response.replica.exitedAt' : 'response.exit.exitedAt')
+  const exitedField = exit.exitedAt === undefined ? 'response.replica.exitedAt' : 'response.exit.exitedAt'
+  validateTime(exitedAt, exitedField)
+  checkObservedTime(exitedAt, exitedField, bounds, timing.requestedAt)
+  if (replica.exitedAt !== undefined) {
+    checkObservedTime(replica.exitedAt, 'response.replica.exitedAt', bounds, timing.requestedAt)
+  }
   return {
     exited: true,
     ...(exit.exitCode === undefined ? {} : { exitCode: exit.exitCode }),
@@ -288,6 +375,9 @@ function validateContextMatchesManifest(context, manifest) {
   if (!isPlainObject(context) || context.runId !== manifest.runId ||
       context.deploymentSha !== manifest.deploymentSha) {
     fail('TARGET_LIFECYCLE_CONTEXT_MISMATCH', 'context')
+  }
+  if (context.startedAt !== undefined && !isUtcIso(context.startedAt)) {
+    fail('TARGET_LIFECYCLE_CONTEXT_MISMATCH', 'context.startedAt')
   }
 }
 
@@ -367,9 +457,10 @@ function buildActionRequest(operation, input, context, manifest) {
   fail('TARGET_LIFECYCLE_CONFIG_INVALID', 'operation')
 }
 
-export function createTargetLifecycleBackend({ manifest, secrets, timeoutMs = 15_000 } = {}) {
+export function createTargetLifecycleBackend({ manifest, secrets, timeoutMs = 15_000, clock } = {}) {
   const config = validateManifest(manifest, secrets)
   const defaultTimeout = validateTimeout(timeoutMs, 15_000)
+  const time = normalizeClock(clock)
 
   function requestJson({ method, pathSuffix, body, signal, timeoutMs: callTimeoutMs }) {
     const requestTimeout = validateTimeout(callTimeoutMs, defaultTimeout)
@@ -458,22 +549,25 @@ export function createTargetLifecycleBackend({ manifest, secrets, timeoutMs = 15
       method: 'GET', pathSuffix: TARGET_LIFECYCLE_PATHS.replicas,
       signal, timeoutMs: callTimeoutMs,
     })
+    const receivedAt = time.isoNow()
     if (response.status !== 200) {
       fail('TARGET_LIFECYCLE_REJECTED', 'controller', { status: response.status })
     }
-    return parseReplicaEnvelope(response.text, context, manifest)
+    return parseReplicaEnvelope(response.text, context, manifest, receivedAt)
   }
 
   async function submitAction(request, { context, signal, timeoutMs: callTimeoutMs }) {
     validateContextMatchesManifest(context, manifest)
+    const requestedAt = time.isoNow()
     const response = await requestJson({
       method: 'POST', pathSuffix: TARGET_LIFECYCLE_PATHS.actions,
       body: request, signal, timeoutMs: callTimeoutMs,
     })
+    const receivedAt = time.isoNow()
     if (response.status !== 200) {
       fail('TARGET_LIFECYCLE_REJECTED', 'controller', { status: response.status })
     }
-    return parseActionResponse(response.text, request, manifest, context)
+    return parseActionResponse(response.text, request, manifest, context, { requestedAt, receivedAt })
   }
 
   const backend = {
@@ -517,7 +611,7 @@ export function createTargetLifecycleBackend({ manifest, secrets, timeoutMs = 15
 }
 
 export function createTargetLifecycleController({ manifest, secrets, timeoutMs, ...controllerOptions } = {}) {
-  const backend = createTargetLifecycleBackend({ manifest, secrets, timeoutMs })
+  const backend = createTargetLifecycleBackend({ manifest, secrets, timeoutMs, clock: controllerOptions.clock })
   if (!isPlainObject(controllerOptions.runContext)) {
     fail('TARGET_LIFECYCLE_CONFIG_INVALID', 'runContext')
   }
