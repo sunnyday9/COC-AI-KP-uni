@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { stat } from 'node:fs/promises'
+import https from 'node:https'
 import test from 'node:test'
 import tls from 'node:tls'
 import {
@@ -7,8 +9,8 @@ import {
 } from './target-manifest.mjs'
 import {
   TargetDependencyError, buildTargetDatabaseConfig, buildTargetObjectStorageConfig,
-  collectSecretStrings, createTargetDependencyEnvironment, executeTargetFixtureLifecycle,
-  normalizeTargetSeedPlan, redactSecrets, requestFixtureConfirmation,
+  cleanupTargetObjectStorage, collectSecretStrings, createTargetDependencyEnvironment,
+  executeTargetFixtureLifecycle, normalizeTargetSeedPlan, redactSecrets, requestFixtureConfirmation,
   resolveTargetDependencySecrets, runTargetFixtureLifecycle, runWithTargetDependencyEnvironment,
   seedTargetFixture, validateFixtureConfirmation,
 } from './target-dependencies.mjs'
@@ -343,6 +345,7 @@ test('live database identity mismatch fails closed before seed and runs no write
     seedPlan: SEED_PLAN,
     secretStore: secretStore(manifest),
     fixtureController: async () => confirmation,
+    now: () => new Date('2026-12-18T00:00:00.000Z'),
     createPool: () => pool,
     createStorageClient: () => { storageCalls++; return { send: async () => ({}), destroy() {} } },
   })
@@ -400,6 +403,7 @@ test('non-empty or incomplete schema preflight fails closed without writes', asy
       seedPlan: SEED_PLAN,
       secretStore: secretStore(manifest),
       fixtureController: async () => confirmation,
+      now: () => new Date('2026-12-18T00:00:00.000Z'),
       createPool: () => pool,
       createStorageClient: () => { throw new Error('must not create storage client') },
     })
@@ -546,4 +550,159 @@ test('target lifecycle wrapper rejects loopback manifests before resolving any s
     return true
   })
   assert.equal(resolutions, 0)
+})
+
+test('fixture confirmation timestamp must fall inside the run request/receive window before any client opens', async () => {
+  const manifest = baseManifest()
+  const run = async ({ confirmedAt, receiveAt, useConfirmObject = false }) => {
+    let current = new Date('2026-12-19T00:00:00.000Z')
+    let opened = 0
+    let storageOpened = 0
+    const now = () => new Date(current)
+    const controller = async () => {
+      if (receiveAt !== undefined) current = new Date(receiveAt)
+      return confirmationFor(manifest, { confirmedAt })
+    }
+    const proof = await executeTargetFixtureLifecycle({
+      manifest,
+      seedPlan: SEED_PLAN,
+      secretStore: secretStore(manifest),
+      fixtureController: useConfirmObject ? { confirm: controller } : controller,
+      now,
+      createPool: () => {
+        opened++
+        return { query: async () => { throw new Error('probe stop') }, end: async () => {} }
+      },
+      createStorageClient: () => {
+        storageOpened++
+        return { send: async () => ({}), destroy() {} }
+      },
+    })
+    return { proof, opened, storageOpened }
+  }
+
+  for (const confirmedAt of [
+    '1999-01-01T00:00:00.000Z',
+    '2099-01-01T00:00:00.000Z',
+    '2026-12-18T23:59:59.999Z',
+    '2026-12-19T00:00:05.001Z',
+  ]) {
+    const result = await run({ confirmedAt, receiveAt: '2026-12-19T00:00:05.000Z' })
+    assert.equal(result.proof.status, 'failed')
+    assert.equal(result.proof.error.stage, 'confirmation')
+    assert.equal(result.proof.error.code, 'FIXTURE_CONFIRMATION_MISMATCH')
+    assert.equal(result.proof.error.field, 'confirmation.confirmedAt')
+    assert.equal(result.proof.fixture, null)
+    assert.equal(result.proof.cleanup.triggered, false)
+    assert.equal(result.proof.cleanup.reason, 'no-write-started')
+    assert.equal(result.opened, 0)
+    assert.equal(result.storageOpened, 0)
+  }
+
+  for (const confirmedAt of ['2026-12-19T00:00:00.000Z', '2026-12-19T00:00:05.000Z']) {
+    const result = await run({ confirmedAt, receiveAt: '2026-12-19T00:00:05.000Z' })
+    assert.equal(result.proof.error.stage, 'probe')
+    assert.equal(result.opened, 1)
+    assert.equal(result.storageOpened, 0)
+  }
+  const fixedClock = await run({ confirmedAt: '2026-12-19T00:00:00.000Z' })
+  assert.equal(fixedClock.proof.error.stage, 'probe')
+  assert.equal(fixedClock.opened, 1)
+  const viaConfirmObject = await run({
+    confirmedAt: '2026-12-19T00:00:05.000Z',
+    receiveAt: '2026-12-19T00:00:05.000Z',
+    useConfirmObject: true,
+  })
+  assert.equal(viaConfirmObject.proof.error.stage, 'probe')
+  assert.equal(viaConfirmObject.opened, 1)
+})
+
+test('scoped object cleanup validates every listed key before deleting and stays idempotent', async () => {
+  const manifest = baseManifest()
+  const confirmation = confirmationFor(manifest)
+  const storage = buildTargetObjectStorageConfig(manifest.objectStorage, {
+    accessKeyId: 'AKIAFIXTURE126', secretAccessKey: 's3-fixture-secret-126',
+  })
+  const prefix = manifest.cleanup.objectPrefix
+  let bucketKeys = [`${prefix}mine`, `${prefix}second`, 'another-run/retain']
+  let misbehave = true
+  const deleteBatches = []
+  const client = {
+    async send(command) {
+      const name = command.constructor.name
+      if (name === 'HeadBucketCommand') {
+        return {
+          $metadata: {
+            httpStatusCode: 200,
+            httpHeaders: { 'x-amz-bucket-region': manifest.objectStorage.region },
+          },
+        }
+      }
+      if (name === 'ListObjectsV2Command') {
+        const input = command.input ?? {}
+        const listPrefix = input.Prefix ?? ''
+        const matching = misbehave || listPrefix === ''
+          ? bucketKeys
+          : bucketKeys.filter((key) => key.startsWith(listPrefix))
+        const start = input.ContinuationToken === undefined ? 0 : Number(input.ContinuationToken)
+        const page = matching.slice(start, start + 2)
+        const next = start + 2 < matching.length ? String(start + 2) : undefined
+        return {
+          Contents: page.map((Key) => ({ Key })),
+          IsTruncated: next !== undefined,
+          ...(next === undefined ? {} : { NextContinuationToken: next }),
+        }
+      }
+      if (name === 'DeleteObjectsCommand') {
+        const keys = (command.input?.Delete?.Objects ?? []).map((entry) => entry.Key)
+        deleteBatches.push(keys)
+        bucketKeys = bucketKeys.filter((key) => !keys.includes(key))
+        return { Deleted: keys.map((Key) => ({ Key })) }
+      }
+      throw new Error('unexpected storage command ' + name)
+    },
+  }
+  const originalRequest = https.request
+  https.request = (options, callback) => {
+    const req = new EventEmitter()
+    req.end = () => {
+      const res = new EventEmitter()
+      res.statusCode = 403
+      res.resume = () => {}
+      callback(res)
+      process.nextTick(() => res.emit('end'))
+    }
+    req.destroy = () => {}
+    return req
+  }
+  try {
+    await assert.rejects(cleanupTargetObjectStorage(client, storage, confirmation), (error) => {
+      assert.ok(error instanceof TargetDependencyError)
+      assert.equal(error.code, 'OBJECT_STORAGE_CLEANUP_FAILED')
+      assert.equal(error.field, 'objectStorage.objectPrefix')
+      return true
+    })
+    assert.equal(deleteBatches.length, 0)
+    assert.deepEqual(bucketKeys, [`${prefix}mine`, `${prefix}second`, 'another-run/retain'])
+
+    misbehave = false
+    const cleaned = await cleanupTargetObjectStorage(client, storage, confirmation)
+    assert.equal(cleaned.prefix, prefix)
+    assert.equal(cleaned.deleted, 2)
+    assert.equal(cleaned.prefixRemaining, 0)
+    assert.equal(cleaned.objectsOutsidePrefix, 1)
+    assert.equal(cleaned.complete, true)
+    assert.deepEqual(cleaned.retained, ['Objects outside cleanup.objectPrefix were retained and not deleted.'])
+    assert.equal(deleteBatches.length, 1)
+    assert.ok(deleteBatches.flat().every((key) => key.startsWith(prefix)))
+
+    const repeated = await cleanupTargetObjectStorage(client, storage, confirmation)
+    assert.equal(repeated.deleted, 0)
+    assert.equal(repeated.prefixRemaining, 0)
+    assert.equal(repeated.objectsOutsidePrefix, 1)
+    assert.equal(repeated.complete, true)
+    assert.equal(deleteBatches.length, 1)
+  } finally {
+    https.request = originalRequest
+  }
 })

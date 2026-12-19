@@ -296,7 +296,7 @@ export function buildTargetObjectStorageConfig(objectStorage, secrets) {
   }
 }
 
-export function validateFixtureConfirmation(manifest, confirmation) {
+export function validateFixtureConfirmation(manifest, confirmation, window = {}) {
   if (manifest?.boundary?.environment !== 'staging' || manifest.boundary.production !== false ||
       manifest.boundary.dedicated !== true) {
     fail('NON_STAGING_BOUNDARY', 'manifest.boundary')
@@ -323,8 +323,16 @@ export function validateFixtureConfirmation(manifest, confirmation) {
   expectBoolean(confirmation.boundary.production, 'confirmation.boundary.production', false)
   expectBoolean(confirmation.boundary.dedicated, 'confirmation.boundary.dedicated', true)
   expectString(confirmation.fixtureId, 'confirmation.fixtureId', ID_PATTERN)
-  if (typeof confirmation.confirmedAt !== 'string' || Number.isNaN(Date.parse(confirmation.confirmedAt))) {
-    fail('INVALID_VALUE', 'confirmation.confirmedAt')
+  const confirmedAtMs = typeof confirmation.confirmedAt === 'string'
+    ? Date.parse(confirmation.confirmedAt) : NaN
+  if (Number.isNaN(confirmedAtMs)) fail('INVALID_VALUE', 'confirmation.confirmedAt')
+  const requestedAtMs = typeof window?.requestedAt === 'string' ? Date.parse(window.requestedAt) : NaN
+  const receivedAtMs = typeof window?.receivedAt === 'string' ? Date.parse(window.receivedAt) : NaN
+  if (window?.requestedAt !== undefined || window?.receivedAt !== undefined) {
+    if (Number.isNaN(requestedAtMs) || Number.isNaN(receivedAtMs) || requestedAtMs > receivedAtMs ||
+        confirmedAtMs < requestedAtMs || confirmedAtMs > receivedAtMs) {
+      fail('FIXTURE_CONFIRMATION_MISMATCH', 'confirmation.confirmedAt')
+    }
   }
 
   checkObject(confirmation.database, 'confirmation.database',
@@ -847,6 +855,9 @@ export async function cleanupTargetObjectStorage(client, storage, confirmation) 
     if (error instanceof TargetDependencyError) throw error
     fail('OBJECT_STORAGE_CLEANUP_FAILED', 'objectStorage')
   }
+  if (keys.some((key) => !key.startsWith(prefix))) {
+    fail('OBJECT_STORAGE_CLEANUP_FAILED', 'objectStorage.objectPrefix')
+  }
   let deleted = 0
   try {
     for (let index = 0; index < keys.length; index += 1000) {
@@ -1064,6 +1075,7 @@ export async function executeTargetFixtureLifecycle(options) {
     secrets = await resolveTargetDependencySecrets({ manifest, secretStore })
     secretStrings = collectSecretStrings(secrets)
     stage = 'confirmation'
+    const confirmationRequestedAt = now().toISOString()
     let rawConfirmation
     if (typeof fixtureController === 'function') {
       rawConfirmation = await fixtureController({
@@ -1080,8 +1092,11 @@ export async function executeTargetFixtureLifecycle(options) {
     } else {
       rawConfirmation = await requestConfirmation({ manifest: sealedManifest, manifestHash: computed, secrets })
     }
+    const confirmationReceivedAt = now().toISOString()
     checkAborted(signal, 'confirmation')
-    confirmation = validateFixtureConfirmation(sealedManifest, rawConfirmation)
+    confirmation = validateFixtureConfirmation(sealedManifest, rawConfirmation, {
+      requestedAt: confirmationRequestedAt, receivedAt: confirmationReceivedAt,
+    })
     proof.fixture = describeConfirmation(confirmation)
     stage = 'config'
     const databaseConfig = buildTargetDatabaseConfig(manifest.database, secrets.database)
