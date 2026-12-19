@@ -332,6 +332,7 @@ function expectedReplicaList(replicas, deploymentSha) {
     byReplica.set(replicaId, {
       replicaId, role: replica.role, revision, memoryBytes, cpuMillis,
       instances: new Set([instanceId]), currentInstanceId: instanceId,
+      instanceExitedAtMs: new Map(),
     })
   })
   return byReplica
@@ -709,7 +710,7 @@ function processSampleAggregate(replica, samples, minSustainedGrowthMs) {
   }
 }
 
-function replacementSummary(replica, replacement, processSamples) {
+function replacementSummary(replica, replacement, processSamples, phases, maxSampleGapMs) {
   const times = {
     requestedAtMs: Date.parse(replacement.requestedAt),
     exitedAtMs: replacement.exitedAt === undefined ? null : Date.parse(replacement.exitedAt),
@@ -723,6 +724,22 @@ function replacementSummary(replica, replacement, processSamples) {
   const after = processSamples.filter((sample) =>
     sample.replicaId === replacement.replicaId && sample.instanceId === replacement.nextInstanceId &&
     Date.parse(sample.at) >= afterBoundary).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+  const afterPhaseCoverage = {}
+  let afterCoverageComplete = true
+  if (times.readyAtMs !== null) {
+    for (const phase of REQUIRED_REFERENCE_PHASES) {
+      const window = phases.get(phase)
+      if (!window || (window.endedAtMs !== null && window.endedAtMs <= times.readyAtMs)) continue
+      const startedAtMs = Math.max(window.startedAtMs, times.readyAtMs)
+      const coverage = coverageFor(
+        after.filter((sample) => sample.phase === phase),
+        { startedAtMs, endedAtMs: window.endedAtMs },
+        maxSampleGapMs,
+      )
+      afterPhaseCoverage[phase] = coverage
+      if (!coverage.complete) afterCoverageComplete = false
+    }
+  }
   const aggregate = (samples) => ({
     sampleCount: samples.length,
     firstAt: samples.length ? samples[0].at : null,
@@ -737,6 +754,7 @@ function replacementSummary(replica, replacement, processSamples) {
   if (replacement.readyAt === undefined) missing.push('readyAt')
   if (!before.length) missing.push('before_samples')
   if (!after.length) missing.push('after_samples')
+  if (times.readyAtMs !== null && !afterCoverageComplete) missing.push('after_coverage')
   let outcomeClass = 'unknown'
   if (replacement.outcome !== undefined) {
     if (SUCCESS_OUTCOMES.has(replacement.outcome)) outcomeClass = 'succeeded'
@@ -768,6 +786,7 @@ function replacementSummary(replica, replacement, processSamples) {
     attributed: replacement.failureCode !== undefined || replacement.hasEvidence === true,
     before: aggregate(before),
     after: aggregate(after),
+    afterPhaseCoverage,
     missing,
   }
 }
@@ -874,17 +893,20 @@ export class TelemetryCollector {
     const time = parseIsoUtc(input.at, 'at')
     if (time.ms < this.startedAtMs) fail('SAMPLE_BEFORE_RUN', 'at')
     expectString(input.replicaId, 'replicaId', ID_PATTERN)
+    let processReplica = null
+    let processInstanceId = null
     if (source === 'process') {
       if (!PROCESS_ROLES.includes(input.role)) fail('INVALID_ROLE', 'role')
       const replica = this.replicas.get(input.replicaId)
       if (!replica) fail('UNKNOWN_REPLICA', 'replicaId')
       if (replica.role !== input.role) fail('ROLE_MISMATCH', 'role')
-      expectString(input.instanceId, 'instanceId', ID_PATTERN)
+      processInstanceId = expectString(input.instanceId, 'instanceId', ID_PATTERN)
       if (!replica.instances.has(input.instanceId)) fail('UNKNOWN_INSTANCE', 'instanceId')
       expectString(input.revision, 'revision', SHA_PATTERN)
       if (input.revision !== this.deploymentSha || input.revision !== replica.revision) {
         fail('REVISION_MISMATCH', 'revision')
       }
+      processReplica = replica
     } else {
       const expectedRole = SHARED_ROLES[source]
       if (input.role !== expectedRole) fail('ROLE_MISMATCH', 'role')
@@ -898,6 +920,10 @@ export class TelemetryCollector {
     if (!window) fail('UNKNOWN_PHASE_WINDOW', 'phase')
     if (time.ms < window.startedAtMs) fail('SAMPLE_BEFORE_PHASE', 'at')
     if (window.endedAtMs !== null && time.ms > window.endedAtMs) fail('SAMPLE_AFTER_PHASE', 'at')
+    if (processReplica) {
+      const exitedAtMs = processReplica.instanceExitedAtMs.get(processInstanceId)
+      if (exitedAtMs !== undefined && time.ms > exitedAtMs) fail('SAMPLE_AFTER_INSTANCE_EXIT', 'at')
+    }
     const sinceStartMs = time.ms - this.startedAtMs
     if (input.sinceStartMs !== undefined) {
       const declared = expectFinite(input.sinceStartMs, 'sinceStartMs')
@@ -1028,6 +1054,9 @@ export class TelemetryCollector {
       return { duplicate: true, replacement: existing }
     }
     const replica = this.replicas.get(replacement.replicaId)
+    if (replacement.exitedAt !== undefined) {
+      replica.instanceExitedAtMs.set(replacement.previousInstanceId, Date.parse(replacement.exitedAt))
+    }
     replica.instances.add(replacement.nextInstanceId)
     replica.currentInstanceId = replacement.nextInstanceId
     this.replacements.push(replacement)
@@ -1059,7 +1088,10 @@ export class TelemetryCollector {
     })
     const snapshot = {
       replicas: new Map([...this.replicas].map(([replicaId, replica]) => [
-        replicaId, { instances: new Set(replica.instances), currentInstanceId: replica.currentInstanceId },
+        replicaId, {
+          instances: new Set(replica.instances), currentInstanceId: replica.currentInstanceId,
+          instanceExitedAtMs: new Map(replica.instanceExitedAtMs),
+        },
       ])),
       samplesLength: this.samples.length,
       sampleKeys: new Map(this.sampleKeys),
@@ -1088,6 +1120,7 @@ export class TelemetryCollector {
         const replica = this.replicas.get(replicaId)
         replica.instances = state.instances
         replica.currentInstanceId = state.currentInstanceId
+        replica.instanceExitedAtMs = state.instanceExitedAtMs
       }
       this.samples.length = snapshot.samplesLength
       this.sampleKeys = snapshot.sampleKeys
@@ -1115,7 +1148,12 @@ export class TelemetryCollector {
       }]]
     }))
 
-    const processSamples = sortedSamples.filter((sample) => sample.source === 'process')
+    const processSamples = sortedSamples.filter((sample) => {
+      if (sample.source !== 'process') return false
+      const replica = this.replicas.get(sample.replicaId)
+      const exitedAtMs = replica?.instanceExitedAtMs.get(sample.instanceId)
+      return exitedAtMs === undefined || Date.parse(sample.at) <= exitedAtMs
+    })
     const perReplica = []
     for (const replica of this.replicas.values()) {
       const samples = processSamples.filter((sample) => sample.replicaId === replica.replicaId)
@@ -1345,7 +1383,7 @@ export class TelemetryCollector {
 
     const replacements = this.replacements.map((replacement) => {
       const replica = this.replicas.get(replacement.replicaId)
-      const summary = replacementSummary(replica, replacement, processSamples)
+      const summary = replacementSummary(replica, replacement, processSamples, this.phases, this.maxSampleGapMs)
       for (const field of summary.missing) {
         missing.push({ code: 'REPLACEMENT_EVIDENCE_MISSING', actionId: replacement.actionId, field })
       }

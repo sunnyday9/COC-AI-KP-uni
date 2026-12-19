@@ -118,11 +118,20 @@ export function createGatewayResolver(replicas, { deploymentSha } = {}) {
     }
   }
 
+  function safeOrigin(value) {
+    if (typeof value !== 'string' || !value) return null
+    try {
+      return canonicalGatewayOrigin(value)
+    } catch {
+      return null
+    }
+  }
+
   function unmeasured(origin, code, field = null) {
     return {
       status: 'unmeasured',
       code,
-      origin: typeof origin === 'string' ? origin.slice(0, 2048) : null,
+      origin: safeOrigin(origin),
       replicaId: null,
       instanceId: null,
       role: 'gateway',
@@ -136,7 +145,7 @@ export function createGatewayResolver(replicas, { deploymentSha } = {}) {
     try {
       origin = canonicalGatewayOrigin(value)
     } catch {
-      return unmeasured(value, 'INVALID_ORIGIN')
+      return unmeasured(null, 'INVALID_ORIGIN')
     }
     const matches = byOrigin.get(origin) ?? []
     if (!matches.length) return unmeasured(origin, 'ORIGIN_NOT_FOUND')
@@ -174,7 +183,30 @@ export function recordGatewayConnection({
     fail('INVALID_RESOLVER', 'resolver')
   }
   const result = resolver.resolveOrigin(origin)
-  if (result.status !== 'resolved') return result
+  if (result?.status !== 'resolved') {
+    if (result?.status !== 'unmeasured') fail('INVALID_RESOLVER', 'resolver')
+    let safeOrigin = null
+    if (typeof result.origin === 'string' && result.origin) {
+      try {
+        safeOrigin = canonicalGatewayOrigin(result.origin)
+      } catch {
+        safeOrigin = null
+      }
+    }
+    return {
+      status: 'unmeasured',
+      code: typeof result.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(result.code)
+        ? result.code : 'INVALID_ORIGIN',
+      origin: safeOrigin,
+      replicaId: null,
+      instanceId: null,
+      role: 'gateway',
+      ...(typeof result.revision === 'string' && SHA_PATTERN.test(result.revision)
+        ? { revision: result.revision } : {}),
+      ...(typeof result.field === 'string' && /^[A-Za-z0-9_.]{1,64}$/.test(result.field)
+        ? { field: result.field } : {}),
+    }
+  }
   const base = {
     status: 'passed',
     origin: result.origin,
@@ -378,7 +410,9 @@ export function createGatewayPlacementPlanner({ gatewayIds, policy = DEFAULT_PLA
         rejected,
       }
     }
-    if (allowSameGatewayPeer && effectiveRoomId !== null && peers.size > 0) {
+    const activeDrain = drainingSet.size > 0 &&
+      [...drainingSet].every((gateway) => statuses.get(gateway) === 'draining')
+    if (allowSameGatewayPeer && effectiveRoomId !== null && peers.size > 0 && activeDrain) {
       for (const gateway of candidates) {
         if (!peers.has(gateway) || drainingSet.has(gateway) || statuses.get(gateway) !== 'ready') continue
         if (!canSubscribe(gateway, effectiveRoomId)) continue

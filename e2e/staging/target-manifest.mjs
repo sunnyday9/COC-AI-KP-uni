@@ -96,15 +96,80 @@ function checkSecretRef(value, field) {
   return value
 }
 
+function parseIpv6Groups(host) {
+  let canonical
+  try {
+    canonical = new URL(`https://[${host}]`).hostname.slice(1, -1)
+  } catch {
+    return null
+  }
+  const halves = canonical.split('::')
+  if (halves.length > 2) return null
+  let parts
+  if (halves.length === 1) {
+    parts = halves[0] ? halves[0].split(':') : []
+    if (parts.length !== 8) return null
+  } else {
+    const left = halves[0] ? halves[0].split(':') : []
+    const right = halves[1] ? halves[1].split(':') : []
+    const missing = 8 - left.length - right.length
+    if (missing < 1) return null
+    parts = [...left, ...Array(missing).fill('0'), ...right]
+  }
+  const groups = parts.map((part) => parseInt(part, 16))
+  return groups.every((group) => Number.isInteger(group) && group >= 0 && group <= 0xffff) ? groups : null
+}
+
+function isLocalhostHostname(host) {
+  return host === 'localhost' || host.endsWith('.localhost') ||
+    host === 'localhost.localdomain' || host.endsWith('.localhost.localdomain')
+}
+
+function isLoopbackOrTransitionIpv6(groups) {
+  const [g0, g1, g2, g3, g4, g5, g6, g7] = groups
+  if (g0 === 0x0064 && g1 === 0xff9b) return true
+  if (g0 === 0x2002) return true
+  if (g0 === 0x2001 && g1 === 0) return true
+  if (g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0xffff && g5 === 0) return true
+  const lowFiveZero = g0 === 0 && g1 === 0 && g2 === 0 && g3 === 0 && g4 === 0
+  if (lowFiveZero && g5 === 0) {
+    if (g6 === 0 && (g7 === 0 || g7 === 1)) return true
+    if ((g6 & 0xff00) === 0x7f00) return true
+  }
+  if (lowFiveZero && g5 === 0xffff) {
+    return (g6 & 0xff00) === 0x7f00 || (g6 === 0 && g7 === 0)
+  }
+  return false
+}
+
 function isLoopbackHost(hostname) {
-  const host = String(hostname).toLowerCase().replace(/^\[|\]$/g, '')
-  return host === 'localhost' || host.endsWith('.localhost') || host.startsWith('127.') ||
-    host === '0.0.0.0' || host === '::1' || host === '::' || host.startsWith('::ffff:127.')
+  let host = String(hostname).toLowerCase()
+  if (host.startsWith('[') && host.endsWith(']')) host = host.slice(1, -1)
+  host = host.replace(/\.+$/, '')
+  if (!host) return false
+  if (isLocalhostHostname(host)) return true
+  if (host.includes(':')) {
+    const groups = parseIpv6Groups(host)
+    return groups !== null && isLoopbackOrTransitionIpv6(groups)
+  }
+  let canonical = host
+  try {
+    canonical = new URL('https://' + host).hostname.toLowerCase().replace(/\.+$/, '')
+  } catch {
+    return false
+  }
+  if (isLocalhostHostname(canonical)) return true
+  const octets = canonical.split('.')
+  if (octets.length !== 4 || !octets.every((part) => /^\d{1,3}$/.test(part))) return false
+  const numbers = octets.map(Number)
+  if (numbers.some((value) => value > 255)) return false
+  return numbers[0] === 127 || numbers.every((value) => value === 0)
 }
 
 function checkHost(value, field) {
-  if (typeof value !== 'string' || !HOST_PATTERN.test(value)) fail('INVALID_VALUE', field)
+  if (typeof value !== 'string') fail('INVALID_VALUE', field)
   if (isLoopbackHost(value)) fail('LOOPBACK_TARGET', field)
+  if (!HOST_PATTERN.test(value)) fail('INVALID_VALUE', field)
   return value
 }
 

@@ -247,13 +247,44 @@ function phaseCoverageReasons(coverage, label) {
   return reasons
 }
 
-export function telemetryScorecard(telemetry, { scope = {} } = {}) {
+function validBindingRunId(value) {
+  return typeof value === 'string' && GATEWAY_ID_PATTERN.test(value)
+}
+
+function validBindingSha(value) {
+  return typeof value === 'string' && /^[0-9a-f]{40}$/.test(value) && !/^0{40}$/.test(value)
+}
+
+export function telemetryScorecard(telemetry, options = {}) {
   if (!telemetry || typeof telemetry !== 'object' || telemetry.schemaVersion !== 1) {
     const missing = { status: 'unmeasured', reasons: ['telemetry_missing'] }
     return {
       status: 'unmeasured',
       saturation: missing, replacements: missing, postgresHost: missing,
       objectStorage: missing, generator: missing, missing: [],
+    }
+  }
+  const explicitScope = options !== null && typeof options === 'object' && Object.hasOwn(options, 'scope')
+  const scope = explicitScope ? options.scope : null
+  const bindingReasons = []
+  const telemetryBindingValid = validBindingRunId(telemetry.runId) &&
+    validBindingSha(telemetry.deploymentSha)
+  if (!telemetryBindingValid) bindingReasons.push('telemetry_binding_missing')
+  if (explicitScope) {
+    if (!scope || typeof scope !== 'object' || Array.isArray(scope) ||
+        !validBindingRunId(scope.runId) || !validBindingSha(scope.deploymentSha)) {
+      bindingReasons.push('telemetry_scope_binding_missing')
+    } else if (telemetryBindingValid) {
+      if (scope.runId !== telemetry.runId) bindingReasons.push('telemetry_run_mismatch')
+      if (scope.deploymentSha !== telemetry.deploymentSha) bindingReasons.push('telemetry_deployment_sha_mismatch')
+    }
+  }
+  if (bindingReasons.length) {
+    const unmeasured = () => ({ status: 'unmeasured', reasons: [...bindingReasons] })
+    return {
+      status: 'unmeasured',
+      saturation: unmeasured(), replacements: unmeasured(), postgresHost: unmeasured(),
+      objectStorage: unmeasured(), generator: unmeasured(), missing: [],
     }
   }
 
@@ -335,6 +366,11 @@ export function telemetryScorecard(telemetry, { scope = {} } = {}) {
   if (!records.length) replacementReasons.push('replacement_records_missing')
   for (const record of records) {
     const label = record.actionId ?? '<unknown>'
+    if (!validBindingRunId(record.runId) || !validBindingSha(record.deploymentSha)) {
+      replacementReasons.push(`${label}:binding_missing`)
+    } else if (record.runId !== telemetry.runId || record.deploymentSha !== telemetry.deploymentSha) {
+      replacementReasons.push(`${label}:binding_mismatch`)
+    }
     if (record.outcomeClass === 'failed') {
       replacementMisses.push(`${label}:replacement_failed`)
       if (record.missing?.includes('failure_attribution')) {
@@ -484,8 +520,12 @@ const GATEWAY_TELEMETRY_REQUIRED_PHASES = ['warmup', 'paced', 'recovery']
 const GATEWAY_LIFECYCLE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const GATEWAY_SHA_PATTERN = /^[0-9a-f]{40}$/
 const GATEWAY_UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/
+const GATEWAY_BINDING_REASONS = new Set([
+  'gateway_telemetry_schema_invalid', 'gateway_telemetry_run_missing', 'gateway_telemetry_run_mismatch',
+  'gateway_telemetry_revision_missing', 'gateway_telemetry_revision_mismatch',
+])
 
-function validateGatewayTelemetry(input, expectedSet, deploymentSha) {
+function validateGatewayTelemetry(input, expectedSet, { deploymentSha, runId } = {}) {
   const unmeasured = []
   const misses = []
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -498,15 +538,24 @@ function validateGatewayTelemetry(input, expectedSet, deploymentSha) {
   if (input.schemaVersion !== 1 || !Array.isArray(input.samples)) {
     return { status: 'unmeasured', reasons: ['gateway_telemetry_schema_invalid'], misses, observed: null }
   }
-  if (input.runId !== undefined && (typeof input.runId !== 'string' || !GATEWAY_LIFECYCLE_ID_PATTERN.test(input.runId))) {
+  if (input.runId !== undefined && !validBindingRunId(input.runId)) {
     return { status: 'unmeasured', reasons: ['gateway_telemetry_schema_invalid'], misses, observed: null }
   }
-  if (input.deploymentSha !== undefined &&
-      (typeof input.deploymentSha !== 'string' || !GATEWAY_SHA_PATTERN.test(input.deploymentSha))) {
+  if (input.deploymentSha !== undefined && !validBindingSha(input.deploymentSha)) {
     return { status: 'unmeasured', reasons: ['gateway_telemetry_schema_invalid'], misses, observed: null }
   }
-  if (deploymentSha !== undefined && typeof deploymentSha === 'string' &&
-      input.deploymentSha !== undefined && input.deploymentSha !== deploymentSha) {
+  if (runId !== undefined) {
+    if (input.runId === undefined) {
+      return { status: 'unmeasured', reasons: ['gateway_telemetry_run_missing'], misses, observed: null }
+    }
+    if (input.runId !== runId) {
+      return { status: 'unmeasured', reasons: ['gateway_telemetry_run_mismatch'], misses, observed: null }
+    }
+  }
+  if (deploymentSha !== undefined && input.deploymentSha === undefined) {
+    return { status: 'unmeasured', reasons: ['gateway_telemetry_revision_missing'], misses, observed: null }
+  }
+  if (deploymentSha !== undefined && input.deploymentSha !== deploymentSha) {
     return { status: 'unmeasured', reasons: ['gateway_telemetry_revision_mismatch'], misses, observed: null }
   }
   if (!input.samples.length) return { status: 'unmeasured', reasons: ['gateway_telemetry_empty'], misses, observed: null }
@@ -583,9 +632,14 @@ function validateGatewayTelemetry(input, expectedSet, deploymentSha) {
 
 export function gatewayOccupancyScorecard({
   samples, expectedGatewayIds, gatewayTelemetry, requiredCrossGatewayMultiplayerRooms,
-  policy, deploymentSha,
+  policy, deploymentSha, runId, requireBinding = false,
 } = {}) {
   const setupReasons = []
+  const bindingExpected = requireBinding === true || runId !== undefined ||
+    deploymentSha !== undefined || gatewayTelemetry !== undefined
+  if (bindingExpected && (!validBindingRunId(runId) || !validBindingSha(deploymentSha))) {
+    setupReasons.push('gateway_scope_binding_missing')
+  }
   let validPolicy = null
   try {
     validPolicy = validatePlacementPolicy(policy ?? undefined)
@@ -634,7 +688,15 @@ export function gatewayOccupancyScorecard({
       peakByGateway.set(gateway.gateway, previous === null ? gateway.rooms : Math.max(previous, gateway.rooms))
     }
   }
+  const sustained = setupReasons.length
+    ? { status: 'unmeasured', reasons: [...setupReasons], observed: null }
+    : validateGatewayTelemetry(gatewayTelemetry, expectedSet, { deploymentSha, runId })
   const sampleReasons = [...setupReasons]
+  if (sustained.status === 'unmeasured' && Array.isArray(sustained.reasons)) {
+    for (const reason of sustained.reasons) {
+      if (GATEWAY_BINDING_REASONS.has(reason)) sampleReasons.push(reason)
+    }
+  }
   for (const [replicaId, peak] of peakByGateway) {
     if (peak === null) sampleReasons.push(`sampled_gateway_missing:${replicaId}`)
   }
@@ -666,9 +728,6 @@ export function gatewayOccupancyScorecard({
     observedPeak: peakRoomSubscriptions,
   })
 
-  const sustained = setupReasons.length
-    ? { status: 'unmeasured', reasons: [...setupReasons], observed: null }
-    : validateGatewayTelemetry(gatewayTelemetry, expectedSet, deploymentSha)
   return {
     status: combineStatus([crossCheck.status, capCheck.status, sustained.status]),
     expectedGateways: expected,
@@ -748,6 +807,8 @@ export function referenceScorecard({
       requiredCrossGatewayMultiplayerRooms: scope.requiredCrossGatewayMultiplayerRooms,
       policy: scope.placementPolicy,
       deploymentSha: scope.deploymentSha,
+      runId: scope.runId,
+      requireBinding: true,
     })
     : null
   const gatewayChecks = gatewayPlacement

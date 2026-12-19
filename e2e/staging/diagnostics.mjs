@@ -50,6 +50,7 @@ const UNCLASSIFIED_REASONS = new Set([
   'lifecycle_correlation_mismatch', 'gateway_identity_missing', 'worker_identity_missing',
   'action_not_found', 'request_not_found',
   'instance_not_found', 'connection_not_found', 'ambiguous', 'missing_correlation',
+  'causal_time_order_mismatch',
 ])
 const CANCELLED_CODES = new Set([
   'ABORT_ERR', 'LIFECYCLE_ABORTED', 'ABORTED', 'ERR_CANCELED', 'ERR_ABORTED', 'TARGET_LIFECYCLE_ABORTED',
@@ -83,7 +84,9 @@ const UNCLASSIFIED_ROW_FIELDS = new Set([
 const CLIENT_CLOSED_SUMMARY_FIELDS = new Set([
   'total', 'classified', 'classifiedCounts', 'unclassified', 'unclassifiedRows', 'rows',
 ])
-const TIMELINE_SUMMARY_FIELDS = new Set(['events', 'bindingVerified', 'status', 'timelineIds'])
+const TIMELINE_SUMMARY_FIELDS = new Set([
+  'events', 'bindingVerified', 'status', 'timelineIds', 'clientClosedIds', 'setupFailures',
+])
 
 export class DiagnosticsError extends Error {
   constructor(code, { field = null, causeCode = null } = {}) {
@@ -385,6 +388,80 @@ function lifecycleRecordMatchesRow(record, row) {
   return true
 }
 
+function parseEventTime(value) {
+  if (typeof value !== 'string') return null
+  const valueMs = Date.parse(value)
+  return Number.isFinite(valueMs) ? valueMs : null
+}
+
+function hasCompetingClientClosed(evidence, selected) {
+  return evidence.timelineRecords.some((candidate) => {
+    if (candidate.event !== 'client_closed' || candidate.timelineId === selected.timelineId) return false
+    if (selected.connectionId !== undefined && candidate.connectionId === selected.connectionId) return true
+    return selected.clientId !== undefined && candidate.clientId === selected.clientId &&
+      (selected.connectionId === undefined || candidate.connectionId === undefined)
+  })
+}
+
+function verifyCausalTimeOrder(event, record, actionId, evidence, classification) {
+  const requestedAtMs = parseEventTime(record.requestedAt)
+  const exitedAtMs = parseEventTime(record.exitedAt)
+  const actionAtMs = parseEventTime(event.at)
+  if (requestedAtMs === null || exitedAtMs === null || actionAtMs === null || exitedAtMs < requestedAtMs) {
+    return { ok: false, reason: 'causal_time_order_mismatch' }
+  }
+  let closeEvents
+  if (event.event === 'client_closed') {
+    closeEvents = evidence.timelineRecords.filter((candidate) =>
+      candidate.event === 'client_closed' && candidate.actionId === actionId)
+    if (!closeEvents.includes(event)) closeEvents.push(event)
+  } else {
+    closeEvents = evidence.timelineRecords.filter((candidate) =>
+      candidate.event === 'client_closed' && candidate.actionId === actionId)
+  }
+  if (closeEvents.length === 0) return { ok: false, reason: 'causal_time_order_mismatch' }
+  const closeTimes = closeEvents.map((candidate) => parseEventTime(candidate.at))
+  if (closeTimes.some((time) => time === null)) return { ok: false, reason: 'causal_time_order_mismatch' }
+  const connections = new Set()
+  for (const close of closeEvents) {
+    if (close.connectionId !== undefined) {
+      if (connections.has(close.connectionId)) return { ok: false, reason: 'ambiguous' }
+      connections.add(close.connectionId)
+    }
+    if (hasCompetingClientClosed(evidence, close)) return { ok: false, reason: 'ambiguous' }
+  }
+  const earliestCloseMs = Math.min(...closeTimes)
+  const latestCloseMs = Math.max(...closeTimes)
+  for (const closeAtMs of closeTimes) {
+    if (closeAtMs < requestedAtMs || closeAtMs > exitedAtMs) {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+  }
+  const actionPrefix = classification === 'gateway_drain' ? 'gateway_drain' : 'worker_stop'
+  const actionEvents = evidence.timelineRecords.filter((candidate) =>
+    candidate.actionId === actionId &&
+    (candidate.event === `${actionPrefix}_requested` || candidate.event === `${actionPrefix}_completed`))
+  let latestRequestMs = null
+  let earliestCompletionMs = null
+  for (const actionEvent of actionEvents) {
+    const actionTimeMs = parseEventTime(actionEvent.at)
+    if (actionTimeMs === null || actionTimeMs < requestedAtMs || actionTimeMs > exitedAtMs) {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+    if (actionEvent.event === `${actionPrefix}_requested`) {
+      if (actionTimeMs > earliestCloseMs) return { ok: false, reason: 'causal_time_order_mismatch' }
+      latestRequestMs = latestRequestMs === null ? actionTimeMs : Math.max(latestRequestMs, actionTimeMs)
+    } else {
+      if (actionTimeMs < latestCloseMs) return { ok: false, reason: 'causal_time_order_mismatch' }
+      earliestCompletionMs = earliestCompletionMs === null ? actionTimeMs : Math.min(earliestCompletionMs, actionTimeMs)
+    }
+  }
+  if (latestRequestMs !== null && earliestCompletionMs !== null && latestRequestMs > earliestCompletionMs) {
+    return { ok: false, reason: 'causal_time_order_mismatch' }
+  }
+  return { ok: true }
+}
+
 function verifyCausalEvent(row, event, evidence) {
   const classification = CAUSAL_INTENT_CLASSIFICATION[event.intent]
   if (!classification) return { ok: false, reason: 'non_causal_event' }
@@ -473,6 +550,8 @@ function verifyCausalEvent(row, event, evidence) {
         return { ok: false, reason: 'lifecycle_role_mismatch' }
       }
     }
+    const timeOrder = verifyCausalTimeOrder(event, record, actionId, evidence, classification)
+    if (!timeOrder.ok) return timeOrder
   }
   return { ok: true, classification }
 }
@@ -497,13 +576,19 @@ function isCausalEvent(event) {
   return Object.hasOwn(CAUSAL_INTENT_CLASSIFICATION, event.intent)
 }
 
+function setupFailureProjection(event) {
+  return Object.fromEntries(SETUP_FAILURE_FIELDS.map((field) => [field, event[field]]))
+}
+
 function selectByAction(row, evidence) {
   const events = evidence.timelineRecords.filter((event) =>
-    event.event === 'client_closed' && event.actionId === row.actionId && isCausalEvent(event) &&
-    eventMatchesRow(row, event))
+    event.event === 'client_closed' && event.actionId === row.actionId)
   if (events.length === 0) return { ok: false, reason: 'action_not_found' }
   if (events.length > 1) return { ok: false, reason: 'ambiguous' }
   const selected = events[0]
+  if (!eventMatchesRow(row, selected)) return { ok: false, reason: 'action_not_found' }
+  if (hasCompetingClientClosed(evidence, selected)) return { ok: false, reason: 'ambiguous' }
+  if (!isCausalEvent(selected)) return { ok: false, reason: 'non_causal_event' }
   const verification = verifyCausalEvent(row, selected, evidence)
   if (!verification.ok) return verification
   return { ok: true, event: selected, classification: verification.classification }
@@ -511,11 +596,13 @@ function selectByAction(row, evidence) {
 
 function selectByRequest(row, evidence) {
   const events = evidence.timelineRecords.filter((event) =>
-    event.event === 'client_closed' && event.requestId === row.requestId && isCausalEvent(event) &&
-    eventMatchesRow(row, event))
+    event.event === 'client_closed' && event.requestId === row.requestId)
   if (events.length === 0) return { ok: false, reason: 'request_not_found' }
   if (events.length > 1) return { ok: false, reason: 'ambiguous' }
   const selected = events[0]
+  if (!eventMatchesRow(row, selected)) return { ok: false, reason: 'request_not_found' }
+  if (hasCompetingClientClosed(evidence, selected)) return { ok: false, reason: 'ambiguous' }
+  if (!isCausalEvent(selected)) return { ok: false, reason: 'non_causal_event' }
   const verification = verifyCausalEvent(row, selected, evidence)
   if (!verification.ok) return verification
   return { ok: true, event: selected, classification: verification.classification }
@@ -525,8 +612,20 @@ function selectByInstance(row, evidence) {
   const events = evidence.timelineRecords.filter((event) =>
     INSTANCE_OPERATION_EVENTS.has(event.event) && isCausalEvent(event) && eventMatchesRow(row, event) &&
     event.replicaId === row.replicaId && event.instanceId === row.instanceId)
-  if (events.length === 0) return { ok: false, reason: 'instance_not_found' }
   if (events.length > 1) return { ok: false, reason: 'ambiguous' }
+  if (events.length === 0) {
+    const closes = evidence.timelineRecords.filter((event) =>
+      event.event === 'client_closed' && event.replicaId === row.replicaId && event.instanceId === row.instanceId)
+    if (closes.length === 0) return { ok: false, reason: 'instance_not_found' }
+    if (closes.length > 1) return { ok: false, reason: 'ambiguous' }
+    const close = closes[0]
+    if (!eventMatchesRow(row, close)) return { ok: false, reason: 'instance_not_found' }
+    if (hasCompetingClientClosed(evidence, close)) return { ok: false, reason: 'ambiguous' }
+    if (!isCausalEvent(close)) return { ok: false, reason: 'non_causal_event' }
+    const verification = verifyCausalEvent(row, close, evidence)
+    if (!verification.ok) return verification
+    return { ok: true, event: close, classification: verification.classification }
+  }
   const selected = events[0]
   const verification = verifyCausalEvent(row, selected, evidence)
   if (!verification.ok) return verification
@@ -542,6 +641,7 @@ function classifyRow(row, evidence) {
     if (!event) return unclassifiedResult('timeline_id_not_found', normalized)
     if (!eventMatchesRow(normalized, event)) return unclassifiedResult('correlation_mismatch', normalized)
     if (event.event !== 'client_closed') return unclassifiedResult('not_client_closed', normalized)
+    if (hasCompetingClientClosed(evidence, event)) return unclassifiedResult('ambiguous', normalized)
     if (!isCausalEvent(event)) return unclassifiedResult('non_causal_event', normalized)
     const verification = verifyCausalEvent(normalized, event, evidence)
     if (!verification.ok) return unclassifiedResult(verification.reason, normalized)
@@ -549,10 +649,12 @@ function classifyRow(row, evidence) {
   }
   if (normalized.connectionId !== undefined) {
     const events = evidence.timelineRecords.filter((event) =>
-      event.event === 'client_closed' && event.connectionId === normalized.connectionId && eventMatchesRow(normalized, event))
+      event.event === 'client_closed' && event.connectionId === normalized.connectionId)
     if (events.length === 0) return unclassifiedResult('connection_not_found', normalized)
     if (events.length > 1) return unclassifiedResult('ambiguous', normalized)
     const event = events[0]
+    if (!eventMatchesRow(normalized, event)) return unclassifiedResult('connection_not_found', normalized)
+    if (hasCompetingClientClosed(evidence, event)) return unclassifiedResult('ambiguous', normalized)
     if (!isCausalEvent(event)) return unclassifiedResult('non_causal_event', normalized)
     const verification = verifyCausalEvent(normalized, event, evidence)
     if (!verification.ok) return unclassifiedResult(verification.reason, normalized)
@@ -605,6 +707,12 @@ export function summarizeAttribution({
       bindingVerified: evidence.timelineBinding !== null,
       status: evidence.timelineRecords.length ? 'present' : 'missing',
       timelineIds: evidence.timelineRecords.map((record) => record.timelineId),
+      clientClosedIds: evidence.timelineRecords
+        .filter((record) => record.event === 'client_closed')
+        .map((record) => record.timelineId),
+      setupFailures: evidence.timelineRecords
+        .filter((record) => record.event === 'setup_failure')
+        .map(setupFailureProjection),
     },
     lifecycle: { records: evidence.lifecycleRecords.length },
     clientClosed: {
@@ -664,7 +772,10 @@ function attributionBindingProblem(summary, options) {
 
 function validateAttributionTimeline(timeline) {
   if (!isPlainObject(timeline)) {
-    return { kind: 'missing', valid: false, events: null, ids: [], bindingVerified: null }
+    return {
+      kind: 'missing', valid: false, events: null, ids: [], clientClosedIds: [], setupFailures: [],
+      bindingVerified: null,
+    }
   }
   let valid = hasOnlyKeys(timeline, TIMELINE_SUMMARY_FIELDS)
   const eventsValid = Number.isSafeInteger(timeline.events) && timeline.events >= 0
@@ -686,23 +797,72 @@ function validateAttributionTimeline(timeline) {
   const expectedStatus = eventsValid ? (timeline.events > 0 ? 'present' : 'missing') : null
   if (timeline.status !== expectedStatus) valid = false
   if (valid && eventsValid && timeline.events === 0 && timeline.bindingVerified !== false) valid = false
+  const idList = ids.filter((id) => typeof id === 'string')
+  const idSet = new Set(idList)
+  let clientClosedIds = []
+  if (!Array.isArray(timeline.clientClosedIds)) {
+    valid = false
+  } else {
+    clientClosedIds = timeline.clientClosedIds
+    const seen = new Set()
+    for (const id of clientClosedIds) {
+      if (typeof id !== 'string' || !TIMELINE_ID_PATTERN.test(id) || !idSet.has(id) || seen.has(id)) {
+        valid = false
+        break
+      }
+      seen.add(id)
+    }
+  }
+  let setupFailures = []
+  if (!Array.isArray(timeline.setupFailures)) {
+    valid = false
+  } else {
+    setupFailures = timeline.setupFailures
+    const seen = new Set()
+    for (const tuple of setupFailures) {
+      if (!isPlainObject(tuple) || Object.keys(tuple).length !== SETUP_FAILURE_FIELDS.length) {
+        valid = false
+        break
+      }
+      let tupleValid = true
+      for (const field of SETUP_FAILURE_FIELDS) {
+        if (!Object.hasOwn(tuple, field) ||
+            !validSanitizedSetupValue(field, tuple[field], idSet, true)) {
+          tupleValid = false
+          break
+        }
+      }
+      if (!tupleValid || seen.has(tuple.timelineId) || clientClosedIds.includes(tuple.timelineId)) {
+        valid = false
+        break
+      }
+      seen.add(tuple.timelineId)
+    }
+  }
   return {
     kind: valid ? 'valid' : 'invalid', valid,
     events: eventsValid ? timeline.events : null,
-    ids: ids.filter((id) => typeof id === 'string'),
+    ids: idList,
+    clientClosedIds: valid ? clientClosedIds : [],
+    setupFailures: valid ? setupFailures : [],
     bindingVerified: typeof timeline.bindingVerified === 'boolean' ? timeline.bindingVerified : null,
   }
 }
 
-function validateClientClosedSummary(closed, timelineIds) {
+function validateClientClosedSummary(closed, timeline) {
   if (!isPlainObject(closed) || !Array.isArray(closed.rows)) {
     return { kind: 'missing', valid: false, total: null, classified: null, unclassified: null }
   }
   const rows = closed.rows
-  const timelineSet = new Set(timelineIds)
+  const timelineSet = new Set(timeline.ids)
+  const closeSet = new Set(timeline.clientClosedIds)
+  const setupFailureIds = new Set(timeline.setupFailures.map((tuple) => tuple.timelineId))
   const counts = Object.fromEntries(CLASSIFIED_NAMES.map((name) => [name, 0]))
   let valid = hasOnlyKeys(closed, CLIENT_CLOSED_SUMMARY_FIELDS)
   let unclassified = 0
+  const matchedTimelineIds = []
+  const matchedCloseIds = []
+  let unresolvedInstanceMatches = 0
   for (const row of rows) {
     if (!isPlainObject(row) || !CLASSIFICATIONS.has(row.classification)) {
       valid = false
@@ -726,12 +886,20 @@ function validateClientClosedSummary(closed, timelineIds) {
         !MATCHED_BY_VALUES.has(row.matchedBy) ||
         typeof row.matchedTimelineId !== 'string' || !TIMELINE_ID_PATTERN.test(row.matchedTimelineId) ||
         !timelineSet.has(row.matchedTimelineId) ||
+        setupFailureIds.has(row.matchedTimelineId) ||
+        (timeline.kind === 'valid' && !closeSet.has(row.matchedTimelineId) && row.matchedBy !== 'instance_id') ||
         !optionalClientIdFieldValid(row) ||
         !['connectionId', 'actionId', 'replicaId', 'instanceId'].every((field) => optionalIdFieldValid(row, field))) {
       valid = false
     }
+    if (typeof row.matchedTimelineId === 'string') {
+      matchedTimelineIds.push(row.matchedTimelineId)
+      if (closeSet.has(row.matchedTimelineId)) matchedCloseIds.push(row.matchedTimelineId)
+      else if (timeline.kind === 'valid' && row.matchedBy === 'instance_id') unresolvedInstanceMatches++
+    }
     counts[classification]++
   }
+  if (new Set(matchedTimelineIds).size !== matchedTimelineIds.length) valid = false
   if (!Number.isSafeInteger(closed.total) || closed.total !== rows.length) valid = false
   if (!Number.isSafeInteger(closed.unclassified) || closed.unclassified !== unclassified) valid = false
   if (!Number.isSafeInteger(closed.unclassifiedRows) || closed.unclassifiedRows !== unclassified) valid = false
@@ -747,6 +915,7 @@ function validateClientClosedSummary(closed, timelineIds) {
   return {
     kind: valid ? 'valid' : 'invalid', valid,
     total: rows.length, classified: rows.length - unclassified, unclassified, counts,
+    matchedTimelineIds, matchedCloseIds, unresolvedInstanceMatches,
   }
 }
 
@@ -777,7 +946,7 @@ function validSanitizedSetupValue(field, value, timelineIds, requireTimelineRefe
   return false
 }
 
-function validateSetupFailureSummary(setup, timelineIds) {
+function validateSetupFailureSummary(setup, timeline) {
   if (!isPlainObject(setup)) return { kind: 'missing' }
   if (!hasOnlyKeys(setup, SETUP_SUMMARY_FIELDS)) return { kind: 'invalid' }
   if (typeof setup.present !== 'boolean' || typeof setup.complete !== 'boolean' ||
@@ -790,7 +959,7 @@ function validateSetupFailureSummary(setup, timelineIds) {
   for (const field of missing) {
     if (invalid.has(field)) return { kind: 'invalid' }
   }
-  const timelineSet = new Set(timelineIds)
+  const timelineSet = new Set(timeline.ids)
   if (!setup.present) {
     if (setup.complete !== true || setup.status !== 'absent' || setup.referenceVerified !== false ||
         missing.size !== 0 || invalid.size !== 0 || setup.sanitized !== null) {
@@ -810,7 +979,12 @@ function validateSetupFailureSummary(setup, timelineIds) {
         return { kind: 'invalid' }
       }
     }
-    return { kind: 'complete' }
+    if (timeline.kind === 'valid' &&
+        !timeline.setupFailures.some((tuple) => SETUP_FAILURE_FIELDS.every((field) =>
+          tuple[field] === setup.sanitized[field]))) {
+      return { kind: 'invalid' }
+    }
+    return { kind: 'complete', timelineId: setup.sanitized.timelineId }
   }
   if (setup.status !== 'incomplete' || setup.referenceVerified !== false ||
       (missing.size === 0 && invalid.size === 0)) {
@@ -845,8 +1019,9 @@ export function attributionGate(summary, options = {}) {
   const reasons = []
   const misses = []
   let structuralInvalid = false
-  if (!isPlainObject(summary.lifecycle) || !Number.isSafeInteger(summary.lifecycle.records) ||
-      summary.lifecycle.records < 0) {
+  const lifecycleValid = isPlainObject(summary.lifecycle) &&
+    Number.isSafeInteger(summary.lifecycle.records) && summary.lifecycle.records >= 0
+  if (!lifecycleValid) {
     pushReason(reasons, 'lifecycle_summary_mismatch')
     structuralInvalid = true
   }
@@ -861,26 +1036,71 @@ export function attributionGate(summary, options = {}) {
   } else if (timeline.bindingVerified !== true) {
     pushReason(reasons, 'timeline_binding_unverified')
   }
-  const closed = validateClientClosedSummary(summary.clientClosed, timeline.ids)
+  const closed = validateClientClosedSummary(summary.clientClosed, timeline)
   if (closed.kind === 'missing') {
     pushReason(reasons, 'client_closed_evidence_missing')
     structuralInvalid = true
   } else if (!closed.valid) {
     pushReason(reasons, 'client_closed_summary_mismatch')
     structuralInvalid = true
-  } else if (closed.unclassified > 0) {
-    misses.push(`client_closed_unclassified:${closed.unclassified}`)
+  } else {
+    if (timeline.kind === 'valid' && timeline.clientClosedIds.length > 0) {
+      const coveredCloseCount = new Set(closed.matchedCloseIds).size + closed.unresolvedInstanceMatches
+      if (closed.total < timeline.clientClosedIds.length ||
+          (closed.unclassified === 0 && coveredCloseCount !== timeline.clientClosedIds.length)) {
+        pushReason(reasons, 'client_closed_projection_missing')
+        structuralInvalid = true
+      }
+    }
+    if (closed.unclassified > 0) misses.push(`client_closed_unclassified:${closed.unclassified}`)
+    const lifecycleActionIds = new Set()
+    const lifecycleClassifications = new Map()
+    for (const row of summary.clientClosed.rows) {
+      if (row.classification !== 'gateway_drain' && row.classification !== 'worker_stop') continue
+      if (typeof row.actionId !== 'string' || !ID_PATTERN.test(row.actionId)) {
+        pushReason(reasons, 'lifecycle_summary_mismatch')
+        structuralInvalid = true
+        continue
+      }
+      if (lifecycleClassifications.has(row.actionId) &&
+          lifecycleClassifications.get(row.actionId) !== row.classification) {
+        pushReason(reasons, 'lifecycle_summary_mismatch')
+        structuralInvalid = true
+      }
+      lifecycleClassifications.set(row.actionId, row.classification)
+      lifecycleActionIds.add(row.actionId)
+    }
+    if (lifecycleValid && lifecycleActionIds.size > summary.lifecycle.records) {
+      pushReason(reasons, 'lifecycle_summary_mismatch')
+      structuralInvalid = true
+    }
   }
-  const setup = validateSetupFailureSummary(summary.setupFailure, timeline.ids)
+  const setup = validateSetupFailureSummary(summary.setupFailure, timeline)
   if (setup.kind === 'missing') {
     pushReason(reasons, 'setup_failure_evidence_missing')
     structuralInvalid = true
   } else if (setup.kind === 'invalid') {
     pushReason(reasons, 'setup_failure_summary_mismatch')
     structuralInvalid = true
-  } else if (setup.kind === 'incomplete') {
-    const suffix = setup.fields.length ? ':' + setup.fields.join(',') : ''
-    pushReason(reasons, 'setup_failure_incomplete' + suffix)
+  } else {
+    const timelineHasSetupFailure = timeline.kind === 'valid' && timeline.setupFailures.length > 0
+    if (timeline.kind === 'valid' && timeline.setupFailures.length > 1) {
+      pushReason(reasons, 'setup_failure_projection_missing')
+      structuralInvalid = true
+    }
+    if (setup.kind === 'incomplete') {
+      const suffix = setup.fields.length ? ':' + setup.fields.join(',') : ''
+      pushReason(reasons, 'setup_failure_incomplete' + suffix)
+    }
+    if (timelineHasSetupFailure && setup.kind !== 'complete') {
+      pushReason(reasons, 'setup_failure_projection_missing')
+      structuralInvalid = true
+    }
+    if (setup.kind === 'complete' && timeline.kind === 'valid' &&
+        timeline.clientClosedIds.includes(setup.timelineId)) {
+      pushReason(reasons, 'setup_failure_summary_mismatch')
+      structuralInvalid = true
+    }
   }
   const setupObserved = setup.kind === 'absent' || setup.kind === 'incomplete' || setup.kind === 'complete'
   const observed = {

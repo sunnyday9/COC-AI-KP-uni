@@ -88,6 +88,12 @@ function sealedManifest() {
   return sealTargetManifest(baseManifest())
 }
 
+function assignPath(target, path, value) {
+  const parts = path.replace(/\[(\d+)\]/g, '.$1').split('.')
+  for (let index = 0; index < parts.length - 1; index++) target = target[parts[index]]
+  target[parts.at(-1)] = value
+}
+
 function expectManifestError(run, code, field) {
   assert.throws(run, (error) => {
     assert.ok(error instanceof TargetManifestError)
@@ -345,6 +351,160 @@ test('requires HTTPS/TLS endpoints and rejects target loopback addresses', () =>
   const controllerLoopback = sealedManifest()
   controllerLoopback.controller.endpoint = 'https://localhost:8443'
   expectManifestRejection(controllerLoopback, 'LOOPBACK_TARGET', 'controller.endpoint')
+})
+
+test('rejects every canonicalized loopback host representation while keeping real hostnames', () => {
+  const cases = [
+    ['gateways[0].origin', 'https://localhost.'],
+    ['gateways[0].origin', 'https://api.localhost.'],
+    ['gateways[0].origin', 'https://[::ffff:7f00:1]'],
+    ['gateways[0].origin', 'https://[::ffff:7f00:1]:8443'],
+    ['gateways[0].origin', 'https://[0:0:0:0:0:ffff:7f00:1]'],
+    ['gateways[0].origin', 'https://[::ffff:127.0.0.1]'],
+    ['gateways[0].origin', 'https://[::7f00:1]'],
+    ['gateways[0].origin', 'https://127.1'],
+    ['gateways[0].origin', 'https://2130706433'],
+    ['gateways[0].origin', 'https://0x7f000001'],
+    ['objectStorage.endpoint', 'https://localhost.'],
+    ['objectStorage.endpoint', 'https://[::ffff:7f00:1]'],
+    ['database.host', 'localhost.'],
+    ['database.host', '::ffff:7f00:1'],
+    ['database.host', '2130706433'],
+    ['database.host', '0x7f000001'],
+    ['database.host', '127.1'],
+    ['roomWorkers[0].host', 'localhost.'],
+    ['preparationWorkers[0].host', '127.1'],
+    ['controller.endpoint', 'https://localhost.'],
+    ['telemetry.endpoint', 'https://[::ffff:7f00:1]'],
+  ]
+  for (const [field, value] of cases) {
+    const manifest = sealedManifest()
+    assignPath(manifest, field, value)
+    expectManifestRejection(manifest, 'LOOPBACK_TARGET', field)
+  }
+  const control = sealedManifest()
+  assert.equal(validateTargetManifest(control).manifestHash, control.manifestHash)
+  const publicIpv6 = sealedManifest()
+  publicIpv6.gateways[0].origin = 'https://[2001:db8::1]'
+  expectManifestError(() => validateTargetManifest(publicIpv6), 'MANIFEST_HASH_MISMATCH', 'manifestHash')
+})
+
+test('rejects IPv4-embedding IPv6 transition prefixes that can unwrap to loopback', () => {
+  const endpointFields = [
+    'gateways[0].origin',
+    'objectStorage.endpoint',
+    'controller.endpoint',
+    'telemetry.endpoint',
+  ]
+  const hostFields = [
+    'database.host',
+    'roomWorkers[0].host',
+    'preparationWorkers[0].host',
+  ]
+  const transitionHosts = [
+    '64:ff9b::7f00:1',
+    '64:ff9b:1::7f00:1',
+    '64:ff9b:1::c000:201',
+    '64:ff9b:c000:201::',
+    '2002:7f00:1::1',
+    '2002:c000:201::1',
+    '2001:0:4136:e378:8000:63bf:3fff:fdd2',
+    '::ffff:0:7f00:1',
+    '::ffff:0:c000:201',
+  ]
+  for (const field of endpointFields) {
+    for (const host of transitionHosts) {
+      const manifest = sealedManifest()
+      assignPath(manifest, field, `https://[${host}]`)
+      expectManifestRejection(manifest, 'LOOPBACK_TARGET', field)
+    }
+  }
+  for (const field of hostFields) {
+    for (const host of transitionHosts) {
+      const manifest = sealedManifest()
+      assignPath(manifest, field, host)
+      expectManifestRejection(manifest, 'LOOPBACK_TARGET', field)
+    }
+  }
+
+  const canonicalizedHosts = [
+    '64:FF9B::7F00:1',
+    '0064:ff9b:0000:0000:0000:0000:7f00:0001',
+    '64:ff9b::127.0.0.1',
+    '2002:C000:201::1',
+    '2002:7f00:1::127.0.0.1',
+    '2001:0000:4136:E378:8000:63BF:3FFF:FDD2',
+    '::FFFF:0:7F00:1',
+    '::ffff:0:127.0.0.1',
+  ]
+  for (const host of canonicalizedHosts) {
+    const manifest = sealedManifest()
+    manifest.database.host = host
+    expectManifestRejection(manifest, 'LOOPBACK_TARGET', 'database.host')
+  }
+  const noncanonicalOrigins = [
+    'https://[64:FF9B::7F00:1]',
+    'https://[64:ff9b::127.0.0.1]',
+    'https://[2002:C000:201::1]',
+    'https://[2001:0:4136:E378:8000:63BF:3FFF:FDD2]',
+    'https://[::FFFF:0:127.0.0.1]',
+  ]
+  for (const origin of noncanonicalOrigins) {
+    const manifest = sealedManifest()
+    manifest.gateways[0].origin = origin
+    expectManifestRejection(manifest, 'LOOPBACK_TARGET', 'gateways[0].origin')
+  }
+})
+
+test('rejects localhost.localdomain and subdomains across endpoints and hosts', () => {
+  const endpointFields = [
+    'gateways[0].origin',
+    'objectStorage.endpoint',
+    'controller.endpoint',
+    'telemetry.endpoint',
+  ]
+  const hostFields = [
+    'database.host',
+    'roomWorkers[0].host',
+    'preparationWorkers[0].host',
+  ]
+  const localdomainHosts = [
+    'localhost.localdomain',
+    'api.localhost.localdomain',
+    'LOCALHOST.LOCALDOMAIN',
+    'LOCALHOST.LOCALDOMAIN.',
+    'API.LOCALHOST.LOCALDOMAIN.',
+    'api.localhost.localdomain.',
+  ]
+  for (const field of endpointFields) {
+    for (const host of localdomainHosts) {
+      const manifest = sealedManifest()
+      assignPath(manifest, field, `https://${host}`)
+      expectManifestRejection(manifest, 'LOOPBACK_TARGET', field)
+    }
+  }
+  for (const field of hostFields) {
+    for (const host of localdomainHosts) {
+      const manifest = sealedManifest()
+      assignPath(manifest, field, host)
+      expectManifestRejection(manifest, 'LOOPBACK_TARGET', field)
+    }
+  }
+})
+
+test('keeps public IPv6 and unrelated localhost-like hostnames valid', () => {
+  const manifest = baseManifest()
+  manifest.gateways[0].origin = 'https://[2001:db8::1]'
+  manifest.gateways[1].origin = 'https://[2606:4700:4700::1111]'
+  manifest.gateways[2].origin = 'https://notlocalhost.localdomain'
+  manifest.gateways[3].origin = 'https://api.localhost.example.test'
+  manifest.objectStorage.endpoint = 'https://notlocalhost.localdomain'
+  manifest.controller.endpoint = 'https://api.localhost.example.test'
+  manifest.database.host = 'notlocalhost.localdomain'
+  manifest.roomWorkers[0].host = 'api.localhost.example.test'
+  manifest.preparationWorkers[0].host = 'notlocalhost.localdomain'
+  const sealed = sealTargetManifest(manifest)
+  assert.equal(validateTargetManifest(sealed).manifestHash, sealed.manifestHash)
 })
 
 test('accepts only secret store references and never inline sensitive values', () => {
