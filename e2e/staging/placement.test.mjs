@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -510,6 +511,149 @@ test('preflight runner rejects inconsistent report metadata and accepts account 
   } finally {
     await rm(temp, { recursive: true, force: true })
   }
+})
+
+test('preflight runner rejects credential echoes in report, raw JSON, stderr and malformed output', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'aikp-preflight-cred-'))
+  try {
+    const usernameMarker = 'u' + randomBytes(8).toString('hex')
+    const passwordMarker = randomBytes(16).toString('hex')
+    const scriptPath = path.join(temp, 'fake-preflight-cred.mjs')
+    await writeFile(scriptPath, `
+const args = process.argv.slice(2)
+const read = (name) => args[args.indexOf(name) + 1]
+const room = read('--room')
+const username = process.env.STAGING_PREFLIGHT_USERNAME
+const password = process.env.STAGING_PREFLIGHT_PASSWORD
+if (!username || !password) process.exit(3)
+const gatewayA = { gateway: 'A', origin: read('--gateway-a'), instance: read('--instance-a'), steps: [], failureStep: null, status: 'passed' }
+const gatewayB = { gateway: 'B', origin: read('--gateway-b'), instance: read('--instance-b'), steps: [], failureStep: null, status: 'passed' }
+const report = { schemaVersion: 1, status: 'passed', roomId: room, revision: read('--revision'), identitySource: 'operator', gateways: [gatewayA, gatewayB], crossGatewaySubscription: { status: 'passed', bothSocketsOpen: true, sameAccount: true } }
+let exitCode = 0
+if (room === 'clean-fail') {
+  report.status = 'failed'
+  gatewayB.status = 'failed'
+  gatewayB.failureStep = 'http_readiness'
+  report.crossGatewaySubscription = { status: 'failed', code: 'GATEWAY_STEP_FAILED', failedGateways: [{ gateway: 'B', step: 'http_readiness' }] }
+  exitCode = 1
+} else if (room === 'clean-invalid') {
+  report.status = 'invalid_input'
+  delete report.roomId
+  delete report.revision
+  delete report.gateways
+  report.code = 'INVALID_GATEWAY_ORIGIN'
+  exitCode = 2
+} else if (room === 'echo-password-report') {
+  report.echo = password
+} else if (room === 'echo-username-report') {
+  report.echo = username
+} else if (room === 'unicode-password-report') {
+  report.echo = password
+} else if (room === 'echo-password-stderr') {
+  process.stderr.write('warn ' + password + String.fromCharCode(10))
+} else if (room === 'echo-username-stderr') {
+  process.stderr.write(username + String.fromCharCode(10))
+}
+let text = JSON.stringify(report)
+if (room === 'unicode-password-report') {
+  const escaped = password.split('').map((ch) => String.fromCharCode(92) + 'u' + ch.charCodeAt(0).toString(16).padStart(4, '0')).join('')
+  text = text.replace(password, escaped)
+}
+if (room === 'malformed-password') {
+  text = '{"broken":"' + password
+  exitCode = 1
+}
+if (room === 'unexpected-exit-password') {
+  text = password
+  exitCode = 7
+}
+process.stdout.write(text + String.fromCharCode(10))
+process.exitCode = exitCode
+`)
+    const base = {
+      gatewayA: { origin: 'https://a.staging.example.test', instanceId: 'instance-a' },
+      gatewayB: { origin: 'https://b.staging.example.test', instanceId: 'instance-b' },
+      revision: SHA,
+      credentials: { username: usernameMarker, password: passwordMarker },
+      scriptPath,
+      env: { PATH: process.env.PATH ?? '', SYSTEMROOT: process.env.SYSTEMROOT ?? '' },
+    }
+    for (const [roomId, expectedExit, expectedStatus] of [
+      ['clean-pass', 0, 'passed'],
+      ['clean-fail', 1, 'failed'],
+      ['clean-invalid', 2, 'invalid_input'],
+    ]) {
+      const result = await runStagingPreflight({ ...base, roomId })
+      assert.equal(result.exitCode, expectedExit)
+      assert.equal(result.status, expectedStatus)
+      const rendered = JSON.stringify(result)
+      assert.ok(!rendered.includes(passwordMarker))
+      assert.ok(!rendered.includes(usernameMarker))
+    }
+    for (const roomId of [
+      'echo-password-report', 'echo-username-report', 'unicode-password-report',
+      'echo-password-stderr', 'echo-username-stderr', 'malformed-password',
+      'unexpected-exit-password',
+    ]) {
+      await assert.rejects(runStagingPreflight({ ...base, roomId }), (error) => {
+        assert.ok(error instanceof PreflightRunError)
+        assert.equal(error.code, 'PREFLIGHT_REPORT_INVALID')
+        const rendered = JSON.stringify({
+          name: error.name, message: error.message, ...error, stack: error.stack,
+        })
+        assert.ok(!rendered.includes(passwordMarker))
+        assert.ok(!rendered.includes(usernameMarker))
+        return true
+      })
+    }
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
+})
+
+test('rejected placement origins never echo URL credentials or raw invalid input', () => {
+  const marker = randomBytes(12).toString('hex')
+  const badOrigin = `https://fixture-user:${marker}@gateway-1.staging.example.test/path?token=${marker}`
+  const resolver = createGatewayResolver([gatewayReplica(0), gatewayReplica(1)], { deploymentSha: SHA })
+  const rejected = resolver.resolveOrigin(badOrigin)
+  assert.equal(rejected.status, 'unmeasured')
+  assert.equal(rejected.code, 'INVALID_ORIGIN')
+  assert.equal(rejected.origin, null)
+  assert.deepEqual(Object.keys(rejected).sort(), [
+    'code', 'instanceId', 'origin', 'replicaId', 'revision', 'role', 'status',
+  ])
+  const rejectedText = JSON.stringify(rejected)
+  assert.ok(!rejectedText.includes(marker))
+  assert.ok(!rejectedText.includes('fixture-user'))
+
+  const recorded = recordGatewayConnection({ origin: badOrigin, resolver })
+  assert.equal(recorded.status, 'unmeasured')
+  assert.equal(recorded.code, 'INVALID_ORIGIN')
+  assert.equal(recorded.origin, null)
+  assert.ok(!JSON.stringify(recorded).includes(marker))
+
+  const unsafeResolver = {
+    resolveOrigin: () => ({
+      status: 'unmeasured', code: 'INVALID_ORIGIN', origin: badOrigin,
+      replicaId: null, instanceId: null, role: 'gateway', revision: SHA, raw: badOrigin,
+    }),
+  }
+  const sanitized = recordGatewayConnection({ origin: badOrigin, resolver: unsafeResolver })
+  assert.equal(sanitized.status, 'unmeasured')
+  assert.equal(sanitized.origin, null)
+  assert.equal(Object.hasOwn(sanitized, 'raw'), false)
+  assert.ok(!JSON.stringify(sanitized).includes(marker))
+
+  const rawInvalid = `not a url ${marker}`
+  assert.ok(!JSON.stringify(resolver.resolveOrigin(rawInvalid)).includes(marker))
+  const usernameOnly = `https://${marker}@gateway-1.staging.example.test`
+  const userRejected = resolver.resolveOrigin(usernameOnly)
+  assert.equal(userRejected.code, 'INVALID_ORIGIN')
+  assert.ok(!JSON.stringify(userRejected).includes(marker))
+
+  const unknown = resolver.resolveOrigin(`https://unknown-${marker}.staging.example.test`)
+  assert.equal(unknown.code, 'ORIGIN_NOT_FOUND')
+  assert.equal(unknown.origin, `https://unknown-${marker}.staging.example.test`)
 })
 
 test('invalid reconnect preferences leave the existing placement intact', () => {

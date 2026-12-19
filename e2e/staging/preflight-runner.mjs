@@ -93,6 +93,20 @@ function validateInputs(options) {
   }
 }
 
+function credentialVariants(credentials) {
+  const variants = []
+  for (const value of [credentials.username, credentials.password]) {
+    for (const variant of [value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value)]) {
+      if (variant && !variants.includes(variant)) variants.push(variant)
+    }
+  }
+  return variants
+}
+
+function containsCredential(text, variants) {
+  return typeof text === 'string' && variants.some((variant) => text.includes(variant))
+}
+
 function parseGatewayRows(report, exitCode, input) {
   if (!Array.isArray(report.gateways) || report.gateways.length !== 2) {
     fail('PREFLIGHT_REPORT_MISMATCH', 'gateways', { exitCode })
@@ -208,6 +222,7 @@ export async function runStagingPreflight(options = {}) {
   env.STAGING_PREFLIGHT_PASSWORD = input.credentials.password
   if (input.caPath !== undefined) env.NODE_EXTRA_CA_CERTS = input.caPath
   const started = performance.now()
+  const variants = credentialVariants(input.credentials)
 
   return await new Promise((resolve, reject) => {
     execFile(process.execPath, args, {
@@ -232,6 +247,10 @@ export async function runStagingPreflight(options = {}) {
         }
       }
       const exitCode = error ? error.code : 0
+      if (containsCredential(stdout, variants) || containsCredential(stderr, variants)) {
+        reject(new PreflightRunError('PREFLIGHT_REPORT_INVALID', { field: 'output', exitCode }))
+        return
+      }
       if (!Object.values(PREFLIGHT_EXIT_CODES).includes(exitCode)) {
         reject(new PreflightRunError('PREFLIGHT_UNEXPECTED_EXIT', { exitCode }))
         return
@@ -239,6 +258,10 @@ export async function runStagingPreflight(options = {}) {
       let report
       try {
         report = parseReport(stdout, exitCode, input)
+        if (containsCredential(JSON.stringify(report), variants)) {
+          reject(new PreflightRunError('PREFLIGHT_REPORT_INVALID', { field: 'report', exitCode }))
+          return
+        }
       } catch (failure) {
         reject(failure)
         return
