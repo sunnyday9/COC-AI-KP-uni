@@ -687,3 +687,13 @@ test('local and reference profiles retain the loopback dependency guard', async 
     assert.match(result.stderr, /dedicated stage126 PostgreSQL database/)
   }
 })
+
+test('fixture cleanup namespace matches the server object key prefix contract', () => {
+  for (const objectPrefix of ['stage126/run', 'stage126//run/', 'stage126/.hidden/']) {
+    const manifest = baseManifest()
+    manifest.cleanup.objectPrefix = objectPrefix
+    assert.throws(() => validateTargetManifest(sealTargetManifest(manifest)), {
+      code: 'INVALID_VALUE', field: 'cleanup.objectPrefix',
+    })
+  }
+})

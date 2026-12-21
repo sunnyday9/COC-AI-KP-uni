@@ -7,6 +7,7 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3'
+import { STORY_OBJECT_PREFIX_PATTERN } from '../../../shared/constants/storyObjectPrefix.js'
 import { NotFoundError, UpstreamError } from '../utils/errors.js'
 import { logger } from '../utils/logging.js'
 
@@ -21,7 +22,7 @@ function configuration() {
   if (!Bucket || !region || (endpoint && (
     !url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash
   )) || (pathStyle && !['true', 'false'].includes(pathStyle)) ||
-    (prefix && (!/^(?:[A-Za-z0-9][A-Za-z0-9._-]*\/)+$/.test(prefix) || prefix.length > 200))) {
+    (prefix && !STORY_OBJECT_PREFIX_PATTERN.test(prefix))) {
     throw new Error('Invalid story object storage configuration')
   }
   return { Bucket, region, endpoint, prefix, forcePathStyle: pathStyle === 'true' }

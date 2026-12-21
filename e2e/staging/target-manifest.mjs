@@ -8,6 +8,8 @@ import { createHash } from 'node:crypto'
 import { readFile as readFileDefault } from 'node:fs/promises'
 import path from 'node:path'
 
+import { STORY_OBJECT_PREFIX_PATTERN } from '../../shared/constants/storyObjectPrefix.ts'
+
 export const TARGET_MANIFEST_VERSION = 1
 export const TARGET_APPROVAL_ENV = 'STAGING_TARGET_APPROVED'
 export const TARGET_MANIFEST_ENV = 'STAGING_TARGET_MANIFEST'
@@ -38,7 +40,6 @@ const SECRET_REF_PATTERN = /^secret:\/\/[a-z0-9][a-z0-9._-]{0,63}(?:\/[A-Za-z0-9
 const BUCKET_PATTERN = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/
 const DATABASE_IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/
 const REGION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
-const OBJECT_PREFIX_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/
 const TOP_LEVEL_FIELDS = [
   'schemaVersion', 'runId', 'deploymentSha', 'leaseMs', 'seed', 'boundary', 'secrets',
   'gateways', 'roomWorkers', 'preparationWorkers', 'database', 'objectStorage',
@@ -258,8 +259,7 @@ function validateHttpsService(value, field) {
 function validateCleanup(value) {
   checkObject(value, 'cleanup', ['strategy', 'objectPrefix', 'verifyEmpty'])
   if (value.strategy !== 'delete-owned-staging-resources') fail('INVALID_VALUE', 'cleanup.strategy')
-  if (typeof value.objectPrefix !== 'string' || !OBJECT_PREFIX_PATTERN.test(value.objectPrefix) ||
-      value.objectPrefix.split('/').some((part) => part === '.' || part === '..')) {
+  if (typeof value.objectPrefix !== 'string' || !STORY_OBJECT_PREFIX_PATTERN.test(value.objectPrefix)) {
     fail('INVALID_VALUE', 'cleanup.objectPrefix')
   }
   if (value.verifyEmpty !== true) fail('INVALID_VALUE', 'cleanup.verifyEmpty')
