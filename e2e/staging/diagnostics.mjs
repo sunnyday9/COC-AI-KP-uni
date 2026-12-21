@@ -535,11 +535,23 @@ function verifyCausalTimeOrder(event, record, actionId, evidence, classification
   const actionEvents = evidence.timelineRecords.filter((candidate) =>
     candidate.actionId === actionId &&
     (candidate.event === `${actionPrefix}_requested` || candidate.event === `${actionPrefix}_completed`))
+  let observedCompletedAtMs = null
+  if (record.evidence?.targetController === true && record.evidence.observedCompletedAt !== undefined) {
+    if (!isUtcIso(record.evidence.observedCompletedAt)) {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+    observedCompletedAtMs = parseEventTime(record.evidence.observedCompletedAt)
+    if (observedCompletedAtMs === null || observedCompletedAtMs < exitedAtMs - LIFECYCLE_CLOCK_SKEW_MS ||
+        observedCompletedAtMs > exitedAtMs + TARGET_OBSERVATION_MAX_MS) {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+  }
   const earliestCloseMs = Math.min(...closeTimes)
   let latestInWindowCloseMs = null
   for (let i = 0; i < closeEvents.length; i++) {
     const closeAtMs = closeTimes[i]
-    const postExitBracketed = classification === 'worker_stop' && closeAtMs > exitedAtMs &&
+    const postExitBracketed = classification === 'worker_stop' &&
+      (closeAtMs > exitedAtMs || (observedCompletedAtMs !== null && closeAtMs >= observedCompletedAtMs)) &&
       hasWorkerFailoverBracket(closeEvents[i], closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, record, evidence)
     if (closeAtMs < requestedAtMs || (closeAtMs > exitedAtMs && !postExitBracketed)) {
       return { ok: false, reason: 'causal_time_order_mismatch' }
@@ -550,18 +562,7 @@ function verifyCausalTimeOrder(event, record, actionId, evidence, classification
   }
   let latestRequestMs = null
   let earliestCompletionMs = null
-  let completionUpperBoundMs = exitedAtMs
-  if (record.evidence?.targetController === true && record.evidence.observedCompletedAt !== undefined) {
-    if (!isUtcIso(record.evidence.observedCompletedAt)) {
-      return { ok: false, reason: 'causal_time_order_mismatch' }
-    }
-    const observedCompletedAtMs = parseEventTime(record.evidence.observedCompletedAt)
-    if (observedCompletedAtMs === null || observedCompletedAtMs < exitedAtMs - LIFECYCLE_CLOCK_SKEW_MS ||
-        observedCompletedAtMs > exitedAtMs + TARGET_OBSERVATION_MAX_MS) {
-      return { ok: false, reason: 'causal_time_order_mismatch' }
-    }
-    completionUpperBoundMs = observedCompletedAtMs
-  }
+  const completionUpperBoundMs = observedCompletedAtMs ?? exitedAtMs
   for (const actionEvent of actionEvents) {
     const actionTimeMs = parseEventTime(actionEvent.at)
     if (actionTimeMs === null || actionTimeMs < requestedAtMs) {
