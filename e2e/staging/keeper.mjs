@@ -15,6 +15,7 @@ const barriers = new Set()
 const barrierMetadata = new Map()
 let relayRole = null
 let relayTransport = null
+const CAUSAL_ACK_FIELDS = ['runId', 'actionId', 'replicaId', 'instanceId', 'challengeId', 'controllerEpoch']
 
 const isRoomWorker = () => relayRole ? relayRole === 'room-worker' : process.env.ROOM_RUNTIME === 'worker'
 
@@ -24,6 +25,27 @@ function correlationOf(message) {
     if (typeof message?.[name] === 'string') correlation[name] = message[name]
   }
   return correlation
+}
+
+function directIpcAvailable() {
+  return typeof process.send === 'function' && process.connected === true
+}
+
+function handleCausalChallenge(message) {
+  if (message?.type !== 'lifecycle-causal-challenge') return false
+  if (process.env.AIKP_TARGET_CAUSAL_ACK !== '1' || !directIpcAvailable()) return false
+  if (!CAUSAL_ACK_FIELDS.every((field) => typeof message[field] === 'string' && message[field].length > 0)) return false
+  const acknowledgement = { type: 'lifecycle-causal-ack' }
+  for (const field of CAUSAL_ACK_FIELDS) acknowledgement[field] = message[field]
+  try {
+    process.send(acknowledgement, () => {})
+  } catch {}
+  return true
+}
+
+function handleDirectMessage(message) {
+  if (handleCausalChallenge(message)) return
+  handleControlMessage(message)
 }
 
 function handleControlMessage(message) {
@@ -61,6 +83,9 @@ if (isMainThread) {
     relayRole = relayTransport.identity.role
     setKeeperSignalSink((message) => relayTransport.send(message))
     relayTransport.onMessage((message) => handleControlMessage(message))
+    if (process.env.AIKP_TARGET_CAUSAL_ACK === '1' && directIpcAvailable()) {
+      process.on('message', (message) => { handleCausalChallenge(message) })
+    }
     void relayTransport.closed.then(() => {
       if (!process.exitCode) process.emit('SIGTERM')
     })
@@ -69,7 +94,7 @@ if (isMainThread) {
       throw new Error('Synthetic preload requires the isolated staging harness')
     }
     setKeeperSignalSink((message) => process.send(message))
-    process.on('message', (message) => handleControlMessage(message))
+    process.on('message', handleDirectMessage)
   }
   if (isRoomWorker()) sendKeeperSignal({ type: 'worker-identity', roomWorkerId })
 }
