@@ -1508,3 +1508,78 @@ test('onOperationEvent throw undefined, non-integer pid error exit, and exit-the
     await harness.controller.close()
   }
 })
+
+test('abort deferral timer stays refd and abort before microtask skips backend and requested events', async () => {
+  const { execFile } = await import('node:child_process')
+  const { promisify } = await import('node:util')
+  const execFileAsync = promisify(execFile)
+  const lifecycleUrl = new URL('./lifecycle.mjs', import.meta.url).href
+  const script = `
+    import { createBackedLifecycleController } from ${JSON.stringify(lifecycleUrl)}
+    const SHA = 'a'.repeat(40)
+    const view = { runId: 'r', deploymentSha: SHA, replicaId: 'gateway-0', instanceId: 'gw-0', role: 'gateway', revision: SHA, ready: true, active: true }
+    const ctrl = createBackedLifecycleController({
+      runContext: { runId: 'r', deploymentSha: SHA },
+      backend: {
+        listReplicas: async () => [view],
+        resolveReplica: async () => view,
+        drainReplica: () => new Promise(() => {}),
+        startReplica: async () => { throw new Error('unused') },
+        stopReplica: async () => { throw new Error('unused') },
+      },
+    })
+    const ac = new AbortController()
+    setTimeout(() => ac.abort(), 15)
+    try {
+      await ctrl.drainGateway({ replicaId: 'gateway-0', actionId: 'drain-hung', signal: ac.signal })
+      process.exit(2)
+    } catch (err) {
+      if (err.code !== 'LIFECYCLE_ABORTED') process.exit(3)
+      console.log('ABORT_SETTLED_OK')
+    }
+  `
+  const { stdout } = await execFileAsync(process.execPath, ['--input-type=module', '-e', script], { timeout: 5000 })
+  assert.match(stdout, /ABORT_SETTLED_OK/)
+
+  const SHA_LOCAL = 'a'.repeat(40)
+  const view = {
+    runId: 'r', deploymentSha: SHA_LOCAL, replicaId: 'gateway-0', instanceId: 'gw-0',
+    role: 'gateway', revision: SHA_LOCAL, ready: true, active: true,
+  }
+  let resolveCalls = 0
+  const events = []
+  const ctrl = createBackedLifecycleController({
+    runContext: { runId: 'r', deploymentSha: SHA_LOCAL },
+    onOperationEvent: (event) => events.push(event.phase),
+    backend: {
+      listReplicas: async () => [view],
+      resolveReplica: async () => { resolveCalls++; return view },
+      drainReplica: async () => ({ exited: true, exitedAt: new Date().toISOString() }),
+      startReplica: async () => { throw new Error('unused') },
+      stopReplica: async () => { throw new Error('unused') },
+    },
+  })
+  const ac1 = new AbortController()
+  const p1 = ctrl.resolveReplica({ replicaId: 'gateway-0' }, { signal: ac1.signal })
+  ac1.abort()
+  await assert.rejects(() => p1, (error) => error.code === 'LIFECYCLE_ABORTED')
+  assert.equal(resolveCalls, 0)
+
+  const ac2 = new AbortController()
+  const ctrl2 = createBackedLifecycleController({
+    runContext: { runId: 'r', deploymentSha: SHA_LOCAL },
+    onOperationEvent: (event) => events.push(event.phase),
+    backend: {
+      listReplicas: async () => [view],
+      resolveReplica: async () => { queueMicrotask(() => ac2.abort()); return view },
+      drainReplica: async () => ({ exited: true, exitedAt: new Date().toISOString() }),
+      startReplica: async () => { throw new Error('unused') },
+      stopReplica: async () => { throw new Error('unused') },
+    },
+  })
+  await assert.rejects(
+    () => ctrl2.drainGateway({ replicaId: 'gateway-0', actionId: 'drain-abort-before-req', signal: ac2.signal }),
+    (error) => error.code === 'LIFECYCLE_ABORTED',
+  )
+  assert.deepEqual(events, [])
+})

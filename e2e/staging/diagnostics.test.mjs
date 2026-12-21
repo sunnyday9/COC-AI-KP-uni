@@ -1516,6 +1516,26 @@ test('worker_stop failover bracket enforces initiator, seq order, timestamp boun
     return ev
   })
   checkRejected('missing worker_stop_requested event', (ev) => ev.filter((item) => item.key !== 'requested'))
+  checkRejected('non-harness worker_stop_requested event', (ev) => {
+    ev[0].input.initiator = 'client'
+    return ev
+  })
+  checkRejected('wrong-intent worker_stop_requested event', (ev) => {
+    ev[0].input.intent = 'unexpected'
+    return ev
+  })
+  checkRejected('wrong-replica worker_stop_requested event', (ev) => {
+    ev[0].input.replicaId = 'room-worker-9'
+    return ev
+  })
+  checkRejected('wrong-instance worker_stop_requested event', (ev) => {
+    ev[0].input.instanceId = 'worker-fake'
+    return ev
+  })
+  checkRejected('wrong-role worker_stop_requested event', (ev) => {
+    ev[0].input.role = 'gateway'
+    return ev
+  })
 })
 
 test('targetController observedCompletedAt bounds *_completed while keeping client_closed strict', () => {
@@ -1594,6 +1614,36 @@ test('targetController observedCompletedAt bounds *_completed while keeping clie
   })
   assert.equal(tooLateObserved.classification, 'unclassified')
   assert.equal(tooLateObserved.reason, 'causal_time_order_mismatch')
+
+  // Remote clock ahead within LIFECYCLE_CLOCK_SKEW_MS (5000ms) yields observedCompletedAt < exitedAt.
+  const skewStop = operation({
+    actionId: 'stop-target-1', operation: 'stopWorker', role: 'room-worker',
+    replicaId: 'room-worker-0', previousInstanceId: 'worker-old', previousRevision: SHA,
+    requestedAt: new Date(baseMs).toISOString(),
+    exitedAt: new Date(baseMs + 2245).toISOString(),
+    outcome: 'stopped',
+    evidence: { exitedObserved: true, targetController: true, observedCompletedAt: new Date(baseMs + 245).toISOString() },
+  })
+  assert.equal(
+    classifyClientClosed({ timelineId: validStop.byKey.close.timelineId }, {
+      timeline: validStop.timeline.list(), lifecycleEvents: [skewStop], ...scope,
+    }).classification,
+    'worker_stop',
+  )
+  const excessSkewStop = operation({
+    actionId: 'stop-target-1', operation: 'stopWorker', role: 'room-worker',
+    replicaId: 'room-worker-0', previousInstanceId: 'worker-old', previousRevision: SHA,
+    requestedAt: new Date(baseMs).toISOString(),
+    exitedAt: new Date(baseMs + 5246).toISOString(),
+    outcome: 'stopped',
+    evidence: { exitedObserved: true, targetController: true, observedCompletedAt: new Date(baseMs + 245).toISOString() },
+  })
+  assert.equal(
+    classifyClientClosed({ timelineId: validStop.byKey.close.timelineId }, {
+      timeline: validStop.timeline.list(), lifecycleEvents: [excessSkewStop], ...scope,
+    }).classification,
+    'unclassified',
+  )
 
   const drainRecord = operation({
     actionId: 'drain-target-1', operation: 'drainGateway', role: 'gateway',

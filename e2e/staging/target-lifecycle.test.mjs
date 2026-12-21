@@ -1143,6 +1143,8 @@ test('target lifecycle shares caller clock, emits boundary events, and keeps cau
     }
     const runContext = { runId: CONTEXT.runId, deploymentSha: SHA, startedAt }
     const timeline = createTimeline({ runId: CONTEXT.runId, deploymentSha: SHA, startedAt: runContext.startedAt, clock: wallSharedClock })
+    let markDrainRequested
+    const drainRequested = new Promise((resolve) => { markDrainRequested = resolve })
     const onOperationEvent = ({ phase, operation, actionId, role, replicaId, instanceId, revision }) => {
       const prefix = operation === 'drainGateway' ? 'gateway_drain' : operation === 'stopWorker' ? 'worker_stop' : null
       if (!prefix) return
@@ -1150,6 +1152,7 @@ test('target lifecycle shares caller clock, emits boundary events, and keeps cau
         phase: 'paced', event: `${prefix}_${phase}`, initiator: 'harness', intent: prefix,
         actionId, role, replicaId, instanceId, revision,
       })
+      if (actionId === 'drain-target-clock-1' && phase === 'requested') markDrainRequested()
     }
     const controller = createTargetLifecycleController({
       manifest: manifest(server.endpoint), secrets: controllerSecrets(),
@@ -1160,6 +1163,7 @@ test('target lifecycle shares caller clock, emits boundary events, and keeps cau
     const drainPromise = controller.drainGateway({
       replicaId: 'gateway-0', actionId: 'drain-target-clock-1', reason: 'drain-check',
     })
+    await drainRequested
     await new Promise((resolve) => setTimeout(resolve, 10))
     const drainClose = timeline.append({
       phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain',

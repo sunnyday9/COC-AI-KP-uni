@@ -221,6 +221,24 @@ test('same-millisecond process samples with distinct sampleSeq are preserved wit
   assert.equal(summary.sampleCounts.duplicatesIgnored, 1)
   const prep = summary.processes.perReplica.find((row) => row.replicaId === 'preparation-worker-0')
   assert.equal(prep.phases.setup.maxRssBytes, 650145792)
+
+  // Out-of-order same-millisecond samples sort by (atMs, sampleSeq) for sustained growth.
+  const ordered = createCollector()
+  for (const [sampleSeq, pending, oldest] of [[2, 1, 10], [1, 0, 5], [3, 2, 20]]) {
+    ordered.ingest(processSample({
+      role: 'room-worker', replicaId: 'room-worker-1', instanceId: 'room-worker-1-instance-0',
+      phase: 'paced', at: at(40), sampleSeq, memoryLimitBytes: 2000,
+      keeper: { active: 0, pending, queue: {} }, queueOldestMs: oldest,
+    }))
+  }
+  ordered.ingest(processSample({
+    role: 'room-worker', replicaId: 'room-worker-1', instanceId: 'room-worker-1-instance-0',
+    phase: 'paced', at: at(55), sampleSeq: 4, memoryLimitBytes: 2000,
+    keeper: { active: 0, pending: 3, queue: {} }, queueOldestMs: 30,
+  }))
+  const workerAgg = ordered.summarize().processes.perReplica.find((row) => row.replicaId === 'room-worker-1')
+  assert.equal(workerAgg.postWarmup.queueGrowth, true)
+  assert.equal(workerAgg.postWarmup.oldestGrowth, true)
 })
 
 test('out-of-order samples aggregate by timestamp and detect persistent queue growth', () => {
