@@ -403,23 +403,94 @@ function hasCompetingClientClosed(evidence, selected) {
   })
 }
 
-function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, actionId, evidence) {
+const WORKER_FAILOVER_MAX_MS = 60_000
+
+function isReconnectTerminal(candidate) {
+  return candidate.event === 'reconnect_completed' || candidate.event === 'reconnect_failed'
+}
+
+function timelineMonotonicAround(records, target, targetAtMs) {
+  if (!Number.isSafeInteger(target.seq)) return false
+  for (const candidate of records) {
+    if (!Number.isSafeInteger(candidate.seq)) continue
+    const candidateAtMs = parseEventTime(candidate.at)
+    if (candidateAtMs === null) return false
+    if (candidate.seq < target.seq && candidateAtMs > targetAtMs) return false
+    if (candidate.seq > target.seq && candidateAtMs < targetAtMs) return false
+  }
+  return true
+}
+
+function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, evidence) {
+  if (close.intent !== 'worker_stop') return false
   if (close.clientId === undefined || close.connectionId === undefined) return false
-  const starts = evidence.timelineRecords.filter((candidate) =>
+  if (close.replicaId === undefined || close.instanceId === undefined || close.revision === undefined) return false
+  const records = evidence.timelineRecords
+  const starts = records.filter((candidate) =>
     candidate.event === 'reconnect_started' && candidate.intent === 'worker_stop' &&
     candidate.actionId === actionId && candidate.clientId === close.clientId &&
     candidate.connectionId === close.connectionId && typeof candidate.requestId === 'string')
   if (starts.length !== 1) return false
   const start = starts[0]
-  const startedAtMs = parseEventTime(start.at)
-  if (startedAtMs === null || startedAtMs < requestedAtMs || startedAtMs > closeAtMs) return false
-  const ends = evidence.timelineRecords.filter((candidate) =>
-    (candidate.event === 'reconnect_completed' || candidate.event === 'reconnect_failed') &&
-    candidate.intent === 'worker_stop' && candidate.actionId === actionId &&
-    candidate.clientId === close.clientId && candidate.requestId === start.requestId)
+  if (start.initiator !== 'harness') return false
+  if (close.requestId !== undefined && close.requestId !== start.requestId) return false
+  if (start.replicaId !== close.replicaId || start.instanceId !== close.instanceId || start.revision !== close.revision) {
+    return false
+  }
+  if (records.filter((candidate) => candidate.event === 'reconnect_started' && candidate.connectionId === close.connectionId).length !== 1) {
+    return false
+  }
+  if (records.filter((candidate) => candidate.event === 'reconnect_started' && candidate.actionId === actionId && candidate.clientId === close.clientId).length !== 1) {
+    return false
+  }
+  if (records.filter((candidate) => candidate.event === 'reconnect_started' && candidate.requestId === start.requestId).length !== 1) {
+    return false
+  }
+  const ends = records.filter((candidate) =>
+    isReconnectTerminal(candidate) && candidate.intent === 'worker_stop' &&
+    candidate.actionId === actionId && candidate.clientId === close.clientId &&
+    candidate.requestId === start.requestId)
   if (ends.length !== 1) return false
-  const endedAtMs = parseEventTime(ends[0].at)
-  return endedAtMs !== null && endedAtMs >= closeAtMs
+  const end = ends[0]
+  if (end.initiator !== 'harness') return false
+  if (end.revision !== undefined && end.revision !== close.revision) return false
+  if (end.event === 'reconnect_completed' && (end.connectionId === undefined || end.connectionId === close.connectionId)) {
+    return false
+  }
+  if (records.filter((candidate) => isReconnectTerminal(candidate) && candidate.requestId === start.requestId).length !== 1) {
+    return false
+  }
+  if (records.filter((candidate) => isReconnectTerminal(candidate) && candidate.actionId === actionId && candidate.clientId === close.clientId).length !== 1) {
+    return false
+  }
+  if (start.roomId !== undefined || close.roomId !== undefined || end.roomId !== undefined) {
+    if (start.roomId !== close.roomId || end.roomId !== close.roomId) return false
+  }
+  if (!Number.isSafeInteger(start.seq) || !Number.isSafeInteger(close.seq) || !Number.isSafeInteger(end.seq) ||
+      !(start.seq < close.seq && close.seq < end.seq)) {
+    return false
+  }
+  if (Number.isFinite(start.sinceStartMs) && Number.isFinite(close.sinceStartMs) && Number.isFinite(end.sinceStartMs) &&
+      !(start.sinceStartMs <= close.sinceStartMs && close.sinceStartMs <= end.sinceStartMs)) {
+    return false
+  }
+  const startedAtMs = parseEventTime(start.at)
+  const endedAtMs = parseEventTime(end.at)
+  if (startedAtMs === null || endedAtMs === null) return false
+  if (startedAtMs < requestedAtMs || startedAtMs > closeAtMs || endedAtMs < closeAtMs) return false
+  if (endedAtMs > exitedAtMs + WORKER_FAILOVER_MAX_MS) return false
+  for (const actionEvent of actionEvents) {
+    if (actionEvent.event !== 'worker_stop_requested') continue
+    const reqTimeMs = parseEventTime(actionEvent.at)
+    if (reqTimeMs === null || startedAtMs < reqTimeMs) return false
+    if (Number.isSafeInteger(actionEvent.seq) && start.seq <= actionEvent.seq) return false
+  }
+  if (!timelineMonotonicAround(records, start, startedAtMs) ||
+      !timelineMonotonicAround(records, close, closeAtMs) ||
+      !timelineMonotonicAround(records, end, endedAtMs)) {
+    return false
+  }
+  return true
 }
 
 function verifyCausalTimeOrder(event, record, actionId, evidence, classification) {
@@ -449,23 +520,23 @@ function verifyCausalTimeOrder(event, record, actionId, evidence, classification
     }
     if (hasCompetingClientClosed(evidence, close)) return { ok: false, reason: 'ambiguous' }
   }
-  const earliestCloseMs = Math.min(...closeTimes)
-  let latestInWindowCloseMs = null
-  for (let i = 0; i < closeEvents.length; i++) {
-    const closeAtMs = closeTimes[i]
-    const bracketedFailover = classification === 'worker_stop' &&
-      hasWorkerFailoverBracket(closeEvents[i], closeAtMs, requestedAtMs, actionId, evidence)
-    if (closeAtMs < requestedAtMs || (closeAtMs > exitedAtMs && !bracketedFailover)) {
-      return { ok: false, reason: 'causal_time_order_mismatch' }
-    }
-    if (!bracketedFailover) {
-      latestInWindowCloseMs = latestInWindowCloseMs === null ? closeAtMs : Math.max(latestInWindowCloseMs, closeAtMs)
-    }
-  }
   const actionPrefix = classification === 'gateway_drain' ? 'gateway_drain' : 'worker_stop'
   const actionEvents = evidence.timelineRecords.filter((candidate) =>
     candidate.actionId === actionId &&
     (candidate.event === `${actionPrefix}_requested` || candidate.event === `${actionPrefix}_completed`))
+  const earliestCloseMs = Math.min(...closeTimes)
+  let latestInWindowCloseMs = null
+  for (let i = 0; i < closeEvents.length; i++) {
+    const closeAtMs = closeTimes[i]
+    const postExitBracketed = classification === 'worker_stop' && closeAtMs > exitedAtMs &&
+      hasWorkerFailoverBracket(closeEvents[i], closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, evidence)
+    if (closeAtMs < requestedAtMs || (closeAtMs > exitedAtMs && !postExitBracketed)) {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+    if (!postExitBracketed) {
+      latestInWindowCloseMs = latestInWindowCloseMs === null ? closeAtMs : Math.max(latestInWindowCloseMs, closeAtMs)
+    }
+  }
   let latestRequestMs = null
   let earliestCompletionMs = null
   for (const actionEvent of actionEvents) {

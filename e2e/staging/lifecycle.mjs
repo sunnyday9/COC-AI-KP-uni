@@ -1299,20 +1299,29 @@ export function createLocalLifecycleController({
       startError: undefined,
       exitPromise,
       resolveExit,
+      pendingExitEvents: new Map(),
     }
     const onExit = (code, exitSignal) => {
-      const pendingExitEvent = record.pendingExitEvent
-      record.pendingExitEvent = null
+      const pendingExitEvents = [...record.pendingExitEvents.values()]
+      record.pendingExitEvents.clear()
       record.active = false
       record.ready = false
       record.exitCode = Number.isInteger(code) ? code : null
       record.exitSignal = typeof exitSignal === 'string' ? exitSignal : null
-      try {
-        if (pendingExitEvent) onOperationEvent?.({ phase: 'completed', ...pendingExitEvent })
-      } finally {
-        record.exitedAt ??= isoNow()
-        resolveExit()
+      for (const entry of pendingExitEvents) {
+        if (entry.cancelled || entry.signal?.aborted) continue
+        try {
+          onOperationEvent?.({
+            phase: 'completed', operation: entry.operation, actionId: entry.actionId,
+            role: entry.role, replicaId: entry.replicaId, instanceId: entry.instanceId,
+            revision: entry.revision,
+          })
+        } catch (error) {
+          entry.callbackError = error
+        }
       }
+      record.exitedAt ??= isoNow()
+      resolveExit()
     }
     child.once('exit', onExit)
     child.on?.('error', (error) => {
@@ -1418,6 +1427,36 @@ export function createLocalLifecycleController({
     }
   }
 
+  async function withPendingExitEvent(record, { operation, actionId }, signal, run) {
+    const entry = {
+      operation, actionId, role: record.lifecycleRole,
+      replicaId: record.replicaId, instanceId: record.instanceId, revision: record.revision,
+      signal, cancelled: false, callbackError: undefined,
+    }
+    const onAbort = () => {
+      entry.cancelled = true
+      if (record.pendingExitEvents.get(actionId) === entry) record.pendingExitEvents.delete(actionId)
+    }
+    if (!signal?.aborted) {
+      record.pendingExitEvents.set(actionId, entry)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    }
+    try {
+      const result = await run()
+      if (entry.callbackError !== undefined) {
+        throw new LifecycleError('LIFECYCLE_BACKEND_FAILED', {
+          causeCode: safeErrorCode(entry.callbackError),
+          cause: entry.callbackError,
+        })
+      }
+      return result
+    } finally {
+      entry.cancelled = true
+      signal?.removeEventListener('abort', onAbort)
+      if (record.pendingExitEvents.get(actionId) === entry) record.pendingExitEvents.delete(actionId)
+    }
+  }
+
   const localBackend = {
     async listReplicas() {
       return [...replicas.values()].map(toView)
@@ -1445,11 +1484,7 @@ export function createLocalLifecycleController({
       }
       if (!record.active) throw new LifecycleError('LIFECYCLE_INSTANCE_NOT_LIVE', { field: 'active' })
       const started = clockNow()
-      record.pendingExitEvent = {
-        operation: 'drainGateway', actionId, role: record.lifecycleRole,
-        replicaId: record.replicaId, instanceId: record.instanceId, revision: record.revision,
-      }
-      try {
+      await withPendingExitEvent(record, { operation: 'drainGateway', actionId }, signal, async () => {
         try {
           record.child.send('drain')
         } catch (error) {
@@ -1458,9 +1493,7 @@ export function createLocalLifecycleController({
         await waitForRecordExit(record, {
           timeoutMs: limits.drainMs, signal, timeoutCode: 'gateway_drain_timeout',
         })
-      } finally {
-        record.pendingExitEvent = null
-      }
+      })
       return {
         exited: true,
         ...(Number.isSafeInteger(record.exitCode) ? { exitCode: record.exitCode } : {}),
@@ -1513,15 +1546,10 @@ export function createLocalLifecycleController({
       if (record.revision !== replica.revision) {
         throw new LifecycleError('LIFECYCLE_REVISION_MISMATCH', { field: 'revision' })
       }
-      record.pendingExitEvent = {
-        operation: 'stopWorker', actionId, role: record.lifecycleRole,
-        replicaId: record.replicaId, instanceId: record.instanceId, revision: record.revision,
-      }
-      try {
-        return await terminateRecord(record, { killSignal, signal })
-      } finally {
-        record.pendingExitEvent = null
-      }
+      return await withPendingExitEvent(
+        record, { operation: 'stopWorker', actionId }, signal,
+        () => terminateRecord(record, { killSignal, signal }),
+      )
     },
     async close() {
       const active = [...processes].filter((record) => record.active)
