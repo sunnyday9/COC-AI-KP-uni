@@ -312,8 +312,11 @@ function validateManifestFields(manifest) {
   if (manifest.leaseMs !== REFERENCE_TARGET_LEASE_MS) fail('INVALID_LEASE', 'leaseMs')
   expectInteger(manifest.seed, 'seed', 0, 2 ** 32 - 1)
   validateBoundary(manifest.boundary)
-  checkObject(manifest.secrets, 'secrets', ['jwtSecretRef'])
+  checkObject(manifest.secrets, 'secrets', ['jwtSecretRef'], ['faultRelaySecretRef'])
   checkSecretRef(manifest.secrets.jwtSecretRef, 'secrets.jwtSecretRef')
+  if (Object.hasOwn(manifest.secrets, 'faultRelaySecretRef')) {
+    checkSecretRef(manifest.secrets.faultRelaySecretRef, 'secrets.faultRelaySecretRef')
+  }
 
   const replicaIds = new Set()
   const instanceIds = new Set()

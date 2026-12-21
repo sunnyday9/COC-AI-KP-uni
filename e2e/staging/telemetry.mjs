@@ -34,7 +34,7 @@ const BUCKET_PATTERN = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/
 
 const PROCESS_FIELDS = [
   'rssBytes', 'eventLoopP99Ms', 'cpuUtilization', 'memoryLimitBytes', 'restartCount', 'oomKilled',
-  'exit', 'keeper', 'queueOldestMs', 'runtime', 'containerId',
+  'exit', 'keeper', 'queueOldestMs', 'runtime', 'containerId', 'openSockets', 'roomSubscriptions',
 ]
 const POSTGRES_FIELDS = [
   'connections', 'serverConnections', 'maxConnections', 'lockWaits', 'ioWaits',
@@ -56,6 +56,7 @@ const REPLACEMENT_FIELDS = [
   'previousInstanceId', 'nextInstanceId', 'previousRevision', 'nextRevision', 'requestedAt',
   'exitedAt', 'readyAt', 'exitCode', 'signal', 'outcome', 'failureCode', 'evidence',
 ]
+const MAX_TELEMETRY_BYTES = 64 * 1024 * 1024
 const ENVELOPE_FIELDS = [
   'schemaVersion', 'runId', 'deploymentSha', 'generatedAt', 'phases', 'samples', 'replacements',
   'generatorRates',
@@ -208,6 +209,11 @@ function normalizeProcessMetrics(input) {
   }
   if (input.oomKilled !== undefined) result.oomKilled = expectBoolean(input.oomKilled, 'oomKilled')
   if (input.queueOldestMs !== undefined) result.queueOldestMs = expectFinite(input.queueOldestMs, 'queueOldestMs')
+  for (const key of ['openSockets', 'roomSubscriptions']) {
+    if (input[key] === undefined) continue
+    if (input.role !== 'gateway') fail('INVALID_ROLE', key)
+    result[key] = expectFinite(input[key], key, { integer: true })
+  }
   if (input.runtime !== undefined) {
     if (!['process', 'container'].includes(input.runtime)) fail('INVALID_VALUE', 'runtime')
     result.runtime = input.runtime
@@ -417,14 +423,20 @@ export function createAuthorizedTelemetrySource({
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) fail('INVALID_VALUE', 'timeoutMs')
   const telemetryUrl = url.href.replace(/\/+$/, '') + '/v1/telemetry'
   return {
-    async load({ runId, deploymentSha, signal } = {}) {
+    async load({ runId, deploymentSha, phases, signal } = {}) {
       if (typeof runId !== 'string' || !ID_PATTERN.test(runId)) fail('INVALID_VALUE', 'runId')
       if (typeof deploymentSha !== 'string' || !SHA_PATTERN.test(deploymentSha)) fail('INVALID_VALUE', 'deploymentSha')
       const timeoutSignal = AbortSignal.timeout(timeoutMs)
       const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+      const scopedUrl = new URL(telemetryUrl)
+      if (phases !== undefined) {
+        scopedUrl.searchParams.set('runId', runId)
+        scopedUrl.searchParams.set('deploymentSha', deploymentSha)
+        scopedUrl.searchParams.set('phases', JSON.stringify(phases))
+      }
       let response
       try {
-        response = await fetchImpl(telemetryUrl, {
+        response = await fetchImpl(scopedUrl.href, {
           ...fetchOptions,
           method: 'GET',
           headers: { Accept: 'application/json', Authorization: 'Bearer ' + token },
@@ -438,8 +450,20 @@ export function createAuthorizedTelemetrySource({
       if (!response.ok) fail('TELEMETRY_HTTP_ERROR', null, String(Number.isInteger(response.status) ? response.status : 'unknown'))
       let payload
       try {
-        const text = typeof response.text === 'function' ? await response.text() : JSON.stringify(await response.json())
-        payload = JSON.parse(text)
+        if (response.body?.[Symbol.asyncIterator]) {
+          const chunks = []
+          let bytes = 0
+          for await (const chunk of response.body) {
+            bytes += chunk.byteLength
+            if (bytes > MAX_TELEMETRY_BYTES) fail('TELEMETRY_PAYLOAD_INVALID')
+            chunks.push(chunk)
+          }
+          payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        } else {
+          const text = typeof response.text === 'function' ? await response.text() : JSON.stringify(await response.json())
+          if (Buffer.byteLength(text) > MAX_TELEMETRY_BYTES) fail('TELEMETRY_PAYLOAD_INVALID')
+          payload = JSON.parse(text)
+        }
       } catch {
         fail('TELEMETRY_PAYLOAD_INVALID')
       }
@@ -1130,6 +1154,18 @@ export class TelemetryCollector {
       this.duplicates = snapshot.duplicates
       throw error
     }
+  }
+
+  phaseWindows() {
+    return [...this.phases.values()].map(({ phase, startedAt, endedAt }) => ({ phase, startedAt, endedAt }))
+  }
+
+  gatewayOccupancy() {
+    const samples = this.samples.filter((sample) => sample.role === 'gateway' && sample.phase !== 'setup' &&
+      sample.openSockets !== undefined && sample.roomSubscriptions !== undefined)
+      .map(({ replicaId, instanceId, revision, at, phase, openSockets, roomSubscriptions }) =>
+        ({ replicaId, instanceId, revision, at, phase, openSockets, roomSubscriptions }))
+    return { schemaVersion: TELEMETRY_SCHEMA_VERSION, runId: this.runId, deploymentSha: this.deploymentSha, samples }
   }
 
   summarize() {

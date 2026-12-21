@@ -779,6 +779,46 @@ async function main() {
     }
   })
 
+  await runScenario('failed-or-aborted-startup-runs-quiescence-without-asset-deletion', async () => {
+    controllerMode = 'valid'
+    const cases = []
+    for (const cancelled of [false, true]) {
+      const controller = new AbortController()
+      let quiescenceCalls = 0
+      const proof = await executeTargetFixtureLifecycle(await lifecycleOptions({
+        signal: controller.signal,
+        beforeSeed: async () => {
+          if (cancelled) controller.abort()
+          else throw new Error('simulated readiness failure')
+        },
+        preparePins: async () => {
+          assert.fail('startup failure must prevent seeding')
+        },
+        beforeCleanup: async () => {
+          quiescenceCalls++
+          if (cancelled) throw Object.assign(new Error('simulated controller timeout'), { code: 'LIFECYCLE_TIMEOUT' })
+        },
+      }))
+      assert.equal(quiescenceCalls, 1)
+      assert.equal(proof.status, 'failed')
+      assert.equal(proof.error.stage, 'beforeSeed')
+      assert.equal(proof.seed, null)
+      assert.equal(proof.cleanup.triggered, false)
+      assert.equal(proof.cleanup.reason, 'no-write-started')
+      assert.deepEqual(proof.cleanup.quiescence, { complete: !cancelled })
+      assert.equal(proof.cleanup.complete, !cancelled)
+      if (cancelled) {
+        assert.equal(proof.error.code, 'ABORTED')
+        assert.deepEqual(proof.cleanup.errors, [{ code: 'LIFECYCLE_TIMEOUT', stage: 'cleanup.quiesce' }])
+      }
+      cases.push({ cancelled, error: proof.error, cleanup: proof.cleanup })
+    }
+    const database = await withPool((pool) => databaseEmptyCount(pool))
+    assert.ok(Object.values(database).every((count) => count === 0))
+    assert.deepEqual(await bucketKeys(), [])
+    return cases
+  })
+
   await runScenario('verification-failures-never-modify-remote-fixture', async () => {
     const results = {}
     controllerMode = 'valid'
