@@ -1761,3 +1761,73 @@ test('target worker failover uses the local completion observation when the remo
   assert.equal(classify(makeTimeline({ requestedIdentity: { ...stopIdentity, instanceId: 'worker-other' } }), stopRecord(50)).classification, 'unclassified')
   assert.equal(classify(makeTimeline(), stopRecord(50, false)).classification, 'unclassified')
 })
+
+test('target v2 exit proof does not order a cross-clock client close by timestamp', () => {
+  const baseMs = Date.parse('2026-12-21T10:00:00.000Z')
+  const at = (ms) => new Date(baseMs + ms).toISOString()
+  const request = {
+    schemaVersion: 1, runId: RUN, deploymentSha: SHA, actionId: 'v2-drain',
+    operation: 'drainGateway', replicaId: 'gateway-0', role: 'gateway', instanceId: 'gateway-old',
+  }
+  const causalProof = {
+    schemaVersion: 1, kind: 'child-ipc-ack', controllerEpoch: 'epoch-1',
+    request, challengeId: 'challenge-1', acceptedSeq: 1,
+    acknowledgement: {
+      seq: 2, challengeId: 'challenge-1', controllerEpoch: 'epoch-1', runId: RUN,
+      actionId: request.actionId, replicaId: request.replicaId, instanceId: request.instanceId,
+    },
+    exitObservedSeq: 3, exitedAt: at(140),
+  }
+  const record = operation({
+    actionId: request.actionId, operation: request.operation, role: request.role,
+    replicaId: request.replicaId, previousInstanceId: request.instanceId, previousRevision: SHA,
+    requestedAt: at(0), exitedAt: at(140), outcome: 'exited',
+    evidence: { targetController: true, observedCompletedAt: at(250), causalProof },
+  })
+  const identity = { actionId: request.actionId, replicaId: request.replicaId, instanceId: request.instanceId, revision: SHA }
+  const events = causalTimeline([
+    { key: 'request', atMs: baseMs + 1, input: { phase: 'paced', event: 'gateway_drain_requested', initiator: 'harness', intent: 'gateway_drain', ...identity, role: 'gateway' } },
+    { key: 'close', atMs: baseMs + 50, input: { phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain', ...identity, connectionId: 'conn-v2', clientId: 1 } },
+    { key: 'complete', atMs: baseMs + 245, input: { phase: 'paced', event: 'gateway_drain_completed', initiator: 'harness', intent: 'gateway_drain', ...identity, role: 'gateway' } },
+  ])
+  const result = classifyClientClosed({ timelineId: events.byKey.close.timelineId }, {
+    timeline: events.timeline.list(), lifecycleEvents: [record], runId: RUN, deploymentSha: SHA,
+  })
+  assert.equal(result.classification, 'unclassified')
+  assert.equal(result.reason, 'causal_time_order_mismatch')
+
+  const stopRequest = {
+    schemaVersion: 1, runId: RUN, deploymentSha: SHA, actionId: 'v2-stop',
+    operation: 'stopWorker', replicaId: 'room-worker-0', role: 'room-worker',
+    instanceId: 'worker-old', killSignal: 'SIGKILL',
+  }
+  const stopProof = {
+    schemaVersion: 1, kind: 'child-ipc-ack', controllerEpoch: 'epoch-1',
+    request: stopRequest, challengeId: 'challenge-2', acceptedSeq: 4,
+    acknowledgement: {
+      seq: 5, challengeId: 'challenge-2', controllerEpoch: 'epoch-1', runId: RUN,
+      actionId: stopRequest.actionId, replicaId: stopRequest.replicaId, instanceId: stopRequest.instanceId,
+    },
+    exitObservedSeq: 6, exitedAt: at(195),
+  }
+  const stopRecord = operation({
+    actionId: stopRequest.actionId, operation: stopRequest.operation, role: stopRequest.role,
+    replicaId: stopRequest.replicaId, previousInstanceId: stopRequest.instanceId, previousRevision: SHA,
+    requestedAt: at(200), exitedAt: at(195), outcome: 'stopped',
+    evidence: { targetController: true, killSignal: 'SIGKILL', observedCompletedAt: at(220), causalProof: stopProof },
+  })
+  const stopIdentity = { actionId: stopRequest.actionId, replicaId: stopRequest.replicaId, instanceId: stopRequest.instanceId, revision: SHA }
+  const gwIdentity = { actionId: stopRequest.actionId, replicaId: 'gateway-1', instanceId: 'gw-1-live', revision: SHA }
+  const stopEvents = causalTimeline([
+    { key: 'request', atMs: baseMs + 201, input: { phase: 'paced', event: 'worker_stop_requested', initiator: 'harness', intent: 'worker_stop', ...stopIdentity, role: 'room-worker' } },
+    { key: 'complete', atMs: baseMs + 219, input: { phase: 'paced', event: 'worker_stop_completed', initiator: 'harness', intent: 'worker_stop', ...stopIdentity, role: 'room-worker' } },
+    { key: 'rcStart', atMs: baseMs + 225, input: { phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'worker_stop', ...gwIdentity, requestId: 'rc-v2', connectionId: 'conn-old', clientId: 2 } },
+    { key: 'close', atMs: baseMs + 226, input: { phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'worker_stop', ...gwIdentity, connectionId: 'conn-old', clientId: 2 } },
+    { key: 'rcEnd', atMs: baseMs + 230, input: { phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'worker_stop', ...gwIdentity, requestId: 'rc-v2', connectionId: 'conn-new', clientId: 2 } },
+  ])
+  const stopResult = classifyClientClosed({ timelineId: stopEvents.byKey.close.timelineId }, {
+    timeline: stopEvents.timeline.list(), lifecycleEvents: [stopRecord], runId: RUN, deploymentSha: SHA,
+  })
+  assert.equal(stopResult.classification, 'unclassified')
+  assert.equal(stopResult.reason, 'causal_time_order_mismatch')
+})

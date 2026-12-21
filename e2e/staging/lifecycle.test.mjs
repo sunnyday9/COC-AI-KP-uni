@@ -20,6 +20,40 @@ const FAST_TIMEOUTS = Object.freeze({
 })
 const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 
+test('target proof cannot replace the caller action parameters with backend evidence', async () => {
+  const exitedAt = '2026-12-18T00:00:09.995Z'
+  const clock = { now: () => Date.parse('2026-12-18T00:00:10.000Z'), isoNow: () => '2026-12-18T00:00:10.000Z' }
+  for (const operation of ['drainGateway', 'stopWorker']) {
+    const gateway = operation === 'drainGateway'
+    const view = gateway ? replicaView() : workerView()
+    const actionId = `proof-${operation}`
+    const request = {
+      schemaVersion: 1, runId: RUN_ID, deploymentSha: SHA, actionId, operation,
+      replicaId: view.replicaId, role: view.role, instanceId: view.instanceId,
+      ...(gateway ? { reason: 'other-reason' } : { killSignal: 'SIGKILL' }),
+    }
+    const causalProof = {
+      schemaVersion: 1, kind: 'child-ipc-ack', controllerEpoch: 'epoch-1', request,
+      challengeId: 'challenge-1', acceptedSeq: 1,
+      acknowledgement: {
+        seq: 2, challengeId: 'challenge-1', controllerEpoch: 'epoch-1', runId: RUN_ID,
+        actionId, replicaId: view.replicaId, instanceId: view.instanceId,
+      },
+      exitObservedSeq: 3, exitedAt,
+    }
+    const result = { exited: true, exitedAt, evidence: {
+      targetController: true, causalProof,
+      ...(gateway ? { reason: 'other-reason' } : { killSignal: 'SIGKILL' }),
+    } }
+    const { backend } = makeBackend({ resolve: view, ...(gateway ? { drain: result } : { stop: result }) })
+    const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock })
+    const action = gateway
+      ? controller.drainGateway({ replicaId: view.replicaId, actionId, reason: 'requested-reason' })
+      : controller.stopWorker({ replicaId: view.replicaId, instanceId: view.instanceId, expectedRevision: SHA, actionId, killSignal: 'SIGTERM' })
+    await assert.rejects(action, { code: 'LIFECYCLE_RECORD_INVALID', field: 'evidence.causalProof' }, operation)
+  }
+})
+
 function assertUtc(value) {
   assert.match(value, UTC)
   assert.equal(new Date(value).toISOString(), value)
@@ -1582,4 +1616,57 @@ test('abort deferral timer stays refd and abort before microtask skips backend a
     (error) => error.code === 'LIFECYCLE_ABORTED',
   )
   assert.deepEqual(events, [])
+})
+
+test('unproven lifecycle records keep rejecting negative-skew exits while valid proofs stop at 5000ms', async () => {
+  const requestedAt = '2026-12-18T00:00:10.000Z'
+  const view = workerView()
+  const request = {
+    schemaVersion: 1, runId: RUN_ID, deploymentSha: SHA, actionId: 'proof-bound',
+    operation: 'stopWorker', replicaId: view.replicaId, role: view.role,
+    instanceId: view.instanceId, killSignal: 'SIGTERM',
+  }
+  const proofAt = (exitedAt) => ({
+    schemaVersion: 1, kind: 'child-ipc-ack', controllerEpoch: 'epoch-1', request,
+    challengeId: 'challenge-1', acceptedSeq: 1,
+    acknowledgement: {
+      seq: 2, challengeId: 'challenge-1', controllerEpoch: 'epoch-1', runId: RUN_ID,
+      actionId: request.actionId, replicaId: view.replicaId, instanceId: view.instanceId,
+    },
+    exitObservedSeq: 3, exitedAt,
+  })
+  const baseRecord = (exitedAt, evidence) => ({
+    schemaVersion: LIFECYCLE_RECORD_VERSION, actionId: request.actionId, runId: RUN_ID,
+    deploymentSha: SHA, operation: 'stopWorker', role: view.role, replicaId: view.replicaId,
+    previousInstanceId: view.instanceId, previousRevision: SHA,
+    requestedAt, exitedAt, outcome: 'stopped', evidence,
+  })
+
+  assert.throws(() => validateOperationRecord(baseRecord('2026-12-18T00:00:09.995Z', { killSignal: 'SIGTERM' })),
+    { code: 'LIFECYCLE_RECORD_INVALID', field: 'exitedAt' })
+  assert.throws(() => validateOperationRecord(baseRecord('2026-12-18T00:00:09.995Z', {
+    killSignal: 'SIGTERM', causalProof: proofAt('2026-12-18T00:00:09.995Z'),
+  })), { code: 'LIFECYCLE_RECORD_INVALID', field: 'evidence.causalProof' })
+  assert.throws(() => validateOperationRecord(baseRecord('2026-12-18T00:00:09.995Z', {
+    targetController: true, killSignal: 'SIGTERM',
+    causalProof: { ...proofAt('2026-12-18T00:00:09.995Z'), exitObservedSeq: 1 },
+  })), { code: 'LIFECYCLE_RECORD_INVALID', field: 'evidence.causalProof' })
+  assert.throws(() => validateOperationRecord(baseRecord('2026-12-18T00:00:04.999Z', {
+    targetController: true, killSignal: 'SIGTERM', causalProof: proofAt('2026-12-18T00:00:04.999Z'),
+  })), { code: 'LIFECYCLE_RECORD_INVALID', field: 'exitedAt' })
+  const accepted = validateOperationRecord(baseRecord('2026-12-18T00:00:05.000Z', {
+    targetController: true, killSignal: 'SIGTERM', causalProof: proofAt('2026-12-18T00:00:05.000Z'),
+  }))
+  assert.equal(accepted.exitedAt, '2026-12-18T00:00:05.000Z')
+
+  const clock = { now: () => Date.parse(requestedAt), isoNow: () => requestedAt }
+  const { backend } = makeBackend({
+    resolve: replicaView(),
+    drain: { exited: true, exitedAt: '2026-12-18T00:00:09.995Z' },
+  })
+  const controller = createBackedLifecycleController({ backend, runContext: CONTEXT, timeouts: FAST_TIMEOUTS, clock })
+  await assert.rejects(
+    controller.drainGateway({ replicaId: 'gateway-0', actionId: 'local-no-proof' }),
+    { code: 'LIFECYCLE_RECORD_INVALID', field: 'exitedAt' },
+  )
 })

@@ -5,6 +5,7 @@ import { X509Certificate } from 'node:crypto'
 import https from 'node:https'
 import { LifecycleError, createBackedLifecycleController, validateReplicaView } from './lifecycle.mjs'
 import { canonicalGatewayOrigin } from './placement.mjs'
+import { validTargetExitProof } from './target-causal-proof.mjs'
 
 export const TARGET_LIFECYCLE_VERSION = 1
 export const TARGET_LIFECYCLE_WINDOW_SKEW_MS = 5000
@@ -287,10 +288,11 @@ function parseActionResponse(text, request, manifest, context, timing) {
   }
   if (!isPlainObject(body)) fail('TARGET_LIFECYCLE_RESPONSE_INVALID')
   const replacing = request.operation === 'replaceGateway' || request.operation === 'replaceWorker'
+  const v2 = body.schemaVersion === 2
   const required = ['schemaVersion', 'runId', 'deploymentSha', 'actionId', 'operation', 'replica']
-  const optional = replacing ? ['readyAt'] : ['exit']
+  const optional = replacing ? ['readyAt'] : ['exit', ...(v2 ? ['causalProof'] : [])]
   checkObject(body, 'response', required, optional)
-  if (body.schemaVersion !== TARGET_LIFECYCLE_VERSION) {
+  if ((body.schemaVersion !== TARGET_LIFECYCLE_VERSION && !v2) || (v2 && replacing)) {
     fail('TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.schemaVersion')
   }
   if (body.runId !== manifest.runId || body.runId !== context.runId) {
@@ -358,8 +360,18 @@ function parseActionResponse(text, request, manifest, context, timing) {
   if (exitedAt === undefined) fail('TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.exit.exitedAt')
   const exitedField = exit.exitedAt === undefined ? 'response.replica.exitedAt' : 'response.exit.exitedAt'
   validateTime(exitedAt, exitedField)
-  checkObservedTime(exitedAt, exitedField, bounds, timing.requestedAt)
-  if (replica.exitedAt !== undefined) {
+  if (v2) {
+    if (!validTargetExitProof(body.causalProof, request, exitedAt)) {
+      fail('TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof')
+    }
+    const exitedAtMs = checkTimeInWindow(exitedAt, exitedField, bounds)
+    if (exitedAtMs < Date.parse(timing.requestedAt) - TARGET_LIFECYCLE_WINDOW_SKEW_MS) {
+      fail('TARGET_LIFECYCLE_RESPONSE_INVALID', exitedField)
+    }
+  } else {
+    checkObservedTime(exitedAt, exitedField, bounds, timing.requestedAt)
+  }
+  if (!v2 && replica.exitedAt !== undefined) {
     checkObservedTime(replica.exitedAt, 'response.replica.exitedAt', bounds, timing.requestedAt)
   }
   return {
@@ -367,7 +379,8 @@ function parseActionResponse(text, request, manifest, context, timing) {
     ...(exit.exitCode === undefined ? {} : { exitCode: exit.exitCode }),
     ...(exit.signal === undefined ? {} : { signal: exit.signal }),
     exitedAt,
-    evidence: { targetController: true, actionId: request.actionId, operation: request.operation },
+    evidence: { targetController: true, actionId: request.actionId, operation: request.operation,
+      ...(v2 ? { causalProof: body.causalProof } : {}) },
   }
 }
 
