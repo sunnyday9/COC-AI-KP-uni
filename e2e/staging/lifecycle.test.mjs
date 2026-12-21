@@ -1400,3 +1400,111 @@ test('concurrent local exit operations keep independent completed events and ski
     await harness.controller.close()
   }
 })
+
+test('onOperationEvent throw undefined, non-integer pid error exit, and exit-then-abort preserve exit and callback failures', async () => {
+  {
+    const events = []
+    const harness = createExitEventHarness({
+      spawnBehavior: 'manual',
+      onOperationEvent(event) {
+        events.push(`${event.actionId}:${event.phase}`)
+        if (event.phase === 'completed') throw undefined
+      },
+    })
+    const worker = await harness.controller.startReplica({ role: 'worker', index: 0, port: 41206, actionId: 'start-w' })
+    const p = harness.controller.stopWorker({
+      replicaId: worker.replicaId, instanceId: worker.instanceId, expectedRevision: SHA,
+      actionId: 'stop-undef', killSignal: 'SIGKILL',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    harness.getChild().finish(null, 'SIGKILL')
+    await assert.rejects(() => p, (error) => error instanceof LifecycleError && error.code === 'LIFECYCLE_BACKEND_FAILED')
+    assert.deepEqual(events, ['stop-undef:requested', 'stop-undef:completed'])
+    assert.equal(harness.controller.listRecords().find((r) => r.actionId === 'stop-undef')?.outcome, 'failed')
+    await harness.controller.close()
+  }
+
+  {
+    const events = []
+    let wall = Date.parse(CONTEXT.startedAt)
+    let perf = 0
+    let savedChild
+    const controller = createLocalLifecycleController({
+      runContext: CONTEXT,
+      timeouts: FAST_TIMEOUTS,
+      clock: { now: () => perf, isoNow: () => new Date(wall).toISOString() },
+      onOperationEvent: (event) => events.push(`${event.actionId}:${event.phase}`),
+      localRuntime: {
+        prepareProcess: async ({ role, index, port }) => ({ command: process.execPath, args: [], options: { role, index, port } }),
+        probeGateway: async () => ({ ready: true, status: 200 }),
+        spawn() {
+          savedChild = Object.assign(new EventEmitter(), {
+            pid: undefined, stdout: new EventEmitter(), stderr: new EventEmitter(),
+            connected: true, exitCode: null,
+            send(message) {
+              if (message === 'drain') {
+                queueMicrotask(() => {
+                  perf += 5; wall += 5
+                  savedChild.emit('error', Object.assign(new Error('pipe failed'), { code: 'EPIPE' }))
+                  savedChild.emit('exit', 0, null)
+                })
+              }
+            },
+            kill() {},
+          })
+          return savedChild
+        },
+      },
+    })
+    await controller.startReplica({ role: 'gateway', index: 0, port: 41207, actionId: 'start-g' })
+    const drained = await controller.drainGateway({ replicaId: 'gateway-0', actionId: 'drain-errpath' })
+    assert.equal(drained.outcome, 'exited')
+    assert.deepEqual(events, ['drain-errpath:requested', 'drain-errpath:completed'])
+    await controller.close()
+  }
+
+  {
+    const events = []
+    const harness = createExitEventHarness({
+      spawnBehavior: 'manual',
+      onOperationEvent: (event) => events.push(`${event.actionId}:${event.phase}`),
+    })
+    const worker = await harness.controller.startReplica({ role: 'worker', index: 0, port: 41208, actionId: 'start-w' })
+    const ac = new AbortController()
+    const p = harness.controller.stopWorker({
+      replicaId: worker.replicaId, instanceId: worker.instanceId, expectedRevision: SHA,
+      actionId: 'stop-exit-then-abort', killSignal: 'SIGKILL', signal: ac.signal,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    harness.getChild().finish(null, 'SIGKILL')
+    ac.abort()
+    const record = await p
+    assert.equal(record.outcome, 'stopped')
+    assert.deepEqual(events, ['stop-exit-then-abort:requested', 'stop-exit-then-abort:completed'])
+    await harness.controller.close()
+  }
+
+  {
+    const events = []
+    const harness = createExitEventHarness({
+      spawnBehavior: 'manual',
+      onOperationEvent(event) {
+        events.push(`${event.actionId}:${event.phase}`)
+        if (event.phase === 'completed') throw new Error('boom-before-abort')
+      },
+    })
+    const worker = await harness.controller.startReplica({ role: 'worker', index: 0, port: 41209, actionId: 'start-w' })
+    const ac = new AbortController()
+    const p = harness.controller.stopWorker({
+      replicaId: worker.replicaId, instanceId: worker.instanceId, expectedRevision: SHA,
+      actionId: 'stop-throw-then-abort', killSignal: 'SIGKILL', signal: ac.signal,
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    harness.getChild().finish(null, 'SIGKILL')
+    ac.abort()
+    await assert.rejects(() => p, (error) => error instanceof LifecycleError &&
+      error.code === 'LIFECYCLE_BACKEND_FAILED' && error.cause?.message === 'boom-before-abort')
+    assert.deepEqual(events, ['stop-throw-then-abort:requested', 'stop-throw-then-abort:completed'])
+    await harness.controller.close()
+  }
+})

@@ -196,6 +196,33 @@ test('duplicate samples are idempotent while conflicting duplicates are rejected
   assert.equal(summary.sampleCounts.duplicatesIgnored, 1)
 })
 
+test('same-millisecond process samples with distinct sampleSeq are preserved without conflict', () => {
+  const base = processSample({
+    role: 'preparation-worker', replicaId: 'preparation-worker-0',
+    instanceId: 'prep-0-instance-0', phase: 'setup', at: at(5),
+    rssBytes: 650014720, eventLoopP99Ms: 22.429695,
+  })
+  const c = new TelemetryCollector({
+    runId: RUN, deploymentSha: SHA, startedAt: at(0),
+    expectedReplicas: [
+      ...defaultReplicas,
+      { replicaId: 'preparation-worker-0', role: 'preparation-worker', revision: SHA, instanceId: 'prep-0-instance-0', memoryBytes: 1000 },
+    ],
+  })
+  c.beginPhase('setup', at(0))
+  assert.equal(c.ingest({ ...base, sampleSeq: 1, rssBytes: 650014720 }).duplicate, false)
+  assert.equal(c.ingest({ ...base, sampleSeq: 2, rssBytes: 650014720 }).duplicate, false)
+  assert.equal(c.ingest({ ...base, sampleSeq: 3, rssBytes: 650145792 }).duplicate, false)
+  assert.equal(c.ingest({ ...base, sampleSeq: 3, rssBytes: 650145792 }).duplicate, true)
+  expectTelemetryError(() => c.ingest({ ...base, sampleSeq: 3, rssBytes: 650200000 }), 'DUPLICATE_SAMPLE_CONFLICT')
+  expectTelemetryError(() => c.ingest({ ...base, sampleSeq: -1 }), 'INVALID_VALUE')
+  const summary = c.summarize()
+  assert.equal(summary.sampleCounts.total, 3)
+  assert.equal(summary.sampleCounts.duplicatesIgnored, 1)
+  const prep = summary.processes.perReplica.find((row) => row.replicaId === 'preparation-worker-0')
+  assert.equal(prep.phases.setup.maxRssBytes, 650145792)
+})
+
 test('out-of-order samples aggregate by timestamp and detect persistent queue growth', () => {
   const collector = createCollector()
   const times = [40, 45, 50, 55]

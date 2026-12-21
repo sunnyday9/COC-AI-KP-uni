@@ -1515,4 +1515,129 @@ test('worker_stop failover bracket enforces initiator, seq order, timestamp boun
     })
     return ev
   })
+  checkRejected('missing worker_stop_requested event', (ev) => ev.filter((item) => item.key !== 'requested'))
+})
+
+test('targetController observedCompletedAt bounds *_completed while keeping client_closed strict', () => {
+  const scope = { runId: RUN, deploymentSha: SHA }
+  const baseMs = Date.parse('2026-12-21T09:58:49.730Z')
+  const stopIdentity = {
+    actionId: 'stop-target-1', replicaId: 'room-worker-0',
+    instanceId: 'worker-old', revision: SHA, role: 'room-worker',
+  }
+  const gwIdentity = {
+    actionId: 'stop-target-1', replicaId: 'gateway-1',
+    instanceId: 'gateway-1:old', revision: SHA,
+  }
+  const targetStop = (observedOffsetMs, targetController = true) => operation({
+    actionId: 'stop-target-1', operation: 'stopWorker', role: 'room-worker',
+    replicaId: 'room-worker-0', previousInstanceId: 'worker-old', previousRevision: SHA,
+    requestedAt: new Date(baseMs).toISOString(),
+    exitedAt: new Date(baseMs + 140).toISOString(),
+    outcome: 'stopped',
+    evidence: {
+      exitedObserved: true, targetController,
+      ...(observedOffsetMs === null ? {} : { observedCompletedAt: new Date(baseMs + observedOffsetMs).toISOString() }),
+    },
+  })
+  const stopTimeline = (completedOffsetMs) => causalTimeline([
+    {
+      key: 'requested', atMs: baseMs + 1,
+      input: { phase: 'paced', event: 'worker_stop_requested', initiator: 'harness', intent: 'worker_stop', ...stopIdentity },
+    },
+    {
+      key: 'rcStart', atMs: baseMs + 240,
+      input: {
+        phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'worker_stop',
+        ...gwIdentity, requestId: 'rc-1', connectionId: 'conn-1', clientId: 2,
+      },
+    },
+    {
+      key: 'close', atMs: baseMs + 241,
+      input: {
+        phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'worker_stop',
+        ...gwIdentity, connectionId: 'conn-1', clientId: 2,
+      },
+    },
+    {
+      key: 'completed', atMs: baseMs + completedOffsetMs,
+      input: { phase: 'paced', event: 'worker_stop_completed', initiator: 'harness', intent: 'worker_stop', ...stopIdentity },
+    },
+    {
+      key: 'rcEnd', atMs: baseMs + Math.max(250, completedOffsetMs + 5),
+      input: {
+        phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'worker_stop',
+        actionId: 'stop-target-1', replicaId: 'gateway-0', instanceId: 'gateway-0:new', revision: SHA,
+        requestId: 'rc-1', connectionId: 'conn-2', clientId: 2,
+      },
+    },
+  ])
+  const validStop = stopTimeline(245)
+  assert.equal(
+    classifyClientClosed({ timelineId: validStop.byKey.close.timelineId }, {
+      timeline: validStop.timeline.list(), lifecycleEvents: [targetStop(250)], ...scope,
+    }).classification,
+    'worker_stop',
+  )
+  const localSame = classifyClientClosed({ timelineId: validStop.byKey.close.timelineId }, {
+    timeline: validStop.timeline.list(), lifecycleEvents: [targetStop(250, false)], ...scope,
+  })
+  assert.equal(localSame.classification, 'unclassified')
+  assert.equal(localSame.reason, 'causal_time_order_mismatch')
+  const pastObserved = classifyClientClosed({ timelineId: validStop.byKey.close.timelineId }, {
+    timeline: validStop.timeline.list(), lifecycleEvents: [targetStop(244)], ...scope,
+  })
+  assert.equal(pastObserved.classification, 'unclassified')
+  assert.equal(pastObserved.reason, 'causal_time_order_mismatch')
+  const tooLateObserved = classifyClientClosed({ timelineId: validStop.byKey.close.timelineId }, {
+    timeline: validStop.timeline.list(), lifecycleEvents: [targetStop(140 + 60_001)], ...scope,
+  })
+  assert.equal(tooLateObserved.classification, 'unclassified')
+  assert.equal(tooLateObserved.reason, 'causal_time_order_mismatch')
+
+  const drainRecord = operation({
+    actionId: 'drain-target-1', operation: 'drainGateway', role: 'gateway',
+    replicaId: 'gateway-0', previousInstanceId: 'gateway-0:old', previousRevision: SHA,
+    requestedAt: new Date(baseMs).toISOString(),
+    exitedAt: new Date(baseMs + 140).toISOString(),
+    outcome: 'exited',
+    evidence: { exitedObserved: true, targetController: true, observedCompletedAt: new Date(baseMs + 250).toISOString() },
+  })
+  const drainIdentity = { actionId: 'drain-target-1', replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA }
+  const drainPostExitClose = causalTimeline([
+    {
+      key: 'requested', atMs: baseMs + 1,
+      input: { phase: 'paced', event: 'gateway_drain_requested', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, role: 'gateway' },
+    },
+    {
+      key: 'close', atMs: baseMs + 150,
+      input: { phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, connectionId: 'conn-d', clientId: 1 },
+    },
+    {
+      key: 'completed', atMs: baseMs + 245,
+      input: { phase: 'paced', event: 'gateway_drain_completed', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, role: 'gateway' },
+    },
+  ])
+  assert.equal(
+    classifyClientClosed({ timelineId: drainPostExitClose.byKey.close.timelineId }, {
+      timeline: drainPostExitClose.timeline.list(), lifecycleEvents: [drainRecord], ...scope,
+    }).classification,
+    'unclassified',
+  )
+  const drainMissingReq = causalTimeline([
+    {
+      key: 'close', atMs: baseMs + 50,
+      input: { phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, connectionId: 'conn-d', clientId: 1 },
+    },
+    {
+      key: 'completed', atMs: baseMs + 245,
+      input: { phase: 'paced', event: 'gateway_drain_completed', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, role: 'gateway' },
+    },
+  ])
+  assert.equal(
+    classifyClientClosed({ timelineId: drainMissingReq.byKey.close.timelineId }, {
+      timeline: drainMissingReq.timeline.list(), lifecycleEvents: [drainRecord], ...scope,
+    }).classification,
+    'unclassified',
+  )
 })

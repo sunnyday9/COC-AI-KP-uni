@@ -1091,6 +1091,121 @@ test('wraps backend errors into lifecycle failure records without leaking secret
   }
 })
 
+test('target lifecycle shares caller clock, emits boundary events, and keeps causal attribution passed with HTTP latency', async (t) => {
+  if (!tls) {
+    t.skip('openssl is unavailable')
+    return
+  }
+  const { createTimeline } = await import('./timeline.mjs')
+  const { collectDiagnosticsReport, classifyClientClosed } = await import('./diagnostics.mjs')
+  const startedAt = new Date(Date.now() - 5000).toISOString()
+  const replicas = [
+    gatewayView(0, { startedAt, readyAt: startedAt }),
+    gatewayView(1, { startedAt, readyAt: startedAt }),
+    workerView('room-worker', 0, { startedAt, readyAt: startedAt }),
+  ]
+  const server = await startController((entry, res) => {
+    if (entry.method === 'GET' && entry.url === '/control/v1/replicas') {
+      return sendJson(res, {
+        schemaVersion: TARGET_LIFECYCLE_VERSION, runId: CONTEXT.runId, deploymentSha: SHA,
+        generatedAt: new Date().toISOString(), replicas,
+      })
+    }
+    if (entry.method === 'POST' && entry.url === '/control/v1/actions') {
+      const body = entry.json
+      const replica = replicas.find((item) => item.replicaId === body.replicaId)
+      setTimeout(() => {
+        const exitedAt = new Date().toISOString()
+        replica.active = false
+        replica.ready = false
+        replica.exitedAt = exitedAt
+        if (body.operation === 'drainGateway') Object.assign(replica, { exitCode: 0, signal: 'SIGTERM' })
+        else Object.assign(replica, { signal: body.killSignal })
+        setTimeout(() => {
+          sendJson(res, {
+            schemaVersion: TARGET_LIFECYCLE_VERSION, runId: CONTEXT.runId, deploymentSha: SHA,
+            actionId: body.actionId, operation: body.operation, replica,
+            exit: {
+              exited: true, exitedAt,
+              ...(body.operation === 'drainGateway' ? { exitCode: 0, signal: 'SIGTERM' } : { signal: body.killSignal }),
+            },
+          })
+        }, 60)
+      }, 40)
+      return
+    }
+    sendJson(res, { code: 'NOT_FOUND' }, 404)
+  })
+  try {
+    const wallSharedClock = {
+      now: () => performance.now(),
+      isoNow: () => new Date(Date.now()).toISOString(),
+    }
+    const runContext = { runId: CONTEXT.runId, deploymentSha: SHA, startedAt }
+    const timeline = createTimeline({ runId: CONTEXT.runId, deploymentSha: SHA, startedAt: runContext.startedAt, clock: wallSharedClock })
+    const onOperationEvent = ({ phase, operation, actionId, role, replicaId, instanceId, revision }) => {
+      const prefix = operation === 'drainGateway' ? 'gateway_drain' : operation === 'stopWorker' ? 'worker_stop' : null
+      if (!prefix) return
+      timeline.append({
+        phase: 'paced', event: `${prefix}_${phase}`, initiator: 'harness', intent: prefix,
+        actionId, role, replicaId, instanceId, revision,
+      })
+    }
+    const controller = createTargetLifecycleController({
+      manifest: manifest(server.endpoint), secrets: controllerSecrets(),
+      runContext, timeoutMs: 3000, clock: wallSharedClock, onOperationEvent,
+    })
+    await controller.initialize()
+    timeline.append({ phase: 'setup', event: 'run_started', initiator: 'harness', intent: 'setup' })
+    const drainPromise = controller.drainGateway({
+      replicaId: 'gateway-0', actionId: 'drain-target-clock-1', reason: 'drain-check',
+    })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const drainClose = timeline.append({
+      phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain',
+      actionId: 'drain-target-clock-1', replicaId: 'gateway-0', instanceId: 'gateway-0-instance-1',
+      revision: SHA, connectionId: 'conn-drain-target', clientId: 1,
+    })
+    const drained = await drainPromise
+    assert.ok(drained.evidence.observedCompletedAt)
+    assert.ok(Date.parse(drained.evidence.observedCompletedAt) >= Date.parse(drained.exitedAt))
+    const drainClass = classifyClientClosed({ timelineId: drainClose.timelineId }, {
+      timeline: timeline.list(), lifecycleEvents: controller.listRecords(),
+      runId: CONTEXT.runId, deploymentSha: SHA,
+    })
+    assert.equal(drainClass.classification, 'gateway_drain')
+
+    const stopRecord = await controller.stopWorker({
+      replicaId: 'room-worker-0', instanceId: 'room-worker-0-instance-1',
+      expectedRevision: SHA, actionId: 'stop-target-clock-1', killSignal: 'SIGKILL',
+    })
+    assert.ok(stopRecord.evidence.observedCompletedAt)
+    assert.ok(Date.parse(stopRecord.evidence.observedCompletedAt) >= Date.parse(stopRecord.exitedAt))
+    timeline.append({
+      phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'worker_stop',
+      actionId: 'stop-target-clock-1', replicaId: 'gateway-1', instanceId: 'gateway-1-instance-1',
+      revision: SHA, requestId: 'rc-target-1', connectionId: 'conn-stop-old', clientId: 2,
+    })
+    const stopClose = timeline.append({
+      phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'worker_stop',
+      actionId: 'stop-target-clock-1', replicaId: 'gateway-1', instanceId: 'gateway-1-instance-1',
+      revision: SHA, connectionId: 'conn-stop-old', clientId: 2,
+    })
+    timeline.append({
+      phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'worker_stop',
+      actionId: 'stop-target-clock-1', replicaId: 'gateway-1', instanceId: 'gateway-1-instance-1',
+      revision: SHA, requestId: 'rc-target-1', connectionId: 'conn-stop-new', clientId: 2,
+    })
+    const report = collectDiagnosticsReport({
+      runId: CONTEXT.runId, deploymentSha: SHA, timeline, lifecycleEvents: controller.listRecords(),
+      clientClosed: [{ timelineId: drainClose.timelineId }, { timelineId: stopClose.timelineId }],
+    })
+    assert.equal(report.attribution.status, 'passed')
+  } finally {
+    await server.close()
+  }
+})
+
 test('target secret file resolves only explicitly keyed values and never echoes failures', async () => {
   const { loadTargetSecretStore } = await import('./target-runtime.mjs')
   const resolve = await loadTargetSecretStore('fixture.json', async () => JSON.stringify({
