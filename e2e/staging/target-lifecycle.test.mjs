@@ -1040,6 +1040,59 @@ test('target lifecycle binds inventory and action evidence to the run window and
   }
 })
 
+test('target v2 child acknowledgment preserves a negative-skew exit timestamp', async (t) => {
+  if (!tls) {
+    t.skip('openssl is unavailable')
+    return
+  }
+  const exitedAt = '2026-12-19T00:00:09.995Z'
+  const proofs = new Map()
+  const server = await startController((entry, res) => {
+    if (entry.method === 'GET') {
+      sendJson(res, envelope([gatewayView(1), workerView()]))
+      return
+    }
+    const request = entry.json
+    const view = request.operation === 'drainGateway' ? gatewayView(1) : workerView()
+    const challengeId = `challenge-${request.actionId}`
+    const causalProof = {
+      schemaVersion: 1, kind: 'child-ipc-ack', controllerEpoch: 'controller-epoch-1',
+      request, challengeId, acceptedSeq: 1,
+      acknowledgement: {
+        seq: 2, challengeId, controllerEpoch: 'controller-epoch-1', runId: RUN_ID, actionId: request.actionId,
+        replicaId: request.replicaId, instanceId: request.instanceId,
+      },
+      exitObservedSeq: 3, exitedAt,
+    }
+    proofs.set(request.actionId, causalProof)
+    sendJson(res, {
+      schemaVersion: 2, runId: RUN_ID, deploymentSha: SHA,
+      actionId: request.actionId, operation: request.operation,
+      replica: { ...view, active: false, ready: false, exitedAt },
+      exit: { exited: true, exitedAt, signal: 'SIGTERM' }, causalProof,
+    })
+  })
+  try {
+    const clock = makeClock('2026-12-19T00:00:10.000Z')
+    const controller = createTargetLifecycleController({
+      manifest: manifest(server.endpoint), secrets: controllerSecrets(),
+      runContext: CONTEXT, timeoutMs: 3000, clock,
+    })
+    const drained = await controller.drainGateway({ replicaId: 'gateway-1', actionId: 'v2-drain' })
+    const stopped = await controller.stopWorker({
+      replicaId: 'room-worker-0', instanceId: 'room-worker-0-instance-1',
+      expectedRevision: SHA, actionId: 'v2-stop', killSignal: 'SIGTERM',
+    })
+    for (const [record, actionId] of [[drained, 'v2-drain'], [stopped, 'v2-stop']]) {
+      assert.equal(record.exitedAt, exitedAt)
+      assert.equal(record.evidence.observedCompletedAt, '2026-12-19T00:00:10.000Z')
+      assert.deepEqual(record.evidence.causalProof, proofs.get(actionId))
+    }
+  } finally {
+    await server.close()
+  }
+})
+
 test('wraps backend errors into lifecycle failure records without leaking secrets', async (t) => {
   if (!tls) {
     t.skip('openssl is unavailable')
