@@ -453,6 +453,7 @@ test('environment injection keeps TLS material in an isolated scratch directory 
     assert.equal(material.env.STORY_S3_REGION, manifest.objectStorage.region)
     assert.equal(material.env.STORY_S3_ENDPOINT, manifest.objectStorage.endpoint)
     assert.equal(material.env.STORY_S3_FORCE_PATH_STYLE, 'true')
+    assert.equal(material.env.STORY_S3_KEY_PREFIX, manifest.cleanup.objectPrefix)
     assert.equal(material.env.AWS_ACCESS_KEY_ID, 'AKIAFIXTURE126')
     assert.equal(material.env.AWS_SECRET_ACCESS_KEY, 's3-fixture-secret-126')
     assert.equal(material.env.AWS_SESSION_TOKEN, 's3-session-token-126')
