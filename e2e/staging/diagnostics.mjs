@@ -1,4 +1,4 @@
-import { validateOperationRecord } from './lifecycle.mjs'
+import { LIFECYCLE_CLOCK_SKEW_MS, validateOperationRecord } from './lifecycle.mjs'
 import {
   isSafeCauseCode, isSafeCleanupState, isSafeDiagnosticCode, isSafeErrorName, isSafeStage,
   safeCauseCodeFromError, safeCleanupState, safeErrorName, safeStage,
@@ -404,6 +404,7 @@ function hasCompetingClientClosed(evidence, selected) {
 }
 
 const WORKER_FAILOVER_MAX_MS = 60_000
+const TARGET_OBSERVATION_MAX_MS = 60_000
 
 function isReconnectTerminal(candidate) {
   return candidate.event === 'reconnect_completed' || candidate.event === 'reconnect_failed'
@@ -421,7 +422,7 @@ function timelineMonotonicAround(records, target, targetAtMs) {
   return true
 }
 
-function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, evidence) {
+function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, record, evidence) {
   if (close.intent !== 'worker_stop') return false
   if (close.clientId === undefined || close.connectionId === undefined) return false
   if (close.replicaId === undefined || close.instanceId === undefined || close.revision === undefined) return false
@@ -479,12 +480,22 @@ function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, exitedAtMs, a
   if (startedAtMs === null || endedAtMs === null) return false
   if (startedAtMs < requestedAtMs || startedAtMs > closeAtMs || endedAtMs < closeAtMs) return false
   if (endedAtMs > exitedAtMs + WORKER_FAILOVER_MAX_MS) return false
+  let sawRequested = false
   for (const actionEvent of actionEvents) {
     if (actionEvent.event !== 'worker_stop_requested') continue
+    if (actionEvent.initiator !== 'harness' || actionEvent.intent !== 'worker_stop') return false
+    if (actionEvent.replicaId !== record.replicaId ||
+        actionEvent.instanceId !== record.previousInstanceId ||
+        actionEvent.role !== record.role) {
+      return false
+    }
+    if (actionEvent.revision !== undefined && actionEvent.revision !== record.previousRevision) return false
+    sawRequested = true
     const reqTimeMs = parseEventTime(actionEvent.at)
     if (reqTimeMs === null || startedAtMs < reqTimeMs) return false
     if (Number.isSafeInteger(actionEvent.seq) && start.seq <= actionEvent.seq) return false
   }
+  if (!sawRequested) return false
   if (!timelineMonotonicAround(records, start, startedAtMs) ||
       !timelineMonotonicAround(records, close, closeAtMs) ||
       !timelineMonotonicAround(records, end, endedAtMs)) {
@@ -524,12 +535,24 @@ function verifyCausalTimeOrder(event, record, actionId, evidence, classification
   const actionEvents = evidence.timelineRecords.filter((candidate) =>
     candidate.actionId === actionId &&
     (candidate.event === `${actionPrefix}_requested` || candidate.event === `${actionPrefix}_completed`))
+  let observedCompletedAtMs = null
+  if (record.evidence?.targetController === true && record.evidence.observedCompletedAt !== undefined) {
+    if (!isUtcIso(record.evidence.observedCompletedAt)) {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+    observedCompletedAtMs = parseEventTime(record.evidence.observedCompletedAt)
+    if (observedCompletedAtMs === null || observedCompletedAtMs < exitedAtMs - LIFECYCLE_CLOCK_SKEW_MS ||
+        observedCompletedAtMs > exitedAtMs + TARGET_OBSERVATION_MAX_MS) {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+  }
   const earliestCloseMs = Math.min(...closeTimes)
   let latestInWindowCloseMs = null
   for (let i = 0; i < closeEvents.length; i++) {
     const closeAtMs = closeTimes[i]
-    const postExitBracketed = classification === 'worker_stop' && closeAtMs > exitedAtMs &&
-      hasWorkerFailoverBracket(closeEvents[i], closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, evidence)
+    const postExitBracketed = classification === 'worker_stop' &&
+      (closeAtMs > exitedAtMs || (observedCompletedAtMs !== null && closeAtMs >= observedCompletedAtMs)) &&
+      hasWorkerFailoverBracket(closeEvents[i], closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, record, evidence)
     if (closeAtMs < requestedAtMs || (closeAtMs > exitedAtMs && !postExitBracketed)) {
       return { ok: false, reason: 'causal_time_order_mismatch' }
     }
@@ -539,15 +562,21 @@ function verifyCausalTimeOrder(event, record, actionId, evidence, classification
   }
   let latestRequestMs = null
   let earliestCompletionMs = null
+  const completionUpperBoundMs = observedCompletedAtMs ?? exitedAtMs
   for (const actionEvent of actionEvents) {
     const actionTimeMs = parseEventTime(actionEvent.at)
-    if (actionTimeMs === null || actionTimeMs < requestedAtMs || actionTimeMs > exitedAtMs) {
+    if (actionTimeMs === null || actionTimeMs < requestedAtMs) {
       return { ok: false, reason: 'causal_time_order_mismatch' }
     }
     if (actionEvent.event === `${actionPrefix}_requested`) {
-      if (actionTimeMs > earliestCloseMs) return { ok: false, reason: 'causal_time_order_mismatch' }
+      if (actionTimeMs > exitedAtMs || actionTimeMs > earliestCloseMs) {
+        return { ok: false, reason: 'causal_time_order_mismatch' }
+      }
       latestRequestMs = latestRequestMs === null ? actionTimeMs : Math.max(latestRequestMs, actionTimeMs)
     } else {
+      if (actionTimeMs > completionUpperBoundMs) {
+        return { ok: false, reason: 'causal_time_order_mismatch' }
+      }
       if (latestInWindowCloseMs !== null && actionTimeMs < latestInWindowCloseMs) {
         return { ok: false, reason: 'causal_time_order_mismatch' }
       }

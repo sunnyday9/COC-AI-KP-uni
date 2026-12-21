@@ -35,6 +35,7 @@ const BUCKET_PATTERN = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/
 const PROCESS_FIELDS = [
   'rssBytes', 'eventLoopP99Ms', 'cpuUtilization', 'memoryLimitBytes', 'restartCount', 'oomKilled',
   'exit', 'keeper', 'queueOldestMs', 'runtime', 'containerId', 'openSockets', 'roomSubscriptions',
+  'sampleSeq',
 ]
 const POSTGRES_FIELDS = [
   'connections', 'serverConnections', 'maxConnections', 'lockWaits', 'ioWaits',
@@ -219,6 +220,9 @@ function normalizeProcessMetrics(input) {
     result.runtime = input.runtime
   }
   if (input.containerId !== undefined) result.containerId = expectString(input.containerId, 'containerId', ID_PATTERN)
+  if (input.sampleSeq !== undefined) {
+    result.sampleSeq = expectFinite(input.sampleSeq, 'sampleSeq', { integer: true })
+  }
   if (input.exit !== undefined) result.exit = normalizeExit(input.exit, 'exit')
   if (input.keeper !== undefined) result.keeper = normalizeKeeper(input.keeper, 'keeper')
   return result
@@ -593,9 +597,15 @@ function maxFinite(values) {
   return valid.length ? Math.max(...valid) : null
 }
 
+function compareSampleOrder(left, right) {
+  const leftAt = left.atMs ?? Date.parse(left.at)
+  const rightAt = right.atMs ?? Date.parse(right.at)
+  return (leftAt - rightAt) || ((left.sampleSeq ?? -1) - (right.sampleSeq ?? -1))
+}
+
 function sustainedGrowth(points, minSpanMs) {
   const valid = points.filter((point) => typeof point.value === 'number' && Number.isFinite(point.value))
-    .sort((left, right) => left.atMs - right.atMs)
+    .sort(compareSampleOrder)
   if (valid.length < 3) return null
   if (valid[valid.length - 1].atMs - valid[0].atMs < minSpanMs) return null
   let grew = false
@@ -623,7 +633,7 @@ function ratioFor(replica, sample) {
 }
 
 function processSampleAggregate(replica, samples, minSustainedGrowthMs) {
-  const sorted = [...samples].sort((left, right) => Date.parse(left.at) - Date.parse(right.at))
+  const sorted = [...samples].sort(compareSampleOrder)
   const required = [...PROCESS_REQUIRED_METRICS]
   const missingFields = new Set()
   for (const sample of sorted) {
@@ -656,10 +666,10 @@ function processSampleAggregate(replica, samples, minSustainedGrowthMs) {
     else unattributedExits++
   }
   const keeperPoints = postWarmup.map((sample) => ({
-    atMs: Date.parse(sample.at), value: sample.keeper?.pending,
+    atMs: Date.parse(sample.at), sampleSeq: sample.sampleSeq, value: sample.keeper?.pending,
   }))
   const oldestPoints = postWarmup.map((sample) => ({
-    atMs: Date.parse(sample.at), value: sample.queueOldestMs,
+    atMs: Date.parse(sample.at), sampleSeq: sample.sampleSeq, value: sample.queueOldestMs,
   }))
   const queueGrowth = sustainedGrowth(keeperPoints, minSustainedGrowthMs)
   const oldestGrowth = sustainedGrowth(oldestPoints, minSustainedGrowthMs)
@@ -744,10 +754,10 @@ function replacementSummary(replica, replacement, processSamples, phases, maxSam
   const afterBoundary = times.readyAtMs ?? times.exitedAtMs ?? times.requestedAtMs
   const before = processSamples.filter((sample) =>
     sample.replicaId === replacement.replicaId && sample.instanceId === replacement.previousInstanceId &&
-    Date.parse(sample.at) <= beforeBoundary).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    Date.parse(sample.at) <= beforeBoundary).sort(compareSampleOrder)
   const after = processSamples.filter((sample) =>
     sample.replicaId === replacement.replicaId && sample.instanceId === replacement.nextInstanceId &&
-    Date.parse(sample.at) >= afterBoundary).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))
+    Date.parse(sample.at) >= afterBoundary).sort(compareSampleOrder)
   const afterPhaseCoverage = {}
   let afterCoverageComplete = true
   if (times.readyAtMs !== null) {
@@ -975,7 +985,7 @@ export class TelemetryCollector {
   ingest(input) {
     const sample = this.validateSample(input)
     const key = [sample.source, sample.role, sample.replicaId, sample.instanceId ?? '',
-      sample.phase, sample.at, sample.kind ?? '', sample.probeId ?? '', sample.operation ?? '',
+      sample.phase, sample.at, sample.sampleSeq ?? '', sample.kind ?? '', sample.probeId ?? '', sample.operation ?? '',
       sample.operationId ?? ''].join('|')
     const existing = this.sampleKeys.get(key)
     if (existing) {
@@ -1170,7 +1180,7 @@ export class TelemetryCollector {
 
   summarize() {
     const sortedSamples = [...this.samples].sort((left, right) =>
-      Date.parse(left.at) - Date.parse(right.at) || left.source.localeCompare(right.source))
+      compareSampleOrder(left, right) || left.source.localeCompare(right.source))
     const missing = []
     const phaseSummary = Object.fromEntries(TELEMETRY_PHASES.flatMap((phase) => {
       const window = this.phases.get(phase)

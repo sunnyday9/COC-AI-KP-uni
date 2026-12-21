@@ -196,6 +196,51 @@ test('duplicate samples are idempotent while conflicting duplicates are rejected
   assert.equal(summary.sampleCounts.duplicatesIgnored, 1)
 })
 
+test('same-millisecond process samples with distinct sampleSeq are preserved without conflict', () => {
+  const base = processSample({
+    role: 'preparation-worker', replicaId: 'preparation-worker-0',
+    instanceId: 'prep-0-instance-0', phase: 'setup', at: at(5),
+    rssBytes: 650014720, eventLoopP99Ms: 22.429695,
+  })
+  const c = new TelemetryCollector({
+    runId: RUN, deploymentSha: SHA, startedAt: at(0),
+    expectedReplicas: [
+      ...defaultReplicas,
+      { replicaId: 'preparation-worker-0', role: 'preparation-worker', revision: SHA, instanceId: 'prep-0-instance-0', memoryBytes: 1000 },
+    ],
+  })
+  c.beginPhase('setup', at(0))
+  assert.equal(c.ingest({ ...base, sampleSeq: 1, rssBytes: 650014720 }).duplicate, false)
+  assert.equal(c.ingest({ ...base, sampleSeq: 2, rssBytes: 650014720 }).duplicate, false)
+  assert.equal(c.ingest({ ...base, sampleSeq: 3, rssBytes: 650145792 }).duplicate, false)
+  assert.equal(c.ingest({ ...base, sampleSeq: 3, rssBytes: 650145792 }).duplicate, true)
+  expectTelemetryError(() => c.ingest({ ...base, sampleSeq: 3, rssBytes: 650200000 }), 'DUPLICATE_SAMPLE_CONFLICT')
+  expectTelemetryError(() => c.ingest({ ...base, sampleSeq: -1 }), 'INVALID_VALUE')
+  const summary = c.summarize()
+  assert.equal(summary.sampleCounts.total, 3)
+  assert.equal(summary.sampleCounts.duplicatesIgnored, 1)
+  const prep = summary.processes.perReplica.find((row) => row.replicaId === 'preparation-worker-0')
+  assert.equal(prep.phases.setup.maxRssBytes, 650145792)
+
+  // Out-of-order same-millisecond samples sort by (atMs, sampleSeq) for sustained growth.
+  const ordered = createCollector()
+  for (const [sampleSeq, pending, oldest] of [[2, 1, 10], [1, 0, 5], [3, 2, 20]]) {
+    ordered.ingest(processSample({
+      role: 'room-worker', replicaId: 'room-worker-1', instanceId: 'room-worker-1-instance-0',
+      phase: 'paced', at: at(40), sampleSeq, memoryLimitBytes: 2000,
+      keeper: { active: 0, pending, queue: {} }, queueOldestMs: oldest,
+    }))
+  }
+  ordered.ingest(processSample({
+    role: 'room-worker', replicaId: 'room-worker-1', instanceId: 'room-worker-1-instance-0',
+    phase: 'paced', at: at(55), sampleSeq: 4, memoryLimitBytes: 2000,
+    keeper: { active: 0, pending: 3, queue: {} }, queueOldestMs: 30,
+  }))
+  const workerAgg = ordered.summarize().processes.perReplica.find((row) => row.replicaId === 'room-worker-1')
+  assert.equal(workerAgg.postWarmup.queueGrowth, true)
+  assert.equal(workerAgg.postWarmup.oldestGrowth, true)
+})
+
 test('out-of-order samples aggregate by timestamp and detect persistent queue growth', () => {
   const collector = createCollector()
   const times = [40, 45, 50, 55]
