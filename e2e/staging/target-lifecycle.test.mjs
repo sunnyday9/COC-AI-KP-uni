@@ -1090,3 +1090,166 @@ test('wraps backend errors into lifecycle failure records without leaking secret
     await server.close()
   }
 })
+
+test('target secret file resolves only explicitly keyed values and never echoes failures', async () => {
+  const { loadTargetSecretStore } = await import('./target-runtime.mjs')
+  const resolve = await loadTargetSecretStore('fixture.json', async () => JSON.stringify({
+    'secret://test/jwt': 'fixture-value',
+  }))
+  assert.equal(await resolve('secret://test/jwt'), 'fixture-value')
+  await assert.rejects(resolve('secret://test/missing'), { code: 'TARGET_SECRET_MISSING' })
+  await assert.rejects(loadTargetSecretStore('fixture.json', async () => '{sensitive'), {
+    message: 'TARGET_SECRET_FILE_INVALID',
+  })
+})
+
+test('target runtime binds TLS inventory, relay signals, occupancy inputs and writer quiescence', async (t) => {
+  if (!tls) return t.skip('OpenSSL fixture unavailable')
+  const { createServer } = await import('node:net')
+  const { setTimeout: wait } = await import('node:timers/promises')
+  const { connectKeeperRelayFromEnv, KEEPER_ENV } = await import('./fault-transport.mjs')
+  const { createTargetRuntime } = await import('./target-runtime.mjs')
+  const listener = createServer()
+  await new Promise((resolve, reject) => {
+    listener.once('error', reject)
+    listener.listen(0, '127.0.0.1', resolve)
+  })
+  const port = listener.address().port
+  await new Promise((resolve) => listener.close(resolve))
+
+  const runContext = { ...CONTEXT, startedAt: new Date().toISOString() }
+  const replicas = [gatewayView(0), workerView(), workerView('preparation-worker')]
+    .map(({ startedAt, readyAt, ...replica }) => replica)
+  const credentials = replicas.map(({ replicaId, instanceId }, index) => ({
+    replicaId, instanceId, token: 'relay-fixture-token-initial-' + index,
+  }))
+  for (const [index, replica] of replicas.slice(0, 2).entries()) {
+    credentials.push({
+      replicaId: replica.replicaId, instanceId: replica.instanceId + '-next',
+      token: 'relay-fixture-token-replacement-' + index,
+    })
+  }
+  const workers = []
+  async function connectPeer(credential, replica) {
+    const { replicaId, instanceId, role, revision } = replica
+    const peer = await connectKeeperRelayFromEnv({
+      MOCK_AI: '1', AIKP_SYNTHETIC_CHILD: '1',
+      [KEEPER_ENV.transport]: 'relay', [KEEPER_ENV.host]: '127.0.0.1', [KEEPER_ENV.port]: String(port),
+      [KEEPER_ENV.caFile]: path.join(tempRoot, 'ca.pem'), [KEEPER_ENV.token]: credential.token,
+      [KEEPER_ENV.runId]: RUN_ID, [KEEPER_ENV.replicaId]: replicaId, [KEEPER_ENV.instanceId]: instanceId,
+      [KEEPER_ENV.role]: role, [KEEPER_ENV.revision]: revision,
+    })
+    void peer.closed.then(() => { replica.active = false; replica.ready = false })
+    if (role === 'room-worker') {
+      workers.push(peer)
+      await peer.send({ type: 'worker-identity', roomWorkerId: 'database-lease-owner-1' })
+    }
+    if (role === 'preparation-worker') await peer.send({ type: 'preparation-ready' })
+  }
+  let starting
+  const server = await startController(async (entry, res) => {
+    const url = new URL(entry.url, 'https://fixture.example')
+    if (url.pathname.endsWith('/v1/telemetry')) {
+      assert.equal(entry.headers.authorization, 'Bearer ' + TOKEN)
+      assert.equal(url.searchParams.get('runId'), RUN_ID)
+      assert.equal(url.searchParams.get('deploymentSha'), SHA)
+      sendJson(res, { schemaVersion: 1, runId: RUN_ID, deploymentSha: SHA, samples: [] })
+      return
+    }
+    if (url.pathname === '/control/v1/actions') {
+      const { actionId, operation, replicaId, instanceId, previousInstanceId } = entry.json
+      const index = replicas.findIndex((replica) => replica.replicaId === replicaId)
+      const replica = replicas[index]
+      const result = { schemaVersion: 1, runId: RUN_ID, deploymentSha: SHA, actionId, operation }
+      if (operation === 'stopWorker') {
+        assert.equal(instanceId, replica.instanceId)
+        await workers.at(-1).close()
+        sendJson(res, { ...result, replica, exit: {
+          exited: true, exitedAt: new Date().toISOString(), signal: 'SIGKILL',
+        } })
+      } else {
+        assert.equal(operation, 'replaceWorker')
+        assert.equal(previousInstanceId, replica.instanceId)
+        const next = credentials.find((entry) => entry.replicaId === replicaId && entry.instanceId !== previousInstanceId)
+        const replacement = { ...replica, instanceId: next.instanceId, active: true, ready: true }
+        await connectPeer(next, replacement)
+        replicas[index] = replacement
+        sendJson(res, { ...result, replica: replacement, readyAt: new Date().toISOString() })
+      }
+      return
+    }
+    assert.equal(url.pathname, '/control/v1/replicas')
+    starting ??= Promise.all(replicas.map((replica, index) => connectPeer(credentials[index], replica)))
+    await starting
+    sendJson(res, { ...envelope(replicas), generatedAt: new Date().toISOString() })
+  })
+  t.after(() => server.close())
+
+  const ref = (key) => 'secret://test/' + key
+  const values = {
+    jwt: 'target-fixture-jwt-key-used-solely-in-tests',
+    relay: JSON.stringify({
+      host: '127.0.0.1', port, cert: tls.serverCert.toString(), key: tls.serverKey.toString(), credentials,
+    }),
+    db: JSON.stringify({ password: 'test-password' }),
+    s3: JSON.stringify({ accessKeyId: 'test-access-id', secretAccessKey: 'test-access-key' }),
+    service: JSON.stringify({ token: TOKEN }),
+    ca: tls.caPem,
+  }
+  const options = {
+    manifest: {
+      ...manifest(server.endpoint),
+      gateways: [replicas[0]], roomWorkers: [replicas[1]], preparationWorkers: [replicas[2]],
+      database: { credentialsSecretRef: ref('db'), caSecretRef: ref('ca') },
+      objectStorage: { credentialsSecretRef: ref('s3'), caSecretRef: ref('ca') },
+      controller: { endpoint: server.endpoint, credentialsSecretRef: ref('service'), caSecretRef: ref('ca') },
+      telemetry: { endpoint: server.origin, credentialsSecretRef: ref('service'), caSecretRef: ref('ca') },
+      secrets: { jwtSecretRef: ref('jwt'), faultRelaySecretRef: ref('relay') },
+    },
+    runContext, secretStore: { resolve: (key) => values[key.split('/').at(-1)] },
+  }
+  await assert.rejects(createTargetRuntime({
+    ...options,
+    secretStore: { resolve(key) {
+      if (key === ref('jwt')) throw new Error('private resolver diagnostic')
+      return options.secretStore.resolve(key)
+    } },
+  }), { message: 'SECRET_RESOLUTION_FAILED at secrets.jwtSecretRef' })
+  assert.equal(server.requests.length, 0)
+  const runtime = await createTargetRuntime(options)
+  t.after(() => runtime.close())
+
+  const inventory = await runtime.initialize({ signal: AbortSignal.timeout(5000) })
+  assert.equal(runtime.readyCount('gateway'), 1)
+  assert.equal(runtime.readyCount('preparation-worker'), 1)
+  assert.equal(runtime.connectionIdentity(inventory.gateways[0]).instanceId, replicas[0].instanceId)
+  const [worker] = inventory.workers
+  assert.equal(worker.roomWorkerId, 'database-lease-owner-1')
+  assert.notEqual(worker.roomWorkerId, worker.instanceId)
+  await assert.rejects(runtime.replace(worker, 'cancelled-replace', AbortSignal.abort()), { name: 'AbortError' })
+  await assert.rejects(runtime.replace(worker, 'active-replace', AbortSignal.timeout(5000)), {
+    code: 'TARGET_REPLACEMENT_UNAUTHORIZED',
+  })
+  assert.equal(runtime.readyCount('room-worker'), 1)
+  assert.equal(server.requests.some((entry) => entry.method === 'POST'), false)
+  const [peer] = workers
+  const received = new Promise((resolve) => peer.onMessage(resolve))
+  const armed = await runtime.armFault(worker, 'action-1')
+  const message = await received
+  assert.equal(message.requestId, armed.requestId)
+  await peer.send({ ...message, type: 'fault', stage: 'ack' })
+  for (let i = 0; i < 20 && !runtime.faultReached(worker, 'action-1', 'ack', armed.requestId); i++) await wait(10)
+  assert.equal(runtime.faultReached(worker, 'action-1', 'ack', armed.requestId), true)
+  assert.equal(runtime.faultReached(worker, 'action-1', 'ack', 'unrelated-command'), false)
+  await runtime.lifecycle.stopWorker({
+    actionId: 'stop-worker-1', replicaId: worker.replicaId,
+    instanceId: worker.instanceId, expectedRevision: SHA, killSignal: 'SIGKILL',
+  })
+  const { replacement } = await runtime.replace(worker, 'replace-worker-1', AbortSignal.timeout(5000))
+  assert.equal(replacement.instanceId, worker.instanceId + '-next')
+  assert.equal(runtime.readyCount('room-worker'), 1)
+  await runtime.quiesce()
+  assert.equal(runtime.readyCount('room-worker'), 0)
+  assert.throws(() => runtime.connectionIdentity(inventory.gateways[0]), { code: 'TARGET_GATEWAY_ORIGIN_MISMATCH' })
+  assert.ok(replicas.every((entry) => !entry.active))
+})

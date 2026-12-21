@@ -7,7 +7,8 @@
 // run/revision/replica/instance identity, relay sequence and UTC arrival time.
 // This module never listens from server application code and never permits an
 // unauthenticated connection or an arbitrary command.
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual, X509Certificate } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { connect as netConnect, createServer as createNetServer } from 'node:net'
 import { connect as tlsConnect, createServer as createTlsServer } from 'node:tls'
 import { TARGET_ROLES } from './target-manifest.mjs'
@@ -21,6 +22,7 @@ export const KEEPER_ENV = Object.freeze({
   host: 'AIKP_FAULT_RELAY_HOST',
   port: 'AIKP_FAULT_RELAY_PORT',
   token: 'AIKP_FAULT_RELAY_TOKEN',
+  caFile: 'AIKP_FAULT_RELAY_CA_FILE',
   runId: 'AIKP_RUN_ID',
   role: 'AIKP_ROLE',
   replicaId: 'AIKP_REPLICA_ID',
@@ -614,7 +616,7 @@ export function createFaultRelayServer({
     })
   }
 
-  function onEvent(listener) {
+  function subscribe(listener) {
     if (typeof listener !== 'function') throw new FaultTransportError('INVALID_CONFIG', 'onEvent')
     listeners.add(listener)
     return () => listeners.delete(listener)
@@ -706,7 +708,7 @@ export function createFaultRelayServer({
     get events() { return [...events] },
     listen,
     dispatch,
-    onEvent,
+    onEvent: subscribe,
     authorizeInstance,
     retireInstance,
     close,
@@ -739,7 +741,9 @@ export function resolveKeeperRelayEnv(env = process.env) {
     return value
   }
   const host = read(KEEPER_ENV.host, KEEPER_ENV.host)
-  if (!isLoopbackHost(host)) throw new FaultTransportError('RELAY_TLS_REQUIRED', 'host')
+  const caFile = env?.[KEEPER_ENV.caFile]
+  if (!isLoopbackHost(host) && !caFile?.trim()) throw new FaultTransportError('RELAY_TLS_REQUIRED', 'host')
+  if (caFile !== undefined && !caFile.trim()) throw new FaultTransportError('RELAY_CONFIG_INVALID', 'caFile')
   const portText = read(KEEPER_ENV.port, KEEPER_ENV.port)
   if (!/^[0-9]{1,5}$/.test(portText)) throw new FaultTransportError('RELAY_CONFIG_INVALID', KEEPER_ENV.port)
   const port = Number(portText)
@@ -770,6 +774,7 @@ export function resolveKeeperRelayEnv(env = process.env) {
     host,
     port,
     token,
+    ...(caFile ? { caFile } : {}),
     identity: { runId, role, replicaId, instanceId, revision },
   }
 }
@@ -1108,11 +1113,24 @@ export async function connectKeeperRelayTransport({
 }
 
 export async function connectKeeperRelayFromEnv(env = process.env, { unref = false } = {}) {
-  const config = resolveKeeperRelayEnv(env)
+  const { caFile, ...config } = resolveKeeperRelayEnv(env)
+  assertStagingMockGuard({ boundary: FAULT_TRANSPORT_BOUNDARY, env })
+  let tls
+  if (caFile) {
+    try {
+      const text = await readFile(caFile, 'utf8')
+      const roots = text.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) ?? []
+      if (!roots.length || roots.some((pem) => !new X509Certificate(pem).ca)) throw new Error()
+      tls = { ca: roots, rejectUnauthorized: true }
+    } catch {
+      throw new FaultTransportError('RELAY_TLS_INVALID', 'caFile')
+    }
+  }
   return await connectKeeperRelayTransport({
     boundary: FAULT_TRANSPORT_BOUNDARY,
     env,
     ...config,
+    tls,
     unref,
   })
 }

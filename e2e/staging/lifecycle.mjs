@@ -595,20 +595,24 @@ export function createBackedLifecycleController({
     }
   }
 
-  async function drainGateway({ replicaId, actionId, reason, signal, timeoutMs } = {}) {
+  async function drainGateway({ replicaId, expectedInstanceId, actionId, reason, signal, timeoutMs } = {}) {
     assertOpen()
     assertId(replicaId, 'LIFECYCLE_INVALID_REPLICA_ID', 'replicaId')
     assertId(actionId, 'LIFECYCLE_INVALID_ACTION_ID', 'actionId')
     if (reason !== undefined && (typeof reason !== 'string' || !reason || reason.length > 256)) {
       throw new LifecycleError('LIFECYCLE_INVALID_REASON', { field: 'reason' })
     }
-    const key = stableKey(['drainGateway', replicaId, reason ?? null])
+    if (expectedInstanceId !== undefined) assertId(expectedInstanceId, 'LIFECYCLE_INVALID_INSTANCE_ID', 'instanceId')
+    const key = stableKey(['drainGateway', replicaId, expectedInstanceId ?? null, reason ?? null])
     return executeIdempotent(actions, actionId, key, async () => {
       const requestedAt = isoNow()
       let view
       try {
         view = await resolveReplicaById(replicaId, { signal })
         if (view.role !== LIFECYCLE_ROLES.gateway) throw new LifecycleError('LIFECYCLE_ROLE_MISMATCH', { field: 'role' })
+        if (expectedInstanceId !== undefined && view.instanceId !== expectedInstanceId) {
+          throw new LifecycleError('LIFECYCLE_INSTANCE_MISMATCH', { field: 'instanceId' })
+        }
         if (!view.active) throw new LifecycleError('LIFECYCLE_INSTANCE_NOT_LIVE', { field: 'active' })
         const result = await callBackend((callSignal) => backend.drainReplica({
           context, replica: view, actionId, reason, signal: callSignal, timeoutMs: timeoutMs ?? operationTimeouts.drain,

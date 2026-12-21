@@ -174,18 +174,14 @@ function parseControllerCredentials(text) {
   return { token: value.token }
 }
 
-export async function resolveTargetDependencySecrets({ manifest, secretStore }) {
-  if (!isPlainObject(manifest) || !isPlainObject(manifest.database) || !isPlainObject(manifest.objectStorage) ||
-      !isPlainObject(manifest.controller)) {
-    fail('INVALID_MANIFEST')
-  }
+export function createTargetSecretResolver(secretStore) {
   const resolveRef = typeof secretStore === 'function'
     ? secretStore
     : typeof secretStore?.resolve === 'function'
       ? (ref) => secretStore.resolve(ref)
       : null
   if (!resolveRef) fail('SECRET_STORE_REQUIRED', 'secretStore')
-  const resolve = async (ref, field) => {
+  return async (ref, field) => {
     if (typeof ref !== 'string' || !SECRET_REF_PATTERN.test(ref)) fail('INVALID_SECRET_REF', field)
     let value
     try {
@@ -197,6 +193,14 @@ export async function resolveTargetDependencySecrets({ manifest, secretStore }) 
     if (typeof value !== 'string' || !value.length) fail('SECRET_RESOLUTION_FAILED', field)
     return value
   }
+}
+
+export async function resolveTargetDependencySecrets({ manifest, secretStore }) {
+  if (!isPlainObject(manifest) || !isPlainObject(manifest.database) || !isPlainObject(manifest.objectStorage) ||
+      !isPlainObject(manifest.controller)) {
+    fail('INVALID_MANIFEST')
+  }
+  const resolve = createTargetSecretResolver(secretStore)
   const readCa = async (ref, field) => {
     if (ref === undefined) return undefined
     return validateCertificatePem(await resolve(ref, field), field)
@@ -1028,7 +1032,7 @@ function describeConfirmation(confirmation) {
 
 export async function executeTargetFixtureLifecycle(options) {
   const {
-    manifest, manifestHash, secretStore, fixtureController, seedPlan, beforeSeed, preparePins, runAfterSeed,
+    manifest, manifestHash, secretStore, fixtureController, seedPlan, beforeSeed, preparePins, runAfterSeed, beforeCleanup,
     signal, now = () => new Date(), createPool = createTargetDatabasePool,
     createStorageClient = createTargetObjectStorageClient,
     requestConfirmation = requestFixtureConfirmation,
@@ -1055,6 +1059,7 @@ export async function executeTargetFixtureLifecycle(options) {
   let pool
   let storage
   let storageClient
+  let startupEntered = false
   let mutationStarted = false
   let failure = null
   let failureStage = null
@@ -1118,6 +1123,7 @@ export async function executeTargetFixtureLifecycle(options) {
     checkAborted(signal, 'preflight')
     if (beforeSeed) {
       stage = 'beforeSeed'
+      startupEntered = true
       await beforeSeed({ pool, storageClient, storage, manifest, confirmation, preflight: proof.preflight, signal })
       checkAborted(signal, 'beforeSeed')
     }
@@ -1135,10 +1141,19 @@ export async function executeTargetFixtureLifecycle(options) {
     failureStage = stage
   } finally {
     const cleanupStartedAt = now().toISOString()
-    if (mutationStarted) {
-      const errors = []
-      let database = null
-      let objectStorage = null
+    const errors = []
+    const quiescenceAttempted = !!beforeCleanup && (startupEntered || mutationStarted)
+    if (quiescenceAttempted) {
+      try {
+        await beforeCleanup()
+      } catch (error) {
+        errors.push(errorInfo(error, 'cleanup.quiesce'))
+      }
+    }
+    const quiescence = quiescenceAttempted ? { complete: errors.length === 0 } : null
+    let database = null
+    let objectStorage = null
+    if (mutationStarted && errors.length === 0) {
       try {
         database = await cleanupTargetDatabase(pool, { confirmation, plan: seedPlan })
       } catch (error) {
@@ -1149,21 +1164,18 @@ export async function executeTargetFixtureLifecycle(options) {
       } catch (error) {
         errors.push(errorInfo(error, 'cleanup.objectStorage'))
       }
-      const complete = errors.length === 0 && database?.complete === true && objectStorage?.complete === true
-      proof.cleanup = {
-        triggered: true, startedAt: cleanupStartedAt, finishedAt: now().toISOString(),
-        database, objectStorage, errors, complete,
-      }
-      if (!failure && !complete) {
-        failure = new TargetDependencyError('CLEANUP_INCOMPLETE', 'cleanup')
-        failureStage = 'cleanup'
-      }
-    } else {
-      proof.cleanup = {
-        triggered: false, complete: true,
-        reason: failure ? 'no-write-started' : 'not-needed',
-        startedAt: cleanupStartedAt, finishedAt: now().toISOString(),
-      }
+    }
+    const complete = errors.length === 0 &&
+      (!mutationStarted || database?.complete === true && objectStorage?.complete === true)
+    proof.cleanup = {
+      triggered: mutationStarted, complete, startedAt: cleanupStartedAt, finishedAt: now().toISOString(),
+      ...(mutationStarted ? { database, objectStorage } : { reason: failure ? 'no-write-started' : 'not-needed' }),
+      ...(quiescenceAttempted ? { quiescence } : {}),
+      ...(mutationStarted || errors.length ? { errors } : {}),
+    }
+    if (!failure && !complete) {
+      failure = new TargetDependencyError('CLEANUP_INCOMPLETE', 'cleanup')
+      failureStage = 'cleanup'
     }
     try { await pool?.end?.() } catch {}
     try { storageClient?.destroy?.() } catch {}
