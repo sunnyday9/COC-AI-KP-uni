@@ -503,7 +503,7 @@ function failWithRecord(error, context, recordStore, fields) {
  * bounded waits, failure records, and UTC OperationRecord evidence.
  */
 export function createBackedLifecycleController({
-  backend, runContext, timeouts, clock, sleep, actionStore, recordStore,
+  backend, runContext, timeouts, clock, sleep, actionStore, recordStore, onOperationEvent,
 } = {}) {
   if (!isPlainObject(backend)) throw new LifecycleError('LIFECYCLE_BACKEND_INVALID')
   for (const method of ['listReplicas', 'resolveReplica', 'drainReplica', 'startReplica', 'stopReplica']) {
@@ -511,6 +511,9 @@ export function createBackedLifecycleController({
   }
   if (backend.close !== undefined && typeof backend.close !== 'function') {
     throw new LifecycleError('LIFECYCLE_BACKEND_INVALID', { field: 'close' })
+  }
+  if (onOperationEvent !== undefined && typeof onOperationEvent !== 'function') {
+    throw new LifecycleError('LIFECYCLE_BACKEND_INVALID', { field: 'onOperationEvent' })
   }
   const context = validateRunContext(runContext)
   const limits = normalizeTimeouts(timeouts)
@@ -614,6 +617,10 @@ export function createBackedLifecycleController({
           throw new LifecycleError('LIFECYCLE_INSTANCE_MISMATCH', { field: 'instanceId' })
         }
         if (!view.active) throw new LifecycleError('LIFECYCLE_INSTANCE_NOT_LIVE', { field: 'active' })
+        onOperationEvent?.({
+          phase: 'requested', operation: 'drainGateway', actionId, role: view.role,
+          replicaId, instanceId: view.instanceId, revision: view.revision,
+        })
         const result = await callBackend((callSignal) => backend.drainReplica({
           context, replica: view, actionId, reason, signal: callSignal, timeoutMs: timeoutMs ?? operationTimeouts.drain,
         }), { signal, timeoutMs: timeoutMs ?? operationTimeouts.drain })
@@ -728,6 +735,10 @@ export function createBackedLifecycleController({
         if (view.revision !== expectedRevision) throw new LifecycleError('LIFECYCLE_REVISION_MISMATCH', { field: 'revision' })
         if (view.instanceId !== instanceId) throw new LifecycleError('LIFECYCLE_INSTANCE_MISMATCH', { field: 'instanceId' })
         if (!view.active) throw new LifecycleError('LIFECYCLE_INSTANCE_NOT_LIVE', { field: 'active' })
+        onOperationEvent?.({
+          phase: 'requested', operation: 'stopWorker', actionId, role: view.role,
+          replicaId, instanceId: view.instanceId, revision: view.revision,
+        })
         const result = await callBackend((callSignal) => backend.stopReplica({
           context, replica: view, actionId, killSignal, signal: callSignal, timeoutMs: timeoutMs ?? operationTimeouts.stop,
         }), { signal, timeoutMs: timeoutMs ?? operationTimeouts.stop })
@@ -912,8 +923,11 @@ function attachLocalProcess(error, record) {
  * harness spawn contract and adds the local-only startReplica/getLocalProcess helpers.
  */
 export function createLocalLifecycleController({
-  config = {}, runContext, localRuntime = {}, resolveReplica, timeouts, clock, sleep,
+  config = {}, runContext, localRuntime = {}, resolveReplica, timeouts, clock, sleep, onOperationEvent,
 } = {}) {
+  if (onOperationEvent !== undefined && typeof onOperationEvent !== 'function') {
+    throw new LifecycleError('LIFECYCLE_BACKEND_INVALID', { field: 'onOperationEvent' })
+  }
   const context = validateRunContext(runContext)
   const limits = normalizeTimeouts({ ...(localRuntime.timeouts ?? {}), ...(timeouts ?? {}) })
   const clockObj = normalizeClock(clock ?? localRuntime.clock)
@@ -1287,12 +1301,18 @@ export function createLocalLifecycleController({
       resolveExit,
     }
     const onExit = (code, exitSignal) => {
+      const pendingExitEvent = record.pendingExitEvent
+      record.pendingExitEvent = null
       record.active = false
       record.ready = false
       record.exitCode = Number.isInteger(code) ? code : null
       record.exitSignal = typeof exitSignal === 'string' ? exitSignal : null
-      record.exitedAt ??= isoNow()
-      resolveExit()
+      try {
+        if (pendingExitEvent) onOperationEvent?.({ phase: 'completed', ...pendingExitEvent })
+      } finally {
+        record.exitedAt ??= isoNow()
+        resolveExit()
+      }
     }
     child.once('exit', onExit)
     child.on?.('error', (error) => {
@@ -1414,7 +1434,7 @@ export function createLocalLifecycleController({
       if (!record) throw new LifecycleError('LIFECYCLE_REPLICA_NOT_FOUND', { field: 'origin' })
       return toView(record)
     },
-    async drainReplica({ replica, signal }) {
+    async drainReplica({ replica, actionId, signal }) {
       const record = replicas.get(replica.replicaId)
       if (!record || record.instanceId !== replica.instanceId) {
         throw new LifecycleError('LIFECYCLE_INSTANCE_MISMATCH', { field: 'instanceId' })
@@ -1425,14 +1445,22 @@ export function createLocalLifecycleController({
       }
       if (!record.active) throw new LifecycleError('LIFECYCLE_INSTANCE_NOT_LIVE', { field: 'active' })
       const started = clockNow()
-      try {
-        record.child.send('drain')
-      } catch (error) {
-        throw new LifecycleError('LIFECYCLE_DRAIN_SEND_FAILED', { causeCode: safeErrorCode(error), cause: error })
+      record.pendingExitEvent = {
+        operation: 'drainGateway', actionId, role: record.lifecycleRole,
+        replicaId: record.replicaId, instanceId: record.instanceId, revision: record.revision,
       }
-      await waitForRecordExit(record, {
-        timeoutMs: limits.drainMs, signal, timeoutCode: 'gateway_drain_timeout',
-      })
+      try {
+        try {
+          record.child.send('drain')
+        } catch (error) {
+          throw new LifecycleError('LIFECYCLE_DRAIN_SEND_FAILED', { causeCode: safeErrorCode(error), cause: error })
+        }
+        await waitForRecordExit(record, {
+          timeoutMs: limits.drainMs, signal, timeoutCode: 'gateway_drain_timeout',
+        })
+      } finally {
+        record.pendingExitEvent = null
+      }
       return {
         exited: true,
         ...(Number.isSafeInteger(record.exitCode) ? { exitCode: record.exitCode } : {}),
@@ -1473,7 +1501,7 @@ export function createLocalLifecycleController({
       }
       return { replica: started.view, evidence: started.evidence, record: started.record }
     },
-    async stopReplica({ replica, killSignal, signal }) {
+    async stopReplica({ replica, actionId, killSignal, signal }) {
       const record = replicas.get(replica.replicaId)
       if (!record || record.instanceId !== replica.instanceId) {
         throw new LifecycleError('LIFECYCLE_INSTANCE_MISMATCH', { field: 'instanceId' })
@@ -1485,7 +1513,15 @@ export function createLocalLifecycleController({
       if (record.revision !== replica.revision) {
         throw new LifecycleError('LIFECYCLE_REVISION_MISMATCH', { field: 'revision' })
       }
-      return await terminateRecord(record, { killSignal, signal })
+      record.pendingExitEvent = {
+        operation: 'stopWorker', actionId, role: record.lifecycleRole,
+        replicaId: record.replicaId, instanceId: record.instanceId, revision: record.revision,
+      }
+      try {
+        return await terminateRecord(record, { killSignal, signal })
+      } finally {
+        record.pendingExitEvent = null
+      }
     },
     async close() {
       const active = [...processes].filter((record) => record.active)
@@ -1504,7 +1540,7 @@ export function createLocalLifecycleController({
 
   const core = createBackedLifecycleController({
     backend: localBackend, runContext: context, timeouts: limits, clock: clockObj, sleep: sleepFn,
-    actionStore: actions, recordStore: records,
+    actionStore: actions, recordStore: records, onOperationEvent,
   })
 
   async function startReplica({ role, index, port, actionId, signal, timeoutMs } = {}) {

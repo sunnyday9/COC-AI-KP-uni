@@ -403,6 +403,25 @@ function hasCompetingClientClosed(evidence, selected) {
   })
 }
 
+function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, actionId, evidence) {
+  if (close.clientId === undefined || close.connectionId === undefined) return false
+  const starts = evidence.timelineRecords.filter((candidate) =>
+    candidate.event === 'reconnect_started' && candidate.intent === 'worker_stop' &&
+    candidate.actionId === actionId && candidate.clientId === close.clientId &&
+    candidate.connectionId === close.connectionId && typeof candidate.requestId === 'string')
+  if (starts.length !== 1) return false
+  const start = starts[0]
+  const startedAtMs = parseEventTime(start.at)
+  if (startedAtMs === null || startedAtMs < requestedAtMs || startedAtMs > closeAtMs) return false
+  const ends = evidence.timelineRecords.filter((candidate) =>
+    (candidate.event === 'reconnect_completed' || candidate.event === 'reconnect_failed') &&
+    candidate.intent === 'worker_stop' && candidate.actionId === actionId &&
+    candidate.clientId === close.clientId && candidate.requestId === start.requestId)
+  if (ends.length !== 1) return false
+  const endedAtMs = parseEventTime(ends[0].at)
+  return endedAtMs !== null && endedAtMs >= closeAtMs
+}
+
 function verifyCausalTimeOrder(event, record, actionId, evidence, classification) {
   const requestedAtMs = parseEventTime(record.requestedAt)
   const exitedAtMs = parseEventTime(record.exitedAt)
@@ -431,10 +450,16 @@ function verifyCausalTimeOrder(event, record, actionId, evidence, classification
     if (hasCompetingClientClosed(evidence, close)) return { ok: false, reason: 'ambiguous' }
   }
   const earliestCloseMs = Math.min(...closeTimes)
-  const latestCloseMs = Math.max(...closeTimes)
-  for (const closeAtMs of closeTimes) {
-    if (closeAtMs < requestedAtMs || closeAtMs > exitedAtMs) {
+  let latestInWindowCloseMs = null
+  for (let i = 0; i < closeEvents.length; i++) {
+    const closeAtMs = closeTimes[i]
+    const bracketedFailover = classification === 'worker_stop' &&
+      hasWorkerFailoverBracket(closeEvents[i], closeAtMs, requestedAtMs, actionId, evidence)
+    if (closeAtMs < requestedAtMs || (closeAtMs > exitedAtMs && !bracketedFailover)) {
       return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+    if (!bracketedFailover) {
+      latestInWindowCloseMs = latestInWindowCloseMs === null ? closeAtMs : Math.max(latestInWindowCloseMs, closeAtMs)
     }
   }
   const actionPrefix = classification === 'gateway_drain' ? 'gateway_drain' : 'worker_stop'
@@ -452,7 +477,9 @@ function verifyCausalTimeOrder(event, record, actionId, evidence, classification
       if (actionTimeMs > earliestCloseMs) return { ok: false, reason: 'causal_time_order_mismatch' }
       latestRequestMs = latestRequestMs === null ? actionTimeMs : Math.max(latestRequestMs, actionTimeMs)
     } else {
-      if (actionTimeMs < latestCloseMs) return { ok: false, reason: 'causal_time_order_mismatch' }
+      if (latestInWindowCloseMs !== null && actionTimeMs < latestInWindowCloseMs) {
+        return { ok: false, reason: 'causal_time_order_mismatch' }
+      }
       earliestCompletionMs = earliestCompletionMs === null ? actionTimeMs : Math.min(earliestCompletionMs, actionTimeMs)
     }
   }
