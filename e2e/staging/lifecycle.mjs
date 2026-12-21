@@ -365,18 +365,34 @@ function normalizeSleep(input) {
   return (ms, options) => source(ms, options)
 }
 
+const CALLBACK_FAILED_ERROR = Symbol('lifecycle.callbackFailed')
+
+function createCallbackFailedError(cause) {
+  const error = new LifecycleError('LIFECYCLE_BACKEND_FAILED', {
+    causeCode: safeErrorCode(cause),
+    cause,
+  })
+  error[CALLBACK_FAILED_ERROR] = true
+  return error
+}
+
 async function runBoundedOperation(operation, { timeoutMs, signal, sleep, timeoutCode = 'LIFECYCLE_TIMEOUT' }) {
   if (signal?.aborted) throw new LifecycleError('LIFECYCLE_ABORTED')
   const controller = new AbortController()
   let settled = false
   let abortReject
+  let abortTimer
   const abortPromise = new Promise((_, reject) => { abortReject = reject })
   const onAbort = () => {
     controller.abort()
-    if (!settled) {
-      settled = true
-      abortReject(new LifecycleError('LIFECYCLE_ABORTED'))
-    }
+    if (settled || abortTimer) return
+    abortTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true
+        abortReject(new LifecycleError('LIFECYCLE_ABORTED'))
+      }
+    }, 0)
+    abortTimer.unref?.()
   }
   signal?.addEventListener('abort', onAbort, { once: true })
   let timeoutReject
@@ -399,12 +415,14 @@ async function runBoundedOperation(operation, { timeoutMs, signal, sleep, timeou
     return result
   } catch (error) {
     settled = true
+    if (error?.[CALLBACK_FAILED_ERROR]) throw error
     if (signal?.aborted) throw new LifecycleError('LIFECYCLE_ABORTED')
     if (error instanceof LifecycleError) throw error
     if (error?.name === 'TimeoutError' || error?.name === 'AbortError') throw new LifecycleError(timeoutCode)
     throw error
   } finally {
     settled = true
+    clearTimeout(abortTimer)
     controller.abort()
     signal?.removeEventListener('abort', onAbort)
     void timer
@@ -627,6 +645,15 @@ export function createBackedLifecycleController({
         validateExitResult(result)
         const exitedAt = resolveExitTime(result)
         assertObservedTiming(exitedAt, { requestedAt, completedAt: isoNow(), field: 'exitedAt' })
+        const backendEvidence = evidenceFromResult(result)
+        if (backendEvidence.targetController === true) {
+          delete backendEvidence.observedCompletedAt
+          onOperationEvent?.({
+            phase: 'completed', operation: 'drainGateway', actionId, role: view.role,
+            replicaId, instanceId: view.instanceId, revision: view.revision,
+          })
+          backendEvidence.observedCompletedAt = isoNow()
+        }
         const record = createOperationRecord({
           actionId, runId: context.runId, deploymentSha: context.deploymentSha,
           operation: 'drainGateway', role: view.role, replicaId,
@@ -635,7 +662,7 @@ export function createBackedLifecycleController({
           ...(Number.isSafeInteger(result.exitCode) ? { exitCode: result.exitCode } : {}),
           ...(typeof result.signal === 'string' ? { signal: result.signal } : {}),
           outcome: 'exited',
-          evidence: { exitedObserved: true, ...(reason ? { reason } : {}), ...evidenceFromResult(result) },
+          evidence: { exitedObserved: true, ...(reason ? { reason } : {}), ...backendEvidence },
         })
         records.push(record)
         return record
@@ -745,6 +772,15 @@ export function createBackedLifecycleController({
         validateExitResult(result)
         const exitedAt = resolveExitTime(result)
         assertObservedTiming(exitedAt, { requestedAt, completedAt: isoNow(), field: 'exitedAt' })
+        const backendEvidence = evidenceFromResult(result)
+        if (backendEvidence.targetController === true) {
+          delete backendEvidence.observedCompletedAt
+          onOperationEvent?.({
+            phase: 'completed', operation: 'stopWorker', actionId, role: view.role,
+            replicaId, instanceId: view.instanceId, revision: view.revision,
+          })
+          backendEvidence.observedCompletedAt = isoNow()
+        }
         const record = createOperationRecord({
           actionId, runId: context.runId, deploymentSha: context.deploymentSha,
           operation: 'stopWorker', role: view.role, replicaId,
@@ -753,7 +789,7 @@ export function createBackedLifecycleController({
           ...(Number.isSafeInteger(result.exitCode) ? { exitCode: result.exitCode } : {}),
           ...(typeof result.signal === 'string' ? { signal: result.signal } : {}),
           outcome: 'stopped',
-          evidence: { exitedObserved: true, killSignal, ...evidenceFromResult(result) },
+          evidence: { exitedObserved: true, killSignal, ...backendEvidence },
         })
         records.push(record)
         return record
@@ -999,8 +1035,11 @@ export function createLocalLifecycleController({
     if (signal?.aborted) throw new LifecycleError('LIFECYCLE_ABORTED')
     const cancel = new AbortController()
     let abortReject
+    let abortedBeforeExit = false
     const abortPromise = new Promise((_, reject) => { abortReject = reject })
     const onAbort = () => {
+      if (!record.active) return
+      abortedBeforeExit = true
       cancel.abort()
       abortReject(new LifecycleError('LIFECYCLE_ABORTED'))
     }
@@ -1014,6 +1053,7 @@ export function createLocalLifecycleController({
       if (outcome === 'exited' || !record.active) return
       throw new LifecycleError(timeoutCode, { causeCode: 'LIFECYCLE_TIMEOUT' })
     } catch (error) {
+      if (!record.active && !abortedBeforeExit) return
       if (error instanceof LifecycleError) throw error
       if (signal?.aborted) throw new LifecycleError('LIFECYCLE_ABORTED')
       throw error
@@ -1301,7 +1341,10 @@ export function createLocalLifecycleController({
       resolveExit,
       pendingExitEvents: new Map(),
     }
+    let exitHandled = false
     const onExit = (code, exitSignal) => {
+      if (exitHandled) return
+      exitHandled = true
       const pendingExitEvents = [...record.pendingExitEvents.values()]
       record.pendingExitEvents.clear()
       record.active = false
@@ -1317,6 +1360,7 @@ export function createLocalLifecycleController({
             revision: entry.revision,
           })
         } catch (error) {
+          entry.callbackFailed = true
           entry.callbackError = error
         }
       }
@@ -1327,10 +1371,7 @@ export function createLocalLifecycleController({
     child.on?.('error', (error) => {
       record.startError = safeErrorCode(error)
       if (!Number.isInteger(child.pid)) {
-        record.active = false
-        record.ready = false
-        record.exitedAt ??= isoNow()
-        resolveExit()
+        onExit(null, null)
       }
     })
     child.stdout?.on?.('data', (chunk) => {
@@ -1431,7 +1472,7 @@ export function createLocalLifecycleController({
     const entry = {
       operation, actionId, role: record.lifecycleRole,
       replicaId: record.replicaId, instanceId: record.instanceId, revision: record.revision,
-      signal, cancelled: false, callbackError: undefined,
+      signal, cancelled: false, callbackFailed: false, callbackError: undefined,
     }
     const onAbort = () => {
       entry.cancelled = true
@@ -1443,11 +1484,8 @@ export function createLocalLifecycleController({
     }
     try {
       const result = await run()
-      if (entry.callbackError !== undefined) {
-        throw new LifecycleError('LIFECYCLE_BACKEND_FAILED', {
-          causeCode: safeErrorCode(entry.callbackError),
-          cause: entry.callbackError,
-        })
+      if (entry.callbackFailed) {
+        throw createCallbackFailedError(entry.callbackError)
       }
       return result
     } finally {

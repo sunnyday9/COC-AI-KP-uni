@@ -35,6 +35,7 @@ const BUCKET_PATTERN = /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/
 const PROCESS_FIELDS = [
   'rssBytes', 'eventLoopP99Ms', 'cpuUtilization', 'memoryLimitBytes', 'restartCount', 'oomKilled',
   'exit', 'keeper', 'queueOldestMs', 'runtime', 'containerId', 'openSockets', 'roomSubscriptions',
+  'sampleSeq',
 ]
 const POSTGRES_FIELDS = [
   'connections', 'serverConnections', 'maxConnections', 'lockWaits', 'ioWaits',
@@ -219,6 +220,9 @@ function normalizeProcessMetrics(input) {
     result.runtime = input.runtime
   }
   if (input.containerId !== undefined) result.containerId = expectString(input.containerId, 'containerId', ID_PATTERN)
+  if (input.sampleSeq !== undefined) {
+    result.sampleSeq = expectFinite(input.sampleSeq, 'sampleSeq', { integer: true })
+  }
   if (input.exit !== undefined) result.exit = normalizeExit(input.exit, 'exit')
   if (input.keeper !== undefined) result.keeper = normalizeKeeper(input.keeper, 'keeper')
   return result
@@ -975,7 +979,7 @@ export class TelemetryCollector {
   ingest(input) {
     const sample = this.validateSample(input)
     const key = [sample.source, sample.role, sample.replicaId, sample.instanceId ?? '',
-      sample.phase, sample.at, sample.kind ?? '', sample.probeId ?? '', sample.operation ?? '',
+      sample.phase, sample.at, sample.sampleSeq ?? '', sample.kind ?? '', sample.probeId ?? '', sample.operation ?? '',
       sample.operationId ?? ''].join('|')
     const existing = this.sampleKeys.get(key)
     if (existing) {

@@ -1624,7 +1624,11 @@ test('targetController observedCompletedAt bounds *_completed while keeping clie
     }).classification,
     'unclassified',
   )
-  const drainMissingReq = causalTimeline([
+  const drainInWindow = causalTimeline([
+    {
+      key: 'requested', atMs: baseMs + 1,
+      input: { phase: 'paced', event: 'gateway_drain_requested', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, role: 'gateway' },
+    },
     {
       key: 'close', atMs: baseMs + 50,
       input: { phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, connectionId: 'conn-d', clientId: 1 },
@@ -1635,9 +1639,9 @@ test('targetController observedCompletedAt bounds *_completed while keeping clie
     },
   ])
   assert.equal(
-    classifyClientClosed({ timelineId: drainMissingReq.byKey.close.timelineId }, {
-      timeline: drainMissingReq.timeline.list(), lifecycleEvents: [drainRecord], ...scope,
+    classifyClientClosed({ timelineId: drainInWindow.byKey.close.timelineId }, {
+      timeline: drainInWindow.timeline.list(), lifecycleEvents: [drainRecord], ...scope,
     }).classification,
-    'unclassified',
+    'gateway_drain',
   )
 })

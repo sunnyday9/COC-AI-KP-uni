@@ -395,7 +395,8 @@ const localRuntime = {
             ingestTelemetrySample({
               runId, deploymentSha: report.revision, at, phase, source: 'process',
               role: record.lifecycleRole, replicaId: record.replicaId, instanceId: record.instanceId,
-              revision: report.revision, rssBytes: measurements.rss, eventLoopP99Ms: measurements.eventLoopP99Ms,
+              revision: report.revision, sampleSeq: ++processSampleSeq,
+              rssBytes: measurements.rss, eventLoopP99Ms: measurements.eventLoopP99Ms,
               ...(measurements.keeper !== undefined ? { keeper: measurements.keeper } : {}),
             })
           }
@@ -453,11 +454,6 @@ async function stop(processRecord, killSignal = 'SIGTERM') {
   if (!processRecord.active) return
   const actionId = nextActionId('stop', processRecord.replicaId)
   const instanceId = processRecord.roomWorkerId ?? processRecord.instanceId
-  const identity = {
-    actionId, replicaId: processRecord.replicaId, instanceId, revision: processRecord.revision,
-    role: processRecord.lifecycleRole ?? 'room-worker',
-  }
-  if (target) recordTimeline('worker_stop_requested', { initiator: 'harness', intent: 'worker_stop', ...identity })
   const record = await lifecycle.stopWorker({
     replicaId: processRecord.replicaId,
     instanceId,
@@ -466,7 +462,6 @@ async function stop(processRecord, killSignal = 'SIGTERM') {
     killSignal,
     signal: runCancellation.signal,
   })
-  if (target) recordTimeline('worker_stop_completed', { initiator: 'harness', intent: 'worker_stop', ...identity })
   return record
 }
 
@@ -991,6 +986,7 @@ async function sampleDatabase() {
   }
 }
 
+let processSampleSeq = 0
 let objectProbeSerial = 0
 async function sampleObjectStorage() {
   const started = performance.now()
@@ -1053,11 +1049,6 @@ async function restartGateway() {
     replicaId: dead.replicaId, previousInstanceId: dead.instanceId, previousRevision: dead.revision,
   }
   const drainActionId = nextActionId('drain', dead.replicaId)
-  const drainIdentity = {
-    actionId: drainActionId, replicaId: dead.replicaId, instanceId: dead.instanceId,
-    revision: dead.revision, role: 'gateway',
-  }
-  if (target) recordTimeline('gateway_drain_requested', { initiator: 'harness', intent: 'gateway_drain', ...drainIdentity })
   for (const person of affected) {
     person.socket.gatewayFailure = true
     person.socket.closeCause = { initiator: 'harness', intent: 'gateway_drain', actionId: drainActionId }
@@ -1068,7 +1059,6 @@ async function restartGateway() {
     ...(target ? { expectedInstanceId: dead.instanceId } : {}),
     signal: runCancellation.signal,
   })
-  if (target) recordTimeline('gateway_drain_completed', { initiator: 'harness', intent: 'gateway_drain', ...drainIdentity })
   const survivors = activeGateways().map((gate) => gate.index)
   await batches(affected, config.joinConcurrency, (person) =>
     reconnect(person, survivors[(person.id - 1) % survivors.length], 'gateway_restart', started, undefined, {
@@ -1193,13 +1183,10 @@ async function restartRoomWorkers() {
       const kill = performance.now()
       result.killedSinceMixedMs = kill - trafficStarted
       const stopActionId = nextActionId('stop', dead.replicaId)
-      const stopIdentity = { actionId: stopActionId, ...workerIdentity }
-      if (target) recordTimeline('worker_stop_requested', { initiator: 'harness', intent: 'worker_stop', ...stopIdentity })
       stopRecord = await lifecycle.stopWorker({
         replicaId: dead.replicaId, instanceId: dead.instanceId, expectedRevision: runContext.deploymentSha,
         actionId: stopActionId, killSignal: 'SIGKILL', signal: runCancellation.signal,
       })
-      if (target) recordTimeline('worker_stop_completed', { initiator: 'harness', intent: 'worker_stop', ...stopIdentity })
       result.stopActionId = stopRecord.actionId
       result.exitedAt = stopRecord.exitedAt
       result.stopSignal = stopRecord.signal
@@ -1871,6 +1858,7 @@ async function runTarget() {
   const { manifest } = target
   runtime = await assembleTargetRuntime({
     manifest, secretStore, runContext, onProvider: (event) => provider.push(event),
+    clock: sharedClock, onOperationEvent: recordLifecycleEvent,
   })
   lifecycle = runtime.lifecycle
   const seedPlan = Object.fromEntries(

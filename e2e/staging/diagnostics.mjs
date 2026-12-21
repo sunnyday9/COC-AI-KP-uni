@@ -404,6 +404,7 @@ function hasCompetingClientClosed(evidence, selected) {
 }
 
 const WORKER_FAILOVER_MAX_MS = 60_000
+const TARGET_OBSERVATION_MAX_MS = 60_000
 
 function isReconnectTerminal(candidate) {
   return candidate.event === 'reconnect_completed' || candidate.event === 'reconnect_failed'
@@ -479,12 +480,15 @@ function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, exitedAtMs, a
   if (startedAtMs === null || endedAtMs === null) return false
   if (startedAtMs < requestedAtMs || startedAtMs > closeAtMs || endedAtMs < closeAtMs) return false
   if (endedAtMs > exitedAtMs + WORKER_FAILOVER_MAX_MS) return false
+  let sawRequested = false
   for (const actionEvent of actionEvents) {
     if (actionEvent.event !== 'worker_stop_requested') continue
+    sawRequested = true
     const reqTimeMs = parseEventTime(actionEvent.at)
     if (reqTimeMs === null || startedAtMs < reqTimeMs) return false
     if (Number.isSafeInteger(actionEvent.seq) && start.seq <= actionEvent.seq) return false
   }
+  if (!sawRequested) return false
   if (!timelineMonotonicAround(records, start, startedAtMs) ||
       !timelineMonotonicAround(records, close, closeAtMs) ||
       !timelineMonotonicAround(records, end, endedAtMs)) {
@@ -539,15 +543,32 @@ function verifyCausalTimeOrder(event, record, actionId, evidence, classification
   }
   let latestRequestMs = null
   let earliestCompletionMs = null
+  let completionUpperBoundMs = exitedAtMs
+  if (record.evidence?.targetController === true && record.evidence.observedCompletedAt !== undefined) {
+    if (!isUtcIso(record.evidence.observedCompletedAt)) {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+    const observedCompletedAtMs = parseEventTime(record.evidence.observedCompletedAt)
+    if (observedCompletedAtMs === null || observedCompletedAtMs < exitedAtMs ||
+        observedCompletedAtMs > exitedAtMs + TARGET_OBSERVATION_MAX_MS) {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+    completionUpperBoundMs = observedCompletedAtMs
+  }
   for (const actionEvent of actionEvents) {
     const actionTimeMs = parseEventTime(actionEvent.at)
-    if (actionTimeMs === null || actionTimeMs < requestedAtMs || actionTimeMs > exitedAtMs) {
+    if (actionTimeMs === null || actionTimeMs < requestedAtMs) {
       return { ok: false, reason: 'causal_time_order_mismatch' }
     }
     if (actionEvent.event === `${actionPrefix}_requested`) {
-      if (actionTimeMs > earliestCloseMs) return { ok: false, reason: 'causal_time_order_mismatch' }
+      if (actionTimeMs > exitedAtMs || actionTimeMs > earliestCloseMs) {
+        return { ok: false, reason: 'causal_time_order_mismatch' }
+      }
       latestRequestMs = latestRequestMs === null ? actionTimeMs : Math.max(latestRequestMs, actionTimeMs)
     } else {
+      if (actionTimeMs > completionUpperBoundMs) {
+        return { ok: false, reason: 'causal_time_order_mismatch' }
+      }
       if (latestInWindowCloseMs !== null && actionTimeMs < latestInWindowCloseMs) {
         return { ok: false, reason: 'causal_time_order_mismatch' }
       }

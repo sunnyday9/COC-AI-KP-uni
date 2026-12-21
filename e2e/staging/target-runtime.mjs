@@ -108,7 +108,9 @@ function verifyReplica(view, declared, instanceId = declared.instanceId) {
   }
 }
 
-export async function createTargetRuntime({ manifest, secretStore, runContext, onProvider = () => {} }) {
+export async function createTargetRuntime({
+  manifest, secretStore, runContext, clock, onOperationEvent, onProvider = () => {},
+}) {
   requireTarget(manifest.secrets.faultRelaySecretRef, 'TARGET_RELAY_CONFIG_REQUIRED')
   const { runId, deploymentSha } = runContext
   requireTarget(manifest.runId === runId && manifest.deploymentSha === deploymentSha, 'TARGET_RUNTIME_CONTEXT_MISMATCH')
@@ -130,7 +132,11 @@ export async function createTargetRuntime({ manifest, secretStore, runContext, o
   const caByReplica = new Map(manifest.gateways.map(({ replicaId }, index) => [replicaId, checkedCa(gatewayCas[index])]))
   const plan = relayPlan(manifest, relaySecret)
   const roster = [...manifest.gateways, ...manifest.roomWorkers, ...manifest.preparationWorkers]
-  const lifecycle = createTargetLifecycleController({ manifest, secrets: dependencies, runContext })
+  const lifecycle = createTargetLifecycleController({
+    manifest, secrets: dependencies, runContext,
+    ...(clock !== undefined ? { clock } : {}),
+    ...(onOperationEvent !== undefined ? { onOperationEvent } : {}),
+  })
   const workerSignals = new Map()
   const preparationReady = new Set()
   const authorizedStandbys = new Set()
