@@ -411,12 +411,23 @@ const localRuntime = {
     })
   },
 }
+const pendingDrainCauses = new Map()
 function recordLifecycleEvent({ phase, operation, actionId, role, replicaId, instanceId, revision }) {
   const prefix = operation === 'drainGateway' ? 'gateway_drain' : operation === 'stopWorker' ? 'worker_stop' : null
   if (!prefix) return
   recordTimeline(`${prefix}_${phase}`, {
     initiator: 'harness', intent: prefix, actionId, replicaId, instanceId, revision, role,
   })
+  if (operation === 'drainGateway' && phase === 'requested') {
+    const affected = pendingDrainCauses.get(actionId)
+    pendingDrainCauses.delete(actionId)
+    if (affected) {
+      for (const person of affected) {
+        person.socket.gatewayFailure = true
+        person.socket.closeCause = { initiator: 'harness', intent: 'gateway_drain', actionId }
+      }
+    }
+  }
 }
 let lifecycle = target ? null : createLocalLifecycleController({
   config, runContext, localRuntime, clock: sharedClock, onOperationEvent: recordLifecycleEvent,
@@ -1049,16 +1060,18 @@ async function restartGateway() {
     replicaId: dead.replicaId, previousInstanceId: dead.instanceId, previousRevision: dead.revision,
   }
   const drainActionId = nextActionId('drain', dead.replicaId)
-  for (const person of affected) {
-    person.socket.gatewayFailure = true
-    person.socket.closeCause = { initiator: 'harness', intent: 'gateway_drain', actionId: drainActionId }
-  }
+  pendingDrainCauses.set(drainActionId, affected)
   // Signal handlers can be exercised without Windows' forced signal emulation.
-  const drainRecord = await lifecycle.drainGateway({
-    replicaId: dead.replicaId, actionId: drainActionId, reason: 'gateway_restart',
-    ...(target ? { expectedInstanceId: dead.instanceId } : {}),
-    signal: runCancellation.signal,
-  })
+  let drainRecord
+  try {
+    drainRecord = await lifecycle.drainGateway({
+      replicaId: dead.replicaId, actionId: drainActionId, reason: 'gateway_restart',
+      ...(target ? { expectedInstanceId: dead.instanceId } : {}),
+      signal: runCancellation.signal,
+    })
+  } finally {
+    pendingDrainCauses.delete(drainActionId)
+  }
   const survivors = activeGateways().map((gate) => gate.index)
   await batches(affected, config.joinConcurrency, (person) =>
     reconnect(person, survivors[(person.id - 1) % survivors.length], 'gateway_restart', started, undefined, {

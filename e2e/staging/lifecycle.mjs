@@ -392,7 +392,6 @@ async function runBoundedOperation(operation, { timeoutMs, signal, sleep, timeou
         abortReject(new LifecycleError('LIFECYCLE_ABORTED'))
       }
     }, 0)
-    abortTimer.unref?.()
   }
   signal?.addEventListener('abort', onAbort, { once: true })
   let timeoutReject
@@ -409,7 +408,10 @@ async function runBoundedOperation(operation, { timeoutMs, signal, sleep, timeou
     timeoutReject(new LifecycleError(timeoutCode))
   })()
   try {
-    const work = Promise.resolve().then(() => operation(controller.signal))
+    const work = Promise.resolve().then(() => {
+      if (signal?.aborted || controller.signal.aborted) throw new LifecycleError('LIFECYCLE_ABORTED')
+      return operation(controller.signal)
+    })
     const result = await Promise.race([work, timeoutPromise, abortPromise])
     settled = true
     return result
@@ -635,6 +637,7 @@ export function createBackedLifecycleController({
           throw new LifecycleError('LIFECYCLE_INSTANCE_MISMATCH', { field: 'instanceId' })
         }
         if (!view.active) throw new LifecycleError('LIFECYCLE_INSTANCE_NOT_LIVE', { field: 'active' })
+        if (signal?.aborted) throw new LifecycleError('LIFECYCLE_ABORTED')
         onOperationEvent?.({
           phase: 'requested', operation: 'drainGateway', actionId, role: view.role,
           replicaId, instanceId: view.instanceId, revision: view.revision,
@@ -762,6 +765,7 @@ export function createBackedLifecycleController({
         if (view.revision !== expectedRevision) throw new LifecycleError('LIFECYCLE_REVISION_MISMATCH', { field: 'revision' })
         if (view.instanceId !== instanceId) throw new LifecycleError('LIFECYCLE_INSTANCE_MISMATCH', { field: 'instanceId' })
         if (!view.active) throw new LifecycleError('LIFECYCLE_INSTANCE_NOT_LIVE', { field: 'active' })
+        if (signal?.aborted) throw new LifecycleError('LIFECYCLE_ABORTED')
         onOperationEvent?.({
           phase: 'requested', operation: 'stopWorker', actionId, role: view.role,
           replicaId, instanceId: view.instanceId, revision: view.revision,

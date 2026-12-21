@@ -1,4 +1,4 @@
-import { validateOperationRecord } from './lifecycle.mjs'
+import { LIFECYCLE_CLOCK_SKEW_MS, validateOperationRecord } from './lifecycle.mjs'
 import {
   isSafeCauseCode, isSafeCleanupState, isSafeDiagnosticCode, isSafeErrorName, isSafeStage,
   safeCauseCodeFromError, safeCleanupState, safeErrorName, safeStage,
@@ -422,7 +422,7 @@ function timelineMonotonicAround(records, target, targetAtMs) {
   return true
 }
 
-function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, evidence) {
+function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, record, evidence) {
   if (close.intent !== 'worker_stop') return false
   if (close.clientId === undefined || close.connectionId === undefined) return false
   if (close.replicaId === undefined || close.instanceId === undefined || close.revision === undefined) return false
@@ -483,6 +483,13 @@ function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, exitedAtMs, a
   let sawRequested = false
   for (const actionEvent of actionEvents) {
     if (actionEvent.event !== 'worker_stop_requested') continue
+    if (actionEvent.initiator !== 'harness' || actionEvent.intent !== 'worker_stop') return false
+    if (actionEvent.replicaId !== record.replicaId ||
+        actionEvent.instanceId !== record.previousInstanceId ||
+        actionEvent.role !== record.role) {
+      return false
+    }
+    if (actionEvent.revision !== undefined && actionEvent.revision !== record.previousRevision) return false
     sawRequested = true
     const reqTimeMs = parseEventTime(actionEvent.at)
     if (reqTimeMs === null || startedAtMs < reqTimeMs) return false
@@ -533,7 +540,7 @@ function verifyCausalTimeOrder(event, record, actionId, evidence, classification
   for (let i = 0; i < closeEvents.length; i++) {
     const closeAtMs = closeTimes[i]
     const postExitBracketed = classification === 'worker_stop' && closeAtMs > exitedAtMs &&
-      hasWorkerFailoverBracket(closeEvents[i], closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, evidence)
+      hasWorkerFailoverBracket(closeEvents[i], closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, record, evidence)
     if (closeAtMs < requestedAtMs || (closeAtMs > exitedAtMs && !postExitBracketed)) {
       return { ok: false, reason: 'causal_time_order_mismatch' }
     }
@@ -549,7 +556,7 @@ function verifyCausalTimeOrder(event, record, actionId, evidence, classification
       return { ok: false, reason: 'causal_time_order_mismatch' }
     }
     const observedCompletedAtMs = parseEventTime(record.evidence.observedCompletedAt)
-    if (observedCompletedAtMs === null || observedCompletedAtMs < exitedAtMs ||
+    if (observedCompletedAtMs === null || observedCompletedAtMs < exitedAtMs - LIFECYCLE_CLOCK_SKEW_MS ||
         observedCompletedAtMs > exitedAtMs + TARGET_OBSERVATION_MAX_MS) {
       return { ok: false, reason: 'causal_time_order_mismatch' }
     }
