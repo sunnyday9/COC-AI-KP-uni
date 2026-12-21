@@ -650,8 +650,26 @@ test('target entry validates offline and exits before any connection or spawn', 
 
     const valid = await runProcess(entryPath, [], targetEnv)
     assert.equal(valid.code, 3, valid.stderr)
-    assert.match(valid.stderr, /validates offline; distributed target runtime adapter is unavailable/)
+    assert.match(valid.stderr, /validates offline; set STAGING_TARGET_RUNTIME=1/)
     assert.ok(valid.stderr.includes(manifest.manifestHash))
+
+    const disabledConfig = await runProcess(entryPath, [], { ...targetEnv, STAGING_TARGET_RUNTIME: '1' })
+    assert.equal(disabledConfig.code, 3)
+    assert.match(disabledConfig.stderr, /TARGET_CONFIG_MISMATCH/)
+
+    const runnable = baseManifest()
+    runnable.secrets.faultRelaySecretRef = 'secret://staging-runner/relay'
+    const runnablePath = path.join(dir, 'runnable.json')
+    await writeFile(runnablePath, JSON.stringify(sealTargetManifest(runnable)))
+    const enabledEnv = { ...targetEnv, STAGING_TARGET_RUNTIME: '1', STAGING_TARGET_MANIFEST: runnablePath }
+    const missingSecrets = await runProcess(entryPath, [], enabledEnv)
+    assert.equal(missingSecrets.code, 3, missingSecrets.stderr)
+    assert.match(missingSecrets.stderr, /TARGET_SECRET_FILE_REQUIRED/)
+
+    const invalidLease = await runProcess(entryPath, [], { ...enabledEnv, STAGING_LEASE_MS: '3000' })
+    assert.equal(invalidLease.code, 3)
+    assert.match(invalidLease.stderr, /TARGET_CONFIG_MISMATCH/)
+
 
     const unapproved = await runProcess(entryPath, [], { ...targetEnv, STAGING_TARGET_APPROVED: '0' })
     assert.equal(unapproved.code, 2)
