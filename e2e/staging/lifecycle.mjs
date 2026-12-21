@@ -5,6 +5,7 @@ import { spawn as spawnDefault } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { setTimeout as sleepDefault } from 'node:timers/promises'
+import { hasTargetExitProof } from './target-causal-proof.mjs'
 
 export const LIFECYCLE_RECORD_VERSION = 1
 export const LIFECYCLE_CLOCK_SKEW_MS = 5000
@@ -157,8 +158,10 @@ export function validateOperationRecord(record) {
   requireRecord(record.exitedAt === undefined || isUtcIso(record.exitedAt), 'exitedAt')
   requireRecord(record.readyAt === undefined || isUtcIso(record.readyAt), 'readyAt')
   const requestedAtMs = Date.parse(record.requestedAt)
+  const hasCausalProof = hasTargetExitProof(record)
+  if (record.evidence?.causalProof !== undefined) requireRecord(hasCausalProof, 'evidence.causalProof')
   if (record.exitedAt !== undefined && Date.parse(record.exitedAt) < requestedAtMs) {
-    requireRecord(false, 'exitedAt')
+    requireRecord(hasCausalProof && Date.parse(record.exitedAt) >= requestedAtMs - LIFECYCLE_CLOCK_SKEW_MS, 'exitedAt')
   }
   if (record.readyAt !== undefined && Date.parse(record.readyAt) < requestedAtMs) {
     requireRecord(false, 'readyAt')
@@ -610,9 +613,12 @@ export function createBackedLifecycleController({
     return readyAt
   }
 
-  function assertObservedTiming(value, { requestedAt, completedAt, field }) {
+  function assertObservedTiming(value, { requestedAt, completedAt, field, hasCausalProof = false }) {
     const ms = Date.parse(value)
-    if (ms < Date.parse(requestedAt)) throw new LifecycleError('LIFECYCLE_RECORD_INVALID', { field })
+    if (ms < Date.parse(requestedAt) &&
+        (!hasCausalProof || ms < Date.parse(requestedAt) - LIFECYCLE_CLOCK_SKEW_MS)) {
+      throw new LifecycleError('LIFECYCLE_RECORD_INVALID', { field })
+    }
     if (ms > Date.parse(completedAt) + LIFECYCLE_CLOCK_SKEW_MS) {
       throw new LifecycleError('LIFECYCLE_CONTROLLER_UNKNOWN', { field })
     }
@@ -647,8 +653,24 @@ export function createBackedLifecycleController({
         }), { signal, timeoutMs: timeoutMs ?? operationTimeouts.drain })
         validateExitResult(result)
         const exitedAt = resolveExitTime(result)
-        assertObservedTiming(exitedAt, { requestedAt, completedAt: isoNow(), field: 'exitedAt' })
         const backendEvidence = evidenceFromResult(result)
+        const proofEvidence = { ...backendEvidence }
+        delete proofEvidence.reason
+        if (reason !== undefined) proofEvidence.reason = reason
+        const proofRecord = {
+          runId: context.runId, deploymentSha: context.deploymentSha, actionId, operation: 'drainGateway',
+          role: view.role, replicaId, previousInstanceId: view.instanceId, exitedAt,
+          evidence: proofEvidence,
+        }
+        const hasCausalProof = hasTargetExitProof(proofRecord)
+        if (backendEvidence.causalProof !== undefined && !hasCausalProof) {
+          throw new LifecycleError('LIFECYCLE_RECORD_INVALID', { field: 'evidence.causalProof' })
+        }
+        if (hasCausalProof) {
+          delete backendEvidence.reason
+          if (reason !== undefined) backendEvidence.reason = reason
+        }
+        assertObservedTiming(exitedAt, { requestedAt, completedAt: isoNow(), field: 'exitedAt', hasCausalProof })
         if (backendEvidence.targetController === true) {
           delete backendEvidence.observedCompletedAt
           onOperationEvent?.({
@@ -775,8 +797,18 @@ export function createBackedLifecycleController({
         }), { signal, timeoutMs: timeoutMs ?? operationTimeouts.stop })
         validateExitResult(result)
         const exitedAt = resolveExitTime(result)
-        assertObservedTiming(exitedAt, { requestedAt, completedAt: isoNow(), field: 'exitedAt' })
         const backendEvidence = evidenceFromResult(result)
+        const proofRecord = {
+          runId: context.runId, deploymentSha: context.deploymentSha, actionId, operation: 'stopWorker',
+          role: view.role, replicaId, previousInstanceId: view.instanceId, exitedAt,
+          evidence: { ...backendEvidence, killSignal },
+        }
+        const hasCausalProof = hasTargetExitProof(proofRecord)
+        if (backendEvidence.causalProof !== undefined && !hasCausalProof) {
+          throw new LifecycleError('LIFECYCLE_RECORD_INVALID', { field: 'evidence.causalProof' })
+        }
+        if (hasCausalProof) backendEvidence.killSignal = killSignal
+        assertObservedTiming(exitedAt, { requestedAt, completedAt: isoNow(), field: 'exitedAt', hasCausalProof })
         if (backendEvidence.targetController === true) {
           delete backendEvidence.observedCompletedAt
           onOperationEvent?.({

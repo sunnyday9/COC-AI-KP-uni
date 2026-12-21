@@ -505,6 +505,12 @@ function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, exitedAtMs, a
 }
 
 function verifyCausalTimeOrder(event, record, actionId, evidence, classification) {
+  // An IPC witness orders acceptance and remote exit; it does not order an
+  // independently observed client close across clocks. Leave it unattributed
+  // until the timeline supplies a cross-host causal bracket.
+  if (record.evidence?.causalProof !== undefined) {
+    return { ok: false, reason: 'causal_time_order_mismatch' }
+  }
   const requestedAtMs = parseEventTime(record.requestedAt)
   const exitedAtMs = parseEventTime(record.exitedAt)
   const actionAtMs = parseEventTime(event.at)
