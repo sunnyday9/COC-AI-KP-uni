@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createTimeline } from './timeline.mjs'
+import { createLocalLifecycleController } from './lifecycle.mjs'
 import { collectDiagnosticsReport, summarizeAttribution } from './diagnostics.mjs'
 import { referenceScorecard } from './workload.mjs'
 
@@ -227,5 +229,136 @@ test('loopback probe writes only its output report, keeps sentinel secrets out o
     assert.equal(beforeEntry, await hashFile(entryPath))
   } finally {
     await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('local lifecycle controller boundary events and shared clock keep gateway drain and worker failover attributed', async () => {
+  const { clock, advance } = fakeClock()
+  const timeline = createTimeline({
+    runId: RUN, deploymentSha: SHA, startedAt: clock.isoNow(), clock,
+  })
+  const lifecycleEvents = []
+  const clientClosed = []
+  const children = new Map()
+  let nextPid = 4100
+  const emitLifecycleBoundary = (event) => {
+    const isDrain = event.operation === 'drainGateway'
+    timeline.append({
+      phase: 'paced',
+      event: `${isDrain ? 'gateway_drain' : 'worker_stop'}_${event.phase}`,
+      initiator: 'harness',
+      intent: isDrain ? 'gateway_drain' : 'worker_stop',
+      actionId: event.actionId,
+      replicaId: event.replicaId,
+      instanceId: event.instanceId,
+      revision: event.revision,
+      role: event.role,
+    })
+    lifecycleEvents.push(event)
+  }
+  const drainRuntime = createLocalLifecycleController({
+    runContext: { runId: RUN, deploymentSha: SHA, startedAt: clock.isoNow() },
+    clock,
+    onOperationEvent: emitLifecycleBoundary,
+    localRuntime: {
+      prepareProcess: async ({ role, index, port }) => ({
+        command: process.execPath, args: [], options: { role, index, port },
+      }),
+      probeGateway: async () => ({ ready: true, status: 200 }),
+      spawn(_command, _args, options) {
+        const role = options?.role
+        const child = Object.assign(new EventEmitter(), {
+          pid: nextPid++,
+          stdout: new EventEmitter(),
+          stderr: new EventEmitter(),
+          connected: true,
+          exitCode: null,
+          send(message) {
+            if (message === 'drain') {
+              queueMicrotask(() => {
+                advance(5)
+                const gw = children.get('gateway-0')
+                const closeEvent = timeline.append({
+                  phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain',
+                  actionId: 'drain-gateway-0-1', replicaId: 'gateway-0',
+                  instanceId: gw.instanceId, revision: SHA,
+                  connectionId: 'conn-gw-1', clientId: 1,
+                })
+                clientClosed.push({
+                  timelineId: closeEvent.timelineId, connectionId: 'conn-gw-1', clientId: 1,
+                  replicaId: 'gateway-0', instanceId: gw.instanceId,
+                  revision: SHA, actionId: 'drain-gateway-0-1',
+                })
+                advance(5)
+                child.exitCode = 0
+                child.connected = false
+                child.emit('exit', 0, null)
+              })
+            }
+          },
+          kill(signal) {
+            queueMicrotask(() => {
+              advance(5)
+              child.connected = false
+              child.emit('exit', null, signal)
+            })
+          },
+        })
+        if (role === 'worker') {
+          queueMicrotask(() => {
+            child.emit('message', { type: 'worker-identity', roomWorkerId: 'worker-inst-1' })
+            child.stdout.emit('data', 'Room worker ready\n')
+          })
+        }
+        return child
+      },
+    },
+  })
+  try {
+    const gateway = await drainRuntime.startReplica({ role: 'gateway', index: 0, port: 41001, actionId: 'start-gw-0' })
+    children.set('gateway-0', gateway)
+    const worker = await drainRuntime.startReplica({ role: 'worker', index: 0, port: 41002, actionId: 'start-w-0' })
+    advance(10)
+    await drainRuntime.drainGateway({ replicaId: gateway.replicaId, actionId: 'drain-gateway-0-1', reason: 'gateway_restart' })
+    advance(10)
+    await drainRuntime.stopWorker({
+      replicaId: worker.replicaId, instanceId: worker.instanceId,
+      expectedRevision: SHA, actionId: 'stop-room-worker-0-1', killSignal: 'SIGKILL',
+    })
+    advance(2)
+    timeline.append({
+      phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'worker_stop',
+      actionId: 'stop-room-worker-0-1', replicaId: 'gateway-0', instanceId: gateway.instanceId,
+      revision: SHA, requestId: 'reconnect-c2-1', connectionId: 'conn-w-1', clientId: 2,
+    })
+    advance(1)
+    const workerClose = timeline.append({
+      phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'worker_stop',
+      actionId: 'stop-room-worker-0-1', replicaId: 'gateway-0', instanceId: gateway.instanceId,
+      revision: SHA, connectionId: 'conn-w-1', clientId: 2,
+    })
+    clientClosed.push({
+      timelineId: workerClose.timelineId, connectionId: 'conn-w-1', clientId: 2,
+      replicaId: 'gateway-0', instanceId: gateway.instanceId,
+      revision: SHA, actionId: 'stop-room-worker-0-1',
+    })
+    advance(5)
+    timeline.append({
+      phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'worker_stop',
+      actionId: 'stop-room-worker-0-1', replicaId: 'gateway-0', instanceId: gateway.instanceId,
+      revision: SHA, requestId: 'reconnect-c2-1', connectionId: 'conn-w-2', clientId: 2,
+    })
+    const report = collectDiagnosticsReport({
+      timeline, lifecycleEvents: drainRuntime.listRecords(), clientClosed, runId: RUN, deploymentSha: SHA,
+    })
+    assert.deepEqual(lifecycleEvents.map((e) => `${e.operation}:${e.phase}`), [
+      'drainGateway:requested', 'drainGateway:completed', 'stopWorker:requested', 'stopWorker:completed',
+    ])
+    assert.equal(report.diagnostics.clientClosed.unclassified, 0)
+    assert.equal(report.diagnostics.clientClosed.classifiedCounts.gateway_drain, 1)
+    assert.equal(report.diagnostics.clientClosed.classifiedCounts.worker_stop, 1)
+    assert.equal(report.attribution.status, 'passed')
+  } finally {
+    await drainRuntime.close()
   }
 })

@@ -194,9 +194,10 @@ report.runId = runId
 report.deploymentSha = report.revision
 report.scope.runId = runId
 report.scope.deploymentSha = report.revision
+const sharedClock = { now: () => performance.now(), isoNow: () => atFor(performance.now()) }
 const timeline = createTimeline({
   runId, deploymentSha: report.revision, startedAt: report.started,
-  clock: { now: () => performance.now(), isoNow: () => atFor(performance.now()) },
+  clock: sharedClock,
 })
 let timelinePhaseName = 'setup'
 let stage = 'preflight'
@@ -409,7 +410,16 @@ const localRuntime = {
     })
   },
 }
-let lifecycle = target ? null : createLocalLifecycleController({ config, runContext, localRuntime })
+function recordLifecycleEvent({ phase, operation, actionId, role, replicaId, instanceId, revision }) {
+  const prefix = operation === 'drainGateway' ? 'gateway_drain' : operation === 'stopWorker' ? 'worker_stop' : null
+  if (!prefix) return
+  recordTimeline(`${prefix}_${phase}`, {
+    initiator: 'harness', intent: prefix, actionId, replicaId, instanceId, revision, role,
+  })
+}
+let lifecycle = target ? null : createLocalLifecycleController({
+  config, runContext, localRuntime, clock: sharedClock, onOperationEvent: recordLifecycleEvent,
+})
 
 async function start(role, index, priorPort) {
   runCancellation.signal.throwIfAborted()
@@ -447,7 +457,7 @@ async function stop(processRecord, killSignal = 'SIGTERM') {
     actionId, replicaId: processRecord.replicaId, instanceId, revision: processRecord.revision,
     role: processRecord.lifecycleRole ?? 'room-worker',
   }
-  recordTimeline('worker_stop_requested', { initiator: 'harness', intent: 'worker_stop', ...identity })
+  if (target) recordTimeline('worker_stop_requested', { initiator: 'harness', intent: 'worker_stop', ...identity })
   const record = await lifecycle.stopWorker({
     replicaId: processRecord.replicaId,
     instanceId,
@@ -456,7 +466,7 @@ async function stop(processRecord, killSignal = 'SIGTERM') {
     killSignal,
     signal: runCancellation.signal,
   })
-  recordTimeline('worker_stop_completed', { initiator: 'harness', intent: 'worker_stop', ...identity })
+  if (target) recordTimeline('worker_stop_completed', { initiator: 'harness', intent: 'worker_stop', ...identity })
   return record
 }
 
@@ -1047,7 +1057,7 @@ async function restartGateway() {
     actionId: drainActionId, replicaId: dead.replicaId, instanceId: dead.instanceId,
     revision: dead.revision, role: 'gateway',
   }
-  recordTimeline('gateway_drain_requested', { initiator: 'harness', intent: 'gateway_drain', ...drainIdentity })
+  if (target) recordTimeline('gateway_drain_requested', { initiator: 'harness', intent: 'gateway_drain', ...drainIdentity })
   for (const person of affected) {
     person.socket.gatewayFailure = true
     person.socket.closeCause = { initiator: 'harness', intent: 'gateway_drain', actionId: drainActionId }
@@ -1058,7 +1068,7 @@ async function restartGateway() {
     ...(target ? { expectedInstanceId: dead.instanceId } : {}),
     signal: runCancellation.signal,
   })
-  recordTimeline('gateway_drain_completed', { initiator: 'harness', intent: 'gateway_drain', ...drainIdentity })
+  if (target) recordTimeline('gateway_drain_completed', { initiator: 'harness', intent: 'gateway_drain', ...drainIdentity })
   const survivors = activeGateways().map((gate) => gate.index)
   await batches(affected, config.joinConcurrency, (person) =>
     reconnect(person, survivors[(person.id - 1) % survivors.length], 'gateway_restart', started, undefined, {
@@ -1184,12 +1194,12 @@ async function restartRoomWorkers() {
       result.killedSinceMixedMs = kill - trafficStarted
       const stopActionId = nextActionId('stop', dead.replicaId)
       const stopIdentity = { actionId: stopActionId, ...workerIdentity }
-      recordTimeline('worker_stop_requested', { initiator: 'harness', intent: 'worker_stop', ...stopIdentity })
+      if (target) recordTimeline('worker_stop_requested', { initiator: 'harness', intent: 'worker_stop', ...stopIdentity })
       stopRecord = await lifecycle.stopWorker({
         replicaId: dead.replicaId, instanceId: dead.instanceId, expectedRevision: runContext.deploymentSha,
         actionId: stopActionId, killSignal: 'SIGKILL', signal: runCancellation.signal,
       })
-      recordTimeline('worker_stop_completed', { initiator: 'harness', intent: 'worker_stop', ...stopIdentity })
+      if (target) recordTimeline('worker_stop_completed', { initiator: 'harness', intent: 'worker_stop', ...stopIdentity })
       result.stopActionId = stopRecord.actionId
       result.exitedAt = stopRecord.exitedAt
       result.stopSignal = stopRecord.signal

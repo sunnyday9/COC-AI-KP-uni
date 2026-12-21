@@ -1199,3 +1199,320 @@ test('finding #7 classifies a unique legal client_closed across all selectors', 
   assert.equal(report.attribution.status, 'passed')
   assert.equal(scorecardAttribution(report.diagnostics).status, 'passed')
 })
+
+test('worker_stop accepts a close bracketed by post-exit failover reconnect and rejects unbracketed or drain post-exit closes', () => {
+  const scope = { runId: RUN, deploymentSha: SHA }
+  const stopIdentity = {
+    actionId: 'stop-room-worker-0-8', replicaId: 'room-worker-0',
+    instanceId: 'worker-old', revision: SHA, role: 'room-worker',
+  }
+  const gatewayIdentity = {
+    actionId: 'stop-room-worker-0-8', replicaId: 'gateway-1',
+    instanceId: 'gateway-1:old', revision: SHA,
+  }
+  const baseMs = Date.parse('2026-12-21T04:02:07.690Z')
+  const stopRecord = operation({
+    actionId: 'stop-room-worker-0-8', operation: 'stopWorker', role: 'room-worker',
+    replicaId: 'room-worker-0', previousInstanceId: 'worker-old', previousRevision: SHA,
+    requestedAt: new Date(baseMs).toISOString(),
+    exitedAt: new Date(baseMs + 337).toISOString(),
+    outcome: 'stopped', evidence: { exitedObserved: true },
+  })
+  for (const terminalEvent of ['reconnect_completed', 'reconnect_failed']) {
+    const { timeline, byKey } = causalTimeline([
+      {
+        key: 'requested', atMs: baseMs,
+        input: { phase: 'paced', event: 'worker_stop_requested', initiator: 'harness', intent: 'worker_stop', ...stopIdentity },
+      },
+      {
+        key: 'completed', atMs: baseMs + 336,
+        input: { phase: 'paced', event: 'worker_stop_completed', initiator: 'harness', intent: 'worker_stop', ...stopIdentity },
+      },
+      {
+        key: 'rcStart', atMs: baseMs + 338,
+        input: {
+          phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'worker_stop',
+          ...gatewayIdentity, requestId: 'reconnect-c2-23', connectionId: 'conn-34', clientId: 2,
+        },
+      },
+      {
+        key: 'close', atMs: baseMs + 339,
+        input: {
+          phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'worker_stop',
+          ...gatewayIdentity, connectionId: 'conn-34', clientId: 2,
+        },
+      },
+      {
+        key: 'rcEnd', atMs: baseMs + 1355,
+        input: {
+          phase: 'paced', event: terminalEvent, initiator: 'harness', intent: 'worker_stop',
+          actionId: 'stop-room-worker-0-8', replicaId: 'gateway-0', instanceId: 'gateway-0:new', revision: SHA,
+          requestId: 'reconnect-c2-23', connectionId: terminalEvent === 'reconnect_completed' ? 'conn-55' : undefined, clientId: 2,
+        },
+      },
+    ])
+    const classified = classifyClientClosed(
+      { timelineId: byKey.close.timelineId },
+      { timeline: timeline.list(), lifecycleEvents: [stopRecord], ...scope },
+    )
+    assert.equal(classified.classification, 'worker_stop', terminalEvent)
+    const report = collectDiagnosticsReport({
+      ...scope, timeline, lifecycleEvents: [stopRecord],
+      clientClosed: [{ timelineId: byKey.close.timelineId }],
+    })
+    assert.equal(report.attribution.status, 'passed', terminalEvent)
+  }
+
+  const unbracketed = causalTimeline([
+    {
+      key: 'requested', atMs: baseMs,
+      input: { phase: 'paced', event: 'worker_stop_requested', initiator: 'harness', intent: 'worker_stop', ...stopIdentity },
+    },
+    {
+      key: 'completed', atMs: baseMs + 336,
+      input: { phase: 'paced', event: 'worker_stop_completed', initiator: 'harness', intent: 'worker_stop', ...stopIdentity },
+    },
+    {
+      key: 'close', atMs: baseMs + 339,
+      input: {
+        phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'worker_stop',
+        ...gatewayIdentity, connectionId: 'conn-34', clientId: 2,
+      },
+    },
+  ])
+  const rejectedUnbracketed = classifyClientClosed(
+    { timelineId: unbracketed.byKey.close.timelineId },
+    { timeline: unbracketed.timeline.list(), lifecycleEvents: [stopRecord], ...scope },
+  )
+  assert.equal(rejectedUnbracketed.classification, 'unclassified')
+  assert.equal(rejectedUnbracketed.reason, 'causal_time_order_mismatch')
+
+  const mismatchedReconnect = causalTimeline([
+    {
+      key: 'requested', atMs: baseMs,
+      input: { phase: 'paced', event: 'worker_stop_requested', initiator: 'harness', intent: 'worker_stop', ...stopIdentity },
+    },
+    {
+      key: 'completed', atMs: baseMs + 336,
+      input: { phase: 'paced', event: 'worker_stop_completed', initiator: 'harness', intent: 'worker_stop', ...stopIdentity },
+    },
+    {
+      key: 'rcStart', atMs: baseMs + 338,
+      input: {
+        phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'worker_stop',
+        ...gatewayIdentity, requestId: 'reconnect-c2-23', connectionId: 'conn-other', clientId: 2,
+      },
+    },
+    {
+      key: 'close', atMs: baseMs + 339,
+      input: {
+        phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'worker_stop',
+        ...gatewayIdentity, connectionId: 'conn-34', clientId: 2,
+      },
+    },
+    {
+      key: 'rcEnd', atMs: baseMs + 500,
+      input: {
+        phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'worker_stop',
+        ...gatewayIdentity, requestId: 'reconnect-c2-23', connectionId: 'conn-55', clientId: 2,
+      },
+    },
+  ])
+  const rejectedMismatch = classifyClientClosed(
+    { timelineId: mismatchedReconnect.byKey.close.timelineId },
+    { timeline: mismatchedReconnect.timeline.list(), lifecycleEvents: [stopRecord], ...scope },
+  )
+  assert.equal(rejectedMismatch.classification, 'unclassified')
+  assert.equal(rejectedMismatch.reason, 'causal_time_order_mismatch')
+
+  const drainRecord = operation({
+    actionId: 'drain-1', operation: 'drainGateway', role: 'gateway',
+    replicaId: 'gateway-0', previousInstanceId: 'gateway-0:old', previousRevision: SHA,
+    requestedAt: new Date(baseMs).toISOString(),
+    exitedAt: new Date(baseMs + 400).toISOString(),
+    outcome: 'exited', evidence: { exitedObserved: true },
+  })
+  const drainIdentity = {
+    actionId: 'drain-1', replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA,
+  }
+  const drainPostExit = causalTimeline([
+    {
+      key: 'requested', atMs: baseMs,
+      input: { phase: 'paced', event: 'gateway_drain_requested', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, role: 'gateway' },
+    },
+    {
+      key: 'completed', atMs: baseMs + 399,
+      input: { phase: 'paced', event: 'gateway_drain_completed', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, role: 'gateway' },
+    },
+    {
+      key: 'rcStart', atMs: baseMs + 401,
+      input: {
+        phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'gateway_drain',
+        ...drainIdentity, requestId: 'reconnect-c1-1', connectionId: 'conn-1', clientId: 1,
+      },
+    },
+    {
+      key: 'close', atMs: baseMs + 402,
+      input: {
+        phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain',
+        ...drainIdentity, connectionId: 'conn-1', clientId: 1,
+      },
+    },
+    {
+      key: 'rcEnd', atMs: baseMs + 500,
+      input: {
+        phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'gateway_drain',
+        ...drainIdentity, requestId: 'reconnect-c1-1', connectionId: 'conn-2', clientId: 1,
+      },
+    },
+  ])
+  const rejectedDrain = classifyClientClosed(
+    { timelineId: drainPostExit.byKey.close.timelineId },
+    { timeline: drainPostExit.timeline.list(), lifecycleEvents: [drainRecord], ...scope },
+  )
+  assert.equal(rejectedDrain.classification, 'unclassified')
+  assert.equal(rejectedDrain.reason, 'causal_time_order_mismatch')
+})
+
+test('worker_stop failover bracket enforces initiator, seq order, timestamp bounds, uniqueness, correlation, and post-exit scope', () => {
+  const scope = { runId: RUN, deploymentSha: SHA }
+  const baseMs = Date.parse('2026-12-21T04:02:07.690Z')
+  const stopIdentity = {
+    actionId: 'stop-room-worker-0-8', replicaId: 'room-worker-0',
+    instanceId: 'worker-old', revision: SHA, role: 'room-worker',
+  }
+  const gwOld = {
+    actionId: 'stop-room-worker-0-8', replicaId: 'gateway-1',
+    instanceId: 'gateway-1:old', revision: SHA,
+  }
+  const gwNew = {
+    actionId: 'stop-room-worker-0-8', replicaId: 'gateway-0',
+    instanceId: 'gateway-0:new', revision: SHA,
+  }
+  const stopRecord = operation({
+    actionId: 'stop-room-worker-0-8', operation: 'stopWorker', role: 'room-worker',
+    replicaId: 'room-worker-0', previousInstanceId: 'worker-old', previousRevision: SHA,
+    requestedAt: new Date(baseMs).toISOString(),
+    exitedAt: new Date(baseMs + 337).toISOString(),
+    outcome: 'stopped', evidence: { exitedObserved: true },
+  })
+  const baseEvents = () => [
+    {
+      key: 'requested', atMs: baseMs,
+      input: { phase: 'paced', event: 'worker_stop_requested', initiator: 'harness', intent: 'worker_stop', ...stopIdentity },
+    },
+    {
+      key: 'completed', atMs: baseMs + 336,
+      input: { phase: 'paced', event: 'worker_stop_completed', initiator: 'harness', intent: 'worker_stop', ...stopIdentity },
+    },
+    {
+      key: 'rcStart', atMs: baseMs + 338,
+      input: {
+        phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'worker_stop',
+        ...gwOld, roomId: 'room-2', requestId: 'reconnect-c2-23', connectionId: 'conn-34', clientId: 2,
+      },
+    },
+    {
+      key: 'close', atMs: baseMs + 339,
+      input: {
+        phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'worker_stop',
+        ...gwOld, roomId: 'room-2', connectionId: 'conn-34', clientId: 2,
+      },
+    },
+    {
+      key: 'rcEnd', atMs: baseMs + 500,
+      input: {
+        phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'worker_stop',
+        ...gwNew, roomId: 'room-2', requestId: 'reconnect-c2-23', connectionId: 'conn-55', clientId: 2,
+      },
+    },
+  ]
+  const checkRejected = (label, build) => {
+    const built = build(baseEvents())
+    let perf = 0
+    let iso = new Date(baseMs).toISOString()
+    const timeline = createTimeline({
+      runId: RUN, deploymentSha: SHA,
+      clock: { now: () => perf, isoNow: () => iso },
+    })
+    const byKey = {}
+    for (const [index, entry] of built.entries()) {
+      perf = entry.perfMs ?? (index + 1)
+      iso = new Date(entry.atMs).toISOString()
+      byKey[entry.key] = timeline.append(entry.input)
+    }
+    const classified = classifyClientClosed(
+      { timelineId: byKey.close.timelineId },
+      { timeline: timeline.list(), lifecycleEvents: [stopRecord], ...scope },
+    )
+    assert.equal(classified.classification, 'unclassified', label)
+    assert.equal(classified.reason, 'causal_time_order_mismatch', label)
+  }
+
+  checkRejected('non-harness start initiator', (ev) => { ev[2].input.initiator = 'client'; return ev })
+  checkRejected('non-harness end initiator', (ev) => { ev[4].input.initiator = 'network'; return ev })
+  checkRejected('reversed seq at same ms', (ev) => {
+    const [req, done, start, close, end] = ev
+    return [req, done, { ...end, atMs: baseMs + 339 }, { ...close, atMs: baseMs + 339 }, { ...start, atMs: baseMs + 339 }]
+  })
+  checkRejected('reconnect_started before worker_stop_requested', (ev) => {
+    ev[0].atMs = baseMs + 200
+    ev[2].atMs = baseMs + 100
+    return [ev[2], ev[0], ev[1], ev[3], ev[4]]
+  })
+  checkRejected('end plus 30 days', (ev) => { ev[4].atMs = baseMs + 30 * 86_400_000; return ev })
+  checkRejected('future timestamps before earlier teardown', (ev) => {
+    ev[2].atMs = Date.parse('2099-01-01T00:00:00.000Z')
+    ev[3].atMs = Date.parse('2099-01-01T00:00:00.001Z')
+    ev[4].atMs = Date.parse('2099-01-01T00:00:00.002Z')
+    ev.push({
+      key: 'teardown', atMs: baseMs + 1000,
+      input: { phase: 'teardown', event: 'teardown_started', initiator: 'harness', intent: 'teardown', actionId: 'td-1' },
+    })
+    return ev
+  })
+  checkRejected('duplicate requestId across two starts', (ev) => {
+    ev.splice(3, 0, {
+      key: 'dupStart', atMs: baseMs + 338,
+      input: { ...ev[2].input, connectionId: 'conn-other' },
+    })
+    return ev
+  })
+  checkRejected('competing start missing requestId', (ev) => {
+    const dup = { ...ev[2].input }
+    delete dup.requestId
+    ev.splice(3, 0, { key: 'dupStart', atMs: baseMs + 338, input: dup })
+    return ev
+  })
+  checkRejected('competing end missing requestId', (ev) => {
+    const dup = { ...ev[4].input }
+    delete dup.requestId
+    ev.push({ key: 'dupEnd', atMs: baseMs + 501, input: dup })
+    return ev
+  })
+  checkRejected('mismatched gateway replicaId on start', (ev) => {
+    ev[2].input.replicaId = 'gateway-0'
+    ev[2].input.instanceId = 'gateway-0:old'
+    return ev
+  })
+  checkRejected('mismatched roomId on end', (ev) => { ev[4].input.roomId = 'room-wrong'; return ev })
+  checkRejected('reused connectionId on reconnect_completed', (ev) => { ev[4].input.connectionId = 'conn-34'; return ev })
+  checkRejected('close intent worker_fault vs reconnect worker_stop', (ev) => { ev[3].input.intent = 'worker_fault'; return ev })
+  checkRejected('in-window bracketed close after worker_stop_completed', (ev) => {
+    ev[1].atMs = baseMs + 100
+    ev[2].atMs = baseMs + 150
+    ev[3].atMs = baseMs + 200
+    return ev
+  })
+  checkRejected('mixed in-window close before completed plus post-exit bracketed close', (ev) => {
+    ev[1].atMs = baseMs + 50
+    ev.splice(2, 0, {
+      key: 'earlyClose', atMs: baseMs + 100,
+      input: {
+        phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'worker_stop',
+        ...gwOld, roomId: 'room-2', connectionId: 'conn-early', clientId: 3,
+      },
+    })
+    return ev
+  })
+})
