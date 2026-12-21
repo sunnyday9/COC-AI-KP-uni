@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
@@ -18,8 +18,10 @@ import { durableChatWindowMs } from '../shared/constants/chatRetryMachine.ts'
 import { observePacedActions, PACED_OBSERVATION_GRACE_MS, recordActionDelivery } from './staging/paced-observation.mjs'
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
 import { loadTargetManifest, TargetManifestError } from './staging/target-manifest.mjs'
+import { redactSecrets, runTargetFixtureLifecycle } from './staging/target-dependencies.mjs'
+import { createGatewayPlacementPlanner } from './staging/placement.mjs'
 import { selectWorkerFaultTarget } from './staging/worker-fault-target.mjs'
-import { TelemetryCollector, probeObjectStorage } from './staging/telemetry.mjs'
+import { TelemetryCollector, expectedReplicasFromManifest, probeObjectStorage } from './staging/telemetry.mjs'
 import {
   createPacedRoomSelector, measureOffers, measurePacedActionSubmissions, measureSubmissions,
   occupancy, pacedActionFailureCounts, referenceOccupancy, referencePacing, referenceScorecard,
@@ -34,17 +36,43 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const profile = process.env.STAGING_PROFILE ?? 'local'
 assert(['local', 'reference', 'target'].includes(profile), 'Unknown STAGING_PROFILE')
 
+let target
 if (profile === 'target') {
   try {
-    const target = await loadTargetManifest()
-    console.error('Staging target manifest ' + target.manifestHash +
-      ' validates offline; distributed target runtime adapter is unavailable')
-    process.exit(3)
+    target = await loadTargetManifest()
   } catch (error) {
     const known = error instanceof TargetManifestError
     console.error('Staging target manifest rejected [' + (known ? error.code : 'TARGET_MANIFEST_INVALID') + ']' +
       (known && error.field ? ' at ' + error.field : ''))
     process.exit(2)
+  }
+}
+
+let secretStore
+let assembleTargetRuntime
+if (target) {
+  if (process.env.STAGING_TARGET_RUNTIME !== '1') {
+    console.error('Staging target manifest ' + target.manifestHash +
+      ' validates offline; set STAGING_TARGET_RUNTIME=1 to enable the distributed runtime')
+    process.exit(3)
+  }
+  const { manifest } = target
+  const pinned = {
+    SEED: manifest.seed, LEASE_MS: manifest.leaseMs, GATEWAYS: manifest.gateways.length,
+    ROOM_WORKERS: manifest.roomWorkers.length, PREP_WORKERS: manifest.preparationWorkers.length,
+  }
+  if (!manifest.secrets.faultRelaySecretRef || Object.entries(pinned).some(([key, value]) =>
+    process.env['STAGING_' + key] !== undefined && Number(process.env['STAGING_' + key]) !== value)) {
+    console.error('Staging target runtime rejected [TARGET_CONFIG_MISMATCH]')
+    process.exit(3)
+  }
+  try {
+    const runtime = await import('./staging/target-runtime.mjs')
+    secretStore = await runtime.loadTargetSecretStore(process.env.STAGING_TARGET_SECRET_FILE)
+    assembleTargetRuntime = runtime.createTargetRuntime
+  } catch (error) {
+    console.error('Staging target runtime rejected [' + errorTag(error) + ']')
+    process.exit(3)
   }
 }
 
@@ -55,7 +83,7 @@ const WebSocket = require('ws')
 const { S3Client, HeadBucketCommand } = require('@aws-sdk/client-s3')
 const tsxLoader = import.meta.resolve('tsx')
 const keeperFixture = new URL('./staging/keeper.mjs', import.meta.url).href
-const reference = profile === 'reference'
+const reference = profile === 'reference' || !!target
 const pacedChatRetry = process.env.STAGING_PACED_CHAT_RETRY ?? 'single'
 assert(['single', 'client'].includes(pacedChatRetry), 'Unknown STAGING_PACED_CHAT_RETRY')
 const integer = (name, local, full, min, max) => {
@@ -66,7 +94,7 @@ const integer = (name, local, full, min, max) => {
 const config = {
   profile,
   pacedChatRetry,
-  seed: integer('SEED', 126, 126, 0, 2 ** 32 - 1),
+  seed: target?.manifest.seed ?? integer('SEED', 126, 126, 0, 2 ** 32 - 1),
   gateways: integer('GATEWAYS', 2, 6, 2, 12),
   roomWorkers: integer('ROOM_WORKERS', 2, 5, 2, 12),
   prepWorkers: integer('PREP_WORKERS', 1, 2, 1, 8),
@@ -85,7 +113,7 @@ const config = {
   importBurst: integer('IMPORT_BURST', 3, 20, 0, 100),
   burst: integer('BURST', 16, 500, 0, 8000),
   reconnect: integer('RECONNECT', 12, 1000, 0, 10000),
-  leaseMs: integer('LEASE_MS', 3000, 15000, 1000, 120000),
+  leaseMs: target?.manifest.leaseMs ?? integer('LEASE_MS', 3000, 15000, 1000, 120000),
   joinConcurrency: integer('JOIN_CONCURRENCY', 24, 48, 1, 200),
   pgPoolMax: integer('PG_POOL_MAX', 10, 10, 2, 100),
 }
@@ -94,28 +122,29 @@ const totalSockets = config.rooms + config.multiRooms + config.idle
 assert(config.reconnect <= config.rooms + config.multiRooms, 'Reconnect count exceeds playing clients')
 
 // Restrict all externally provisioned dependencies to explicit scratch resources on IPv4 loopback.
-const postgres = URL.parse(process.env.STAGING_DATABASE_URL ?? '')
-assert(postgres && ['postgres:', 'postgresql:'].includes(postgres.protocol) &&
+const postgres = target ? null : URL.parse(process.env.STAGING_DATABASE_URL ?? '')
+if (!target) assert(postgres && ['postgres:', 'postgresql:'].includes(postgres.protocol) &&
   postgres.hostname === '127.0.0.1' && postgres.port && !postgres.search && !postgres.hash &&
   /^\/stage126_[a-f0-9]{10}$/.test(postgres.pathname) && postgres.username === postgres.pathname.slice(1),
 'Use the dedicated stage126 PostgreSQL database and same-named role on IPv4 loopback')
-const objectStore = JSON.parse(process.env.STAGING_S3_FIXTURE ?? '{}')
-const endpoint = URL.parse(objectStore.endpoint ?? '')
-assert(endpoint?.protocol === 'http:' && endpoint.hostname === '127.0.0.1' && endpoint.port &&
+const objectStore = target ? null : JSON.parse(process.env.STAGING_S3_FIXTURE ?? '{}')
+const endpoint = URL.parse(objectStore?.endpoint ?? '')
+if (!target) assert(endpoint?.protocol === 'http:' && endpoint.hostname === '127.0.0.1' && endpoint.port &&
   endpoint.pathname === '/' && !endpoint.username && !endpoint.password && !endpoint.search && !endpoint.hash &&
   /^fixture-stage126-[a-f0-9]{10}$/.test(objectStore.bucket) && objectStore.forcePathStyle === true &&
   objectStore.region && objectStore.credentials?.accessKeyId && objectStore.credentials?.secretAccessKey,
 'Use a dedicated stage126 object bucket on IPv4 loopback')
 const output = path.resolve(process.env.STAGING_REPORT ?? 'staging-load-report.json')
-const temp = await mkdtemp(path.join(os.tmpdir(), 'aikp-stage126-'))
-const pool = new Pool({
+const temp = target ? null : await mkdtemp(path.join(os.tmpdir(), 'aikp-stage126-'))
+let runtime
+let pool = target ? null : new Pool({
   connectionString: postgres.href, application_name: 'staging-load-generator',
   max: 4, statement_timeout: 15000, connectionTimeoutMillis: 5000,
 })
-const s3 = new S3Client(objectStore)
+const s3 = target ? null : new S3Client(objectStore)
 const secret = randomBytes(32).toString('hex')
 const metricsToken = randomBytes(32).toString('hex')
-const token = (id) => jwt.sign({ sub: String(id), iss: 'aikp-shared-accounts' }, secret, { expiresIn: '4h' })
+const token = (id) => jwt.sign({ sub: String(id), iss: 'aikp-shared-accounts' }, target ? runtime.jwtSecret : secret, { expiresIn: '4h' })
 const children = new Set()
 const gates = []
 const workers = []
@@ -126,7 +155,10 @@ const actions = new Map()
 const catalog = []
 const reconnects = []
 const failures = []
-pool.on('error', (error) => failures.push({ phase: 'pool', code: errorTag(error) }))
+function watchPool(pool) {
+  pool.on('error', (error) => failures.push({ phase: 'pool', code: errorTag(error) }))
+}
+if (pool) watchPool(pool)
 const samples = []
 const occupancySamples = []
 const workload = { actual: {} }
@@ -135,18 +167,28 @@ const provider = []
 const pacedTransports = { established: 0, unexpectedDrops: 0 }
 const clockOrigin = { wallMs: Date.now(), perfMs: performance.now() }
 const atFor = (perfMs) => new Date(clockOrigin.wallMs + (perfMs - clockOrigin.perfMs)).toISOString()
+const generatorRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
 const report = {
   config, totalSockets, node: process.version, started: new Date(clockOrigin.wallMs).toISOString(),
-  revision: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
+  revision: target?.manifest.deploymentSha ?? generatorRevision,
+  ...(target ? { generatorRevision } : {}),
   workingTreeDirty: !!execFileSync('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: root, encoding: 'utf8' }).trim(),
   host: { platform: os.platform(), logicalCpus: os.cpus().length, cpu: os.cpus()[0]?.model, memoryBytes: os.totalmem() },
-  localOnly: true,
-  scope: {
+  localOnly: !target,
+  scope: target ? {
+    manifestHash: target.manifestHash,
+    gatewayReplicaIds: target.manifest.gateways.map(({ replicaId }) => replicaId),
+    placementPolicy: target.manifest.placementPolicy,
+    requiredCrossGatewayMultiplayerRooms: config.multiRooms,
+    expectedReplacements: 1 + config.roomWorkers,
+    placement: 'Dedicated distributed staging deployment',
+    dependencies: 'Controller-confirmed synthetic PostgreSQL database and S3 namespace, deterministic Keeper',
+  } : {
     placement: 'Generator and child processes share one host. PostgreSQL and S3 use IPv4 loopback endpoints.',
     dependencies: 'Dedicated synthetic PostgreSQL database and S3 bucket, deterministic Keeper, real preparation pipeline',
   },
 }
-const runId = 'local-' + randomBytes(8).toString('hex')
+const runId = target?.manifest.runId ?? ('local-' + randomBytes(8).toString('hex'))
 const runContext = Object.freeze({ runId, deploymentSha: report.revision, startedAt: report.started })
 report.runId = runId
 report.deploymentSha = report.revision
@@ -189,9 +231,14 @@ let pacedObservationDeadline
 let workloadWindows
 let clientWaveTargets
 let setupFailure
+let interrupted = false
 let sampling
 let occupancyPhase
 let telemetry
+let trafficTasks = []
+const placement = target ? createGatewayPlacementPlanner({
+  gatewayIds: report.scope.gatewayReplicaIds, policy: report.scope.placementPolicy,
+}) : null
 
 function finishConnection(socket, closeCode) {
   const connection = socket?.timelineConnection
@@ -362,7 +409,7 @@ const localRuntime = {
     })
   },
 }
-const lifecycle = createLocalLifecycleController({ config, runContext, localRuntime })
+let lifecycle = target ? null : createLocalLifecycleController({ config, runContext, localRuntime })
 
 async function start(role, index, priorPort) {
   runCancellation.signal.throwIfAborted()
@@ -416,7 +463,7 @@ async function stop(processRecord, killSignal = 'SIGTERM') {
 function request(gateway, route, id, options = {}) {
   runCancellation.signal.throwIfAborted()
   return fetch(gateway.base + route, {
-    ...options, headers: { Authorization: 'Bearer ' + token(id), ...options.headers },
+    ...options, ...(gateway.dispatcher ? { dispatcher: gateway.dispatcher } : {}), headers: { Authorization: 'Bearer ' + token(id), ...options.headers },
     redirect: 'error', signal: AbortSignal.any([runCancellation.signal, AbortSignal.timeout(15000)]),
   })
 }
@@ -542,10 +589,11 @@ async function connect(person, destination = person.gateway, cursor) {
     id: 'conn-' + (++connectionSequence),
     clientId: person.id,
     ...(person.room ? { roomId: person.room } : {}),
-    ...timelineIdentity(gate),
+    ...timelineIdentity(target ? runtime.connectionIdentity(gate) : gate),
   }
-  const socket = new WebSocket(gate.base.replace(/^http:/, 'ws:') + '/ws?token=' + token(person.id), {
+  const socket = new WebSocket(gate.base.replace(/^http(s?):/, 'ws$1:') + '/ws?token=' + token(person.id), {
     handshakeTimeout: 10000,
+    ...(target ? { ca: gate.ca, rejectUnauthorized: true } : {}),
   })
   socket.timelineConnection = connection
   person.socket = socket
@@ -615,6 +663,7 @@ async function connect(person, destination = person.gateway, cursor) {
     socket.roomVerified = true
     return result
   } catch (error) {
+    placement?.disconnectClient({ clientId: String(person.id) })
     const kind = classifyErrorKind(error, { signalAborted: runCancellation.signal.aborted })
     const code = socket.handshakeFailure ?? errorTag(error)
     if (!socket.closeCause) {
@@ -684,6 +733,19 @@ async function performReconnect(person, gateway, phase, started, cursor, causal)
     person.plannedReconnect = phase
   }
   try {
+    if (placement) {
+      const drainingGateways = gates.filter((gate) => gate.draining).map(({ replicaId }) => replicaId)
+      const preferred = gates[gateway]?.replicaId
+      const planned = placement.planReconnect({
+        clientId: String(person.id), roomId: person.room, preferredGateways: preferred ? [preferred] : [],
+        drainingGateways, allowSameGatewayPeer: drainingGateways.length > 0,
+      })
+      if (planned.status !== 'placed') throw Object.assign(new Error(planned.code), { code: planned.code })
+      gateway = gates.findIndex((gate) => gate.replicaId === planned.gateway)
+      record.gateway = gateway
+      record.replicaId = planned.gateway
+      record.constraintException = planned.constraintException
+    }
     if (person.socket) {
       person.lastKnownRoomPhase = person.socket.roomPhase ?? person.lastKnownRoomPhase
       person.socket.intentional = true
@@ -715,6 +777,7 @@ async function performReconnect(person, gateway, phase, started, cursor, causal)
       })
     }
   } catch (error) {
+    if (placement && person.socket?.readyState !== WebSocket.OPEN) placement.disconnectClient({ clientId: String(person.id) })
     record.failure = errorTag(error)
     recordTimeline('reconnect_failed', {
       phase: timelinePhaseName, initiator: 'harness', intent, requestId, clientId: person.id,
@@ -895,7 +958,7 @@ async function sampleDatabase() {
     if (!phase) failures.push({ phase: 'telemetry', code: 'PHASE_UNAVAILABLE' })
     else {
       const numberOrNull = (value) => value === null ? null : Number(value)
-      ingestTelemetrySample({
+      if (!target) ingestTelemetrySample({
         runId, deploymentSha: report.revision, at, phase, source: 'postgres', role: 'postgres',
         replicaId: 'postgres-primary',
         connections: Number(database.connections), serverConnections: Number(database.server_connections),
@@ -974,6 +1037,7 @@ async function restartGateway() {
   const affected = clients.filter((person) => person.gateway === dead.index && person.socket?.readyState === WebSocket.OPEN)
   const started = performance.now()
   dead.draining = true
+  placement?.markDraining(dead.replicaId)
   const recovery = report.gatewayFailure = {
     gateway: dead.index, affected: affected.length, membersBefore: membersBefore.length, startedSinceMixedMs: started - trafficStarted,
     replicaId: dead.replicaId, previousInstanceId: dead.instanceId, previousRevision: dead.revision,
@@ -991,6 +1055,7 @@ async function restartGateway() {
   // Signal handlers can be exercised without Windows' forced signal emulation.
   const drainRecord = await lifecycle.drainGateway({
     replicaId: dead.replicaId, actionId: drainActionId, reason: 'gateway_restart',
+    ...(target ? { expectedInstanceId: dead.instanceId } : {}),
     signal: runCancellation.signal,
   })
   recordTimeline('gateway_drain_completed', { initiator: 'harness', intent: 'gateway_drain', ...drainIdentity })
@@ -1000,13 +1065,10 @@ async function restartGateway() {
       initiator: 'harness', intent: 'gateway_drain', actionId: drainActionId,
     }))
   const replaceActionId = nextActionId('replace', dead.replicaId)
-  const replaceRecord = await lifecycle.replaceGateway({
-    replicaId: dead.replicaId, previousInstanceId: dead.instanceId,
-    actionId: replaceActionId, signal: runCancellation.signal,
-  })
-  const replacement = lifecycle.getLocalProcess(dead.replicaId)
+  const { operation: replaceRecord, replacement } = await replaceReplica(dead, replaceActionId)
   assert.equal(replacement.instanceId, replaceRecord.nextInstanceId, 'Gateway replacement identity mismatch')
   gates[0] = replacement
+  placement?.markReady(replacement.replicaId)
   const ready = performance.now()
   recordTimeline('replacement_ready', {
     initiator: 'harness', intent: 'gateway_drain', actionId: replaceRecord.actionId,
@@ -1030,12 +1092,22 @@ async function restartGateway() {
   Object.assign(recovery, {
     membersAfter: membersAfter.length,
     membershipPreserved: JSON.stringify(membersBefore) === JSON.stringify(membersAfter),
-    restartAfterRejoin: true, exitCode: dead.child.exitCode,
+    restartAfterRejoin: true, exitCode: target ? drainRecord.exitCode : dead.child.exitCode,
     nextInstanceId: replaceRecord.nextInstanceId, nextRevision: replaceRecord.nextRevision,
     drainActionId: drainRecord.actionId, replaceActionId: replaceRecord.actionId,
     exitedAt: drainRecord.exitedAt, readyAt: replaceRecord.readyAt,
     lifecycle: { drain: drainRecord, replace: replaceRecord },
   })
+}
+
+async function replaceReplica(previous, actionId) {
+  const signal = runCancellation.signal
+  if (target) return runtime.replace(previous, actionId, signal)
+  const replace = previous.role === 'gateway' ? lifecycle.replaceGateway : lifecycle.replaceWorker
+  const operation = await replace({
+    replicaId: previous.replicaId, previousInstanceId: previous.instanceId, actionId, signal,
+  })
+  return { operation, replacement: lifecycle.getLocalProcess(previous.replicaId) }
 }
 
 async function restartRoomWorkers() {
@@ -1051,6 +1123,8 @@ async function restartRoomWorkers() {
     results.push(result)
     let action
     let stopRecord
+    let armed
+    let barrierReached = false
     try {
       const { victim, lease } = await until(async () => {
         const eligible = owners().filter((person) => person.socket?.readyState === WebSocket.OPEN &&
@@ -1067,14 +1141,15 @@ async function restartRoomWorkers() {
       action = offer(victim, 'recovery', stage + '-' + slot)
       Object.assign(result, { id: action.id, targetRoom: victim.room, targetLease: lease })
       const workerIdentity = {
-        replicaId: dead.replicaId, instanceId: dead.roomWorkerId ?? dead.instanceId,
+        replicaId: dead.replicaId, instanceId: dead.instanceId,
         revision: dead.revision, role: 'room-worker',
       }
       recordTimeline('fault_armed', {
         initiator: 'harness', intent: 'traffic', actionId: action.id,
         clientId: victim.id, roomId: action.room, ...workerIdentity,
       })
-      dead.child.send({ type: 'arm', id: action.id })
+      if (target) armed = await runtime.armFault(dead, action.id)
+      else dead.child.send({ type: 'arm', id: action.id })
       await delay(100)
       const acknowledged = await admit(victim, action, 5000)
       await recordDurable([action])
@@ -1089,7 +1164,10 @@ async function restartRoomWorkers() {
         clientId: victim.id, roomId: action.room, ...workerIdentity,
         ...(typeof result.admissionStatus === 'string' ? { code: result.admissionStatus } : {}),
       })
-      await until(() => dead.fault.get(action.id) === stage, 7000, 'fault_barrier_timeout')
+      await until(() => target ? runtime.faultReached(dead, action.id, stage, armed.requestId) :
+        dead.fault.get(action.id) === stage, 7000, 'fault_barrier_timeout')
+      barrierReached = true
+      if (armed) result.faultRequestId = armed.requestId
       recordTimeline('fault_barrier_reached', {
         initiator: 'harness', intent: 'traffic', actionId: action.id, stage,
         clientId: victim.id, roomId: action.room, ...workerIdentity,
@@ -1105,10 +1183,10 @@ async function restartRoomWorkers() {
       const kill = performance.now()
       result.killedSinceMixedMs = kill - trafficStarted
       const stopActionId = nextActionId('stop', dead.replicaId)
-      const stopIdentity = { actionId: stopActionId, ...workerIdentity, instanceId: dead.roomWorkerId ?? dead.instanceId }
+      const stopIdentity = { actionId: stopActionId, ...workerIdentity }
       recordTimeline('worker_stop_requested', { initiator: 'harness', intent: 'worker_stop', ...stopIdentity })
       stopRecord = await lifecycle.stopWorker({
-        replicaId: dead.replicaId, instanceId: dead.roomWorkerId, expectedRevision: runContext.deploymentSha,
+        replicaId: dead.replicaId, instanceId: dead.instanceId, expectedRevision: runContext.deploymentSha,
         actionId: stopActionId, killSignal: 'SIGKILL', signal: runCancellation.signal,
       })
       recordTimeline('worker_stop_completed', { initiator: 'harness', intent: 'worker_stop', ...stopIdentity })
@@ -1143,11 +1221,7 @@ async function restartRoomWorkers() {
         ...(typeof result.replayedReceipt === 'string' ? { code: result.replayedReceipt } : {}),
       })
       const replaceActionId = nextActionId('replace', dead.replicaId)
-      const replaceRecord = await lifecycle.replaceWorker({
-        replicaId: dead.replicaId, previousInstanceId: dead.instanceId,
-        actionId: replaceActionId, signal: runCancellation.signal,
-      })
-      const replacementWorker = lifecycle.getLocalProcess(dead.replicaId)
+      const { operation: replaceRecord, replacement: replacementWorker } = await replaceReplica(dead, replaceActionId)
       assert.equal(replacementWorker.instanceId, replaceRecord.nextInstanceId, 'Worker replacement identity mismatch')
       workers[slot] = replacementWorker
       const replacementReady = performance.now()
@@ -1177,6 +1251,12 @@ async function restartRoomWorkers() {
     } catch (error) {
       runCancellation.signal.throwIfAborted()
       result.failure = errorTag(error)
+      if (target) {
+        if (armed && !barrierReached) {
+          await runtime.disarmFault(dead, action.id).catch(() => {})
+        }
+        throw error
+      }
       if (action && dead.active) {
         await stop(dead, 'SIGKILL')
         result.cleanupStoppedWorker = true
@@ -1357,8 +1437,14 @@ function capacities() {
   }
 }
 
+function currentOccupancy(entries) {
+  if (!target) return occupancy(entries, config.gateways, WebSocket.OPEN)
+  return occupancy(entries.map((entry) => ({ ...entry, gateway: gates[entry.gateway]?.replicaId })),
+    report.scope.gatewayReplicaIds, WebSocket.OPEN)
+}
+
 function sampleOccupancy(phase, t = performance.now()) {
-  const sample = { t, phase, ...occupancy(clients, config.gateways, WebSocket.OPEN) }
+  const sample = { t, phase, ...currentOccupancy(clients) }
   occupancySamples.push(sample)
   return sample
 }
@@ -1495,7 +1581,7 @@ function beginClientTeardown() {
   }
 }
 
-try {
+async function startLocalReplicas() {
   const identity = await pool.query(`
     SELECT current_database() AS db, current_user AS role, version() AS version,
       current_setting('max_connections')::int AS max_connections,
@@ -1519,6 +1605,10 @@ try {
     ...Array.from({ length: config.roomWorkers }, (_, index) => start('worker', index).then((worker) => { workers[index] = worker })),
     ...Array.from({ length: config.prepWorkers }, (_, index) => start('prep', index).then((prep) => { preparations[index] = prep })),
   ])
+  return preparations
+}
+
+function startSampling(preparations) {
   const initialReplicas = [...gates, ...workers, ...preparations]
   assert(initialReplicas.length === config.gateways + config.roomWorkers + config.prepWorkers,
     'Not all initial replicas started')
@@ -1526,7 +1616,7 @@ try {
     'Initial replica identity is incomplete')
   telemetry = new TelemetryCollector({
     runId, deploymentSha: report.revision, startedAt: report.started,
-    expectedReplicas: initialReplicas.map((record) => ({
+    expectedReplicas: target ? expectedReplicasFromManifest(target.manifest) : initialReplicas.map((record) => ({
       replicaId: record.replicaId, instanceId: record.instanceId,
       role: record.lifecycleRole, revision: record.revision,
     })),
@@ -1535,16 +1625,16 @@ try {
   for (const record of initialReplicas) currentTelemetryInstances.set(record.replicaId, record.instanceId)
   loop.enable()
   let samplingTicks = 0
-  track(sampleObjectStorage())
+  if (!target) track(sampleObjectStorage())
   sampling = setInterval(() => {
     for (const entry of children) if (entry.active && entry.child.connected) entry.child.send('sample', () => {})
     if (occupancyPhase) sampleOccupancy(occupancyPhase)
     track(sampleDatabase())
-    if (++samplingTicks % 10 === 0) track(sampleObjectStorage())
+    if (!target && ++samplingTicks % 10 === 0) track(sampleObjectStorage())
   }, 1000)
-  stage = 'fixture_data'
-  transitionPhase('fixture_data', 'setup')
-  report.users = Math.max(config.owners, totalSockets)
+}
+
+async function seedLocal() {
   await seedAccounts(pool, report.users, config)
   const { rows: [seeded] } = await pool.query(`
     SELECT COALESCE(sum(stories), 0) AS "metadataRows", count(*) AS "catalogOwners",
@@ -1552,7 +1642,13 @@ try {
     FROM (SELECT count(*) AS stories FROM story_catalog WHERE deleted_at IS NULL GROUP BY owner_id) libraries
   `)
   Object.assign(workload.actual, Object.fromEntries(Object.entries(seeded).map(([key, count]) => [key, Number(count)])))
-  const sourceCount = config.artifactsPerFormat * formats.length
+  const pins = await prepareFixturePins()
+  await seedRooms(pool, config.rooms, config.multiRooms, pins)
+}
+
+const sourceCount = config.artifactsPerFormat * formats.length
+
+async function prepareFixturePins() {
   const prepared = []
   await batches(Array.from({ length: sourceCount }, (_, i) => i + 1), Math.min(24, report.users - 1), async (serial) => {
     prepared.push(await importStory(serial, 'fixture'))
@@ -1574,7 +1670,10 @@ try {
     artifactSizes: Object.fromEntries(Object.entries(pin.objects).map(([name, detail]) => [name, detail.size])),
   })))
   assert(pins.length > 0, 'At least one coherent playable fixture is required')
-  await seedRooms(pool, config.rooms, config.multiRooms, pins)
+  return pins
+}
+
+async function exerciseWorkload() {
   recordTimeline('fixture_seeded', { phase: 'fixture_data', initiator: 'harness', intent: 'setup' })
   stage = 'socket_setup'
   transitionPhase('socket_setup', 'setup')
@@ -1583,12 +1682,20 @@ try {
     const isOwner = id <= config.rooms
     const isMember = id > config.rooms && id <= config.rooms + config.multiRooms
     const room = isOwner ? id : isMember ? id - config.rooms : null
-    const gateway = isMember ? room % config.gateways : (id - 1) % config.gateways
-    clients.push(client(id, room ? 'fixture-room-' + room : null, gateway))
+    const roomId = room ? 'fixture-room-' + room : null
+    let gateway = isMember ? room % config.gateways : (id - 1) % config.gateways
+    if (placement) {
+      const planned = placement.planInitialPlacement({
+        clientId: String(id), roomId, preferredGateways: [gates[gateway].replicaId],
+      })
+      if (planned.status !== 'placed') throw Object.assign(new Error(planned.code), { code: planned.code })
+      gateway = gates.findIndex((gate) => gate.replicaId === planned.gateway)
+    }
+    clients.push(client(id, roomId, gateway))
   }
-  const plannedGateways = occupancy(clients.map((person) => ({
+  const plannedGateways = currentOccupancy(clients.map((person) => ({
     ...person, socket: { readyState: WebSocket.OPEN, roomVerified: true, roomPhase: 'playing' },
-  })), config.gateways, WebSocket.OPEN).gateways
+  }))).gateways
   await batches(clients, config.joinConcurrency, async (person) => {
     const started = performance.now()
     try {
@@ -1599,6 +1706,7 @@ try {
         ...(person.room ? { roomId: person.room } : {}), ...connectionTimelineFields(person.socket),
       })
     } catch (error) {
+      placement?.disconnectClient({ clientId: String(person.id) })
       setup.push({ kind: 'join', id: person.id, gateway: person.gateway, failure: errorTag(error) })
       recordTimeline('join_failed', {
         initiator: 'harness', intent: 'setup', clientId: person.id,
@@ -1640,7 +1748,9 @@ try {
   const readyReplicas = (role) => [...children].filter((entry) =>
     entry.role === role && entry.active && entry.ready && entry.child.connected).length
   report.scope.pacedReadyReplicas = {
-    gateways: readyReplicas('gateway'), roomWorkers: readyReplicas('worker'), preparationWorkers: readyReplicas('prep'),
+    gateways: target ? runtime.readyCount('gateway') : readyReplicas('gateway'),
+    roomWorkers: target ? runtime.readyCount('room-worker') : readyReplicas('worker'),
+    preparationWorkers: target ? runtime.readyCount('preparation-worker') : readyReplicas('prep'),
   }
   trafficStarted = performance.now()
   transitionPhase('paced', 'traffic')
@@ -1700,7 +1810,8 @@ try {
   })
   const gatewayRestart = delay(Math.floor(duration * .40)).then(restartGateway)
   const workerRestarts = delay(Math.floor(duration * .55)).then(restartRoomWorkers)
-  await Promise.all([pacedWindow, mixed, catalogWork, regularImports, importBurst, burst, reconnectWave, gatewayRestart, workerRestarts])
+  trafficTasks = [pacedWindow, mixed, catalogWork, regularImports, importBurst, burst, reconnectWave, gatewayRestart, workerRestarts]
+  await Promise.all(trafficTasks)
   occupancyPhase = undefined
   stage = 'reconcile'
   transitionPhase('reconcile', 'cleanup')
@@ -1713,13 +1824,15 @@ try {
   ])
   await delay(600)
   report.integrity = await reconcile()
-} catch (error) {
-  const signalAborted = runCancellation.signal.aborted
+}
+
+function recordSetupFailure(error, cleanup = 'pending', phase = timelinePhaseName) {
+  const signalAborted = target ? interrupted : runCancellation.signal.aborted
   const kind = classifyErrorKind(error, { signalAborted })
   const initiator = kind === 'timeout' ? 'timeout' : 'harness'
   const intent = kind === 'timeout' ? 'timeout' : kind === 'cancelled' ? 'cancelled' : 'setup'
   const draft = sanitizeSetupFailure(error, {
-    stage, phase: timelinePhaseName, initiator, intent, cleanup: 'pending', signalAborted,
+    stage, phase, initiator, intent, cleanup, signalAborted,
   })
   const event = recordTimeline('setup_failure', {
     phase: draft.phase, initiator: draft.initiator, intent: draft.intent, stage: draft.stage, code: draft.code,
@@ -1731,7 +1844,9 @@ try {
   })
   console.error('Staging harness stopped during ' + setupFailure.stage + ' with ' + setupFailure.code)
   process.exitCode = 1
-} finally {
+}
+
+function cancelWorkload() {
   runCancellation.abort()
   for (const [timer, reject] of scheduledCallbacks) {
     clearTimeout(timer)
@@ -1740,6 +1855,76 @@ try {
   scheduledCallbacks.clear()
   clearInterval(sampling)
   occupancyPhase = undefined
+}
+
+async function runTarget() {
+  const { manifest } = target
+  runtime = await assembleTargetRuntime({
+    manifest, secretStore, runContext, onProvider: (event) => provider.push(event),
+  })
+  lifecycle = runtime.lifecycle
+  const seedPlan = Object.fromEntries(
+    ['seed', 'owners', 'metadataRows', 'largeLibrary', 'artifactsPerFormat', 'rooms', 'multiRooms', 'idle']
+      .map((key) => [key, config[key]]))
+  let failurePhase
+  const proof = await runTargetFixtureLifecycle({
+    manifest, secretStore, seedPlan, signal: runCancellation.signal,
+    async beforeSeed({ pool: dependencyPool, preflight }) {
+      pool = dependencyPool
+      watchPool(pool)
+      const { rows: [limits] } = await pool.query("SELECT current_setting('max_connections')::int AS max")
+      report.postgres = { version: preflight.database.serverVersionNum, maxConnections: limits.max }
+      report.objectStorage = preflight.objectStorage
+      stage = 'startup'
+      transitionPhase('startup', 'setup')
+      const initial = await runtime.initialize({ signal: runCancellation.signal })
+      gates.push(...initial.gateways)
+      workers.push(...initial.workers)
+      startSampling(initial.preparations)
+      stage = 'fixture_data'
+      transitionPhase('fixture_data', 'setup')
+    },
+    preparePins: prepareFixturePins,
+    async runAfterSeed({ seed }) {
+      Object.assign(workload.actual, seed.counts.catalog)
+      await exerciseWorkload()
+    },
+    beforeCleanup: async () => {
+      failurePhase = timelinePhaseName
+      cancelWorkload()
+      beginClientTeardown()
+      await Promise.allSettled(trafficTasks)
+      await Promise.allSettled(pendingTimers)
+      // Fetch the exact workload windows before closing the replica relay.
+      if (telemetry?.currentPhase) {
+        telemetry.endPhase(atFor(performance.now()))
+        try {
+          const envelope = await runtime.loadTelemetry(telemetry.phaseWindows(), AbortSignal.timeout(5000))
+          // The generator and the lifecycle controller are the sources of record for their own evidence.
+          telemetry.ingestEnvelope({
+            ...envelope, replacements: [], generatorRates: [],
+            samples: envelope.samples.filter((sample) => sample?.source !== 'generator'),
+          })
+        } catch (error) {
+          recordTelemetryFailure('target_telemetry', error)
+          process.exitCode = 1
+        }
+      }
+      await runtime.quiesce()
+    },
+  })
+  report.targetFixture = proof
+  if (proof.cleanup.objectStorage?.objectsOutsidePrefix > 0 && proof.status === 'passed') {
+    stage = 'cleanup'
+    recordSetupFailure({ code: 'TARGET_OBJECTS_OUTSIDE_PREFIX' }, 'failed', failurePhase)
+  } else if (proof.status !== 'passed') {
+    const failure = proof.error ?? { code: 'TARGET_DEPENDENCY_FAILED' }
+    if (['validate', 'secrets', 'confirmation', 'config', 'probe', 'cleanup'].includes(failure.stage)) stage = failure.stage
+    recordSetupFailure(failure, proof.cleanup.complete ? 'completed' : 'failed', failurePhase)
+  }
+}
+
+async function finishReport(outputFile) {
   report.setupFailure = setupFailure
   if (workloadWindows) {
     recordWorkloadWindows(workloadWindows)
@@ -1789,7 +1974,7 @@ try {
   if (telemetry?.currentPhase) telemetry.endPhase(atFor(performance.now()))
   const telemetrySummary = telemetry ? telemetry.summarize() : null
   report.telemetry = telemetrySummary
-  const lifecycleRecords = lifecycle.listRecords()
+  const lifecycleRecords = lifecycle?.listRecords() ?? []
   beginClientTeardown()
   const diagnosticsReport = collectDiagnosticsReport({
     timeline, lifecycleEvents: lifecycleRecords, clientClosed, setupFailure,
@@ -1801,26 +1986,67 @@ try {
   report.budgets = budgets(pacedActions, telemetrySummary, diagnosticsReport.attribution)
   report.workload = { ...workload, sampledOccupancy: summarizeOccupancy(occupancySamples), ...referenceScorecard({
     ...workload, formats, samples: occupancySamples, scope: report.scope, setupFailure, telemetry: telemetrySummary,
-    diagnostics: diagnosticsReport.diagnostics,
+    diagnostics: diagnosticsReport.diagnostics, gatewayTelemetry: target ? telemetry?.gatewayOccupancy() : undefined,
   }) }
   report.raw = { setup, imports, catalog, reconnects, actions: [...actions.values()], provider, samples, occupancySamples, failures }
   report.lifecycle = {
     schemaVersion: 1, runId, deploymentSha: report.revision, records: lifecycleRecords,
   }
   loop.disable()
+  let safeReport = report
+  if (target && runtime) {
+    const { value, replacements } = redactSecrets(report, runtime.secretValues)
+    safeReport = { ...value, reportRedaction: { verified: true, replacements } }
+    if (replacements) process.exitCode = 1
+  }
+  const text = JSON.stringify(safeReport, null, 2) + '\n'
+  if (outputFile) await outputFile.writeFile(text)
+  else await writeFile(output, text, { flag: 'wx' })
+  console.log('Synthetic report written to ' + output)
+}
+
+const onSignal = () => {
+  interrupted = true
+  runCancellation.abort()
+}
+let outputFile
+if (target) {
   try {
-    await writeFile(output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' })
-    console.log('Synthetic report written to ' + output)
+    outputFile = await open(output, 'wx', 0o600)
+  } catch {
+    console.error('Staging target runtime rejected [TARGET_REPORT_UNAVAILABLE]')
+    process.exit(3)
+  }
+  process.on('SIGINT', onSignal)
+  process.on('SIGTERM', onSignal)
+}
+
+report.users = Math.max(config.owners, totalSockets)
+try {
+  if (target) await runTarget()
+  else {
+    startSampling(await startLocalReplicas())
+    stage = 'fixture_data'
+    transitionPhase('fixture_data', 'setup')
+    await seedLocal()
+    await exerciseWorkload()
+  }
+} catch (error) {
+  recordSetupFailure(error)
+} finally {
+  cancelWorkload()
+  try {
+    await finishReport(outputFile)
   } finally {
-    for (const person of clients) {
-      if (person.socket) {
-        person.socket.intentional = true
-        try { person.socket.terminate() } catch { /* socket already gone */ }
-      }
+    process.off('SIGINT', onSignal)
+    process.off('SIGTERM', onSignal)
+    await outputFile?.close()
+    if (target) await runtime?.close()
+    else {
+      await lifecycle.close()
+      await pool.end()
+      s3.destroy()
+      await rm(temp, { recursive: true, force: true })
     }
-    await lifecycle.close()
-    await pool.end()
-    s3.destroy()
-    await rm(temp, { recursive: true, force: true })
   }
 }
