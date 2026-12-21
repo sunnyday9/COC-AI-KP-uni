@@ -1695,3 +1695,69 @@ test('targetController observedCompletedAt bounds *_completed while keeping clie
     'gateway_drain',
   )
 })
+
+test('target worker failover uses the local completion observation when the remote clock is ahead', () => {
+  const scope = { runId: RUN, deploymentSha: SHA }
+  const baseMs = Date.parse('2026-12-21T10:00:00.000Z')
+  const stopIdentity = {
+    actionId: 'stop-target-skew', replicaId: 'room-worker-0',
+    instanceId: 'worker-old', revision: SHA, role: 'room-worker',
+  }
+  const gatewayIdentity = {
+    actionId: 'stop-target-skew', replicaId: 'gateway-1',
+    instanceId: 'gateway-1:old', revision: SHA,
+  }
+  const makeTimeline = ({ withReconnect = true, closeDelay = 1, requestedIdentity = stopIdentity } = {}) => causalTimeline([
+    {
+      key: 'requested', atMs: baseMs,
+      input: { phase: 'paced', event: 'worker_stop_requested', initiator: 'harness', intent: 'worker_stop', ...requestedIdentity },
+    },
+    {
+      key: 'completed', atMs: baseMs + 99,
+      input: { phase: 'paced', event: 'worker_stop_completed', initiator: 'harness', intent: 'worker_stop', ...stopIdentity },
+    },
+    ...(withReconnect ? [{
+      key: 'reconnect', atMs: baseMs + 100,
+      input: {
+        phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'worker_stop',
+        ...gatewayIdentity, requestId: 'rc-skew', connectionId: 'conn-old', clientId: 2,
+      },
+    }] : []),
+    {
+      key: 'close', atMs: baseMs + 100 + closeDelay,
+      input: {
+        phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'worker_stop',
+        ...gatewayIdentity, connectionId: 'conn-old', clientId: 2,
+      },
+    },
+    ...(withReconnect ? [{
+      key: 'reconnected', atMs: baseMs + 102 + closeDelay,
+      input: {
+        phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'worker_stop',
+        ...gatewayIdentity, requestId: 'rc-skew', connectionId: 'conn-new', clientId: 2,
+      },
+    }] : []),
+  ])
+  const stopRecord = (skewMs, targetController = true) => operation({
+    actionId: 'stop-target-skew', operation: 'stopWorker', role: 'room-worker',
+    replicaId: 'room-worker-0', previousInstanceId: 'worker-old', previousRevision: SHA,
+    requestedAt: new Date(baseMs).toISOString(),
+    exitedAt: new Date(baseMs + 100 + skewMs).toISOString(),
+    outcome: 'stopped',
+    evidence: { exitedObserved: true, targetController, observedCompletedAt: new Date(baseMs + 100).toISOString() },
+  })
+  const classify = (events, record) => classifyClientClosed({ timelineId: events.byKey.close.timelineId }, {
+    timeline: events.timeline.list(), lifecycleEvents: [record], ...scope,
+  })
+
+  for (const closeDelay of [0, 1]) {
+    for (const skewMs of [50, 2_000, 5_000]) {
+      assert.equal(classify(makeTimeline({ closeDelay }), stopRecord(skewMs)).classification, 'worker_stop',
+        `close delay ${closeDelay}ms, remote skew ${skewMs}ms`)
+    }
+  }
+  assert.equal(classify(makeTimeline(), stopRecord(5_001)).classification, 'unclassified')
+  assert.equal(classify(makeTimeline({ withReconnect: false }), stopRecord(50)).classification, 'unclassified')
+  assert.equal(classify(makeTimeline({ requestedIdentity: { ...stopIdentity, instanceId: 'worker-other' } }), stopRecord(50)).classification, 'unclassified')
+  assert.equal(classify(makeTimeline(), stopRecord(50, false)).classification, 'unclassified')
+})
