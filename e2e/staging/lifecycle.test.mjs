@@ -1244,3 +1244,159 @@ test('default timeout timers clear when bounded lifecycle operations finish', as
   const after = activeTimeouts()
   assert.ok(after <= before, `leaked timers: before=${before} after=${after}`)
 })
+
+function createExitEventHarness({ onOperationEvent, spawnBehavior = 'async' } = {}) {
+  let wall = Date.parse(CONTEXT.startedAt)
+  let perf = 0
+  let nextPid = 9100
+  let activeChild = null
+  const clock = { now: () => perf, isoNow: () => new Date(wall).toISOString() }
+  const controller = createLocalLifecycleController({
+    runContext: CONTEXT,
+    timeouts: FAST_TIMEOUTS,
+    clock,
+    onOperationEvent,
+    localRuntime: {
+      prepareProcess: async ({ role, index, port }) => ({
+        command: process.execPath, args: [], options: { role, index, port },
+      }),
+      probeGateway: async () => ({ ready: true, status: 200 }),
+      spawn(_command, _args, options) {
+        const child = Object.assign(new EventEmitter(), {
+          pid: nextPid++,
+          stdout: new EventEmitter(),
+          stderr: new EventEmitter(),
+          connected: true,
+          exitCode: null,
+          finish(code = 0, signal = null) {
+            perf += 5; wall += 5
+            child.exitCode = code
+            child.connected = false
+            child.emit('exit', code, signal)
+          },
+          send(message) {
+            if (message !== 'drain') return
+            if (spawnBehavior === 'sync-drain') child.finish(0, null)
+            else if (spawnBehavior === 'async') queueMicrotask(() => child.finish(0, null))
+          },
+          kill(signal) {
+            if (spawnBehavior === 'sync-kill') child.finish(null, signal)
+            else if (spawnBehavior === 'async') queueMicrotask(() => child.finish(null, signal))
+          },
+        })
+        if (options?.role === 'worker') {
+          queueMicrotask(() => {
+            child.emit('message', { type: 'worker-identity', roomWorkerId: 'worker-race-1' })
+            child.stdout.emit('data', 'Room worker ready\n')
+          })
+        }
+        activeChild = child
+        return child
+      },
+    },
+  })
+  return { controller, getChild: () => activeChild, advance: (ms) => { perf += ms; wall += ms } }
+}
+
+test('onOperationEvent completed errors are isolated across async, sync drain, and sync kill exits', async () => {
+  for (const mode of ['async', 'sync-drain', 'sync-kill']) {
+    const uncaught = []
+    const onUncaught = (error) => uncaught.push(error.message)
+    process.on('uncaughtException', onUncaught)
+    const events = []
+    const harness = createExitEventHarness({
+      spawnBehavior: mode,
+      onOperationEvent(event) {
+        events.push(`${event.operation}:${event.phase}`)
+        if (event.phase === 'completed') throw new Error(`completed-boom-${mode}`)
+      },
+    })
+    try {
+      if (mode === 'sync-kill') {
+        const worker = await harness.controller.startReplica({ role: 'worker', index: 0, port: 41201, actionId: 'start-w' })
+        await assert.rejects(
+          () => harness.controller.stopWorker({
+            replicaId: worker.replicaId, instanceId: worker.instanceId, expectedRevision: SHA,
+            actionId: 'stop-boom', killSignal: 'SIGKILL',
+          }),
+          (error) => error instanceof LifecycleError && error.code === 'LIFECYCLE_BACKEND_FAILED' &&
+            error.cause?.message === `completed-boom-${mode}`,
+          mode,
+        )
+      } else {
+        const gw = await harness.controller.startReplica({ role: 'gateway', index: 0, port: 41202, actionId: 'start-g' })
+        await assert.rejects(
+          () => harness.controller.drainGateway({ replicaId: gw.replicaId, actionId: 'drain-boom' }),
+          (error) => error instanceof LifecycleError && error.code === 'LIFECYCLE_BACKEND_FAILED' &&
+            error.cause?.message === `completed-boom-${mode}`,
+          mode,
+        )
+      }
+      assert.deepEqual(uncaught, [], mode)
+      assert.equal(events.length, 2, mode)
+    } finally {
+      process.off('uncaughtException', onUncaught)
+      await harness.controller.close()
+    }
+  }
+})
+
+test('concurrent local exit operations keep independent completed events and skip aborted ops', async () => {
+  {
+    const events = []
+    const harness = createExitEventHarness({
+      spawnBehavior: 'manual',
+      onOperationEvent: (event) => events.push(`${event.actionId}:${event.phase}`),
+    })
+    await harness.controller.startReplica({ role: 'gateway', index: 0, port: 41203, actionId: 'start-g' })
+    const p1 = harness.controller.drainGateway({ replicaId: 'gateway-0', actionId: 'drain-1' })
+    const p2 = harness.controller.drainGateway({ replicaId: 'gateway-0', actionId: 'drain-2' })
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    harness.getChild().finish(0, null)
+    const [r1, r2] = await Promise.all([p1, p2])
+    assert.equal(r1.outcome, 'exited')
+    assert.equal(r2.outcome, 'exited')
+    assert.ok(events.includes('drain-1:completed'))
+    assert.ok(events.includes('drain-2:completed'))
+    await harness.controller.close()
+  }
+
+  {
+    const events = []
+    const harness = createExitEventHarness({
+      spawnBehavior: 'manual',
+      onOperationEvent: (event) => events.push(`${event.actionId}:${event.phase}`),
+    })
+    await harness.controller.startReplica({ role: 'gateway', index: 0, port: 41204, actionId: 'start-g' })
+    const p1 = harness.controller.drainGateway({ replicaId: 'gateway-0', actionId: 'drain-keep' })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    const ac = new AbortController()
+    const p2 = harness.controller.drainGateway({ replicaId: 'gateway-0', actionId: 'drain-abort', signal: ac.signal })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    ac.abort()
+    await assert.rejects(() => p2, (error) => error.code === 'LIFECYCLE_ABORTED')
+    harness.getChild().finish(0, null)
+    const r1 = await p1
+    assert.equal(r1.outcome, 'exited')
+    assert.ok(events.includes('drain-keep:completed'))
+    assert.ok(!events.includes('drain-abort:completed'))
+    await harness.controller.close()
+  }
+
+  {
+    const events = []
+    const harness = createExitEventHarness({
+      spawnBehavior: 'manual',
+      onOperationEvent: (event) => events.push(`${event.actionId}:${event.phase}`),
+    })
+    await harness.controller.startReplica({ role: 'gateway', index: 0, port: 41205, actionId: 'start-g' })
+    const ac = new AbortController()
+    const p = harness.controller.drainGateway({ replicaId: 'gateway-0', actionId: 'drain-abort-race', signal: ac.signal })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    ac.abort()
+    harness.getChild().finish(null, 'SIGKILL')
+    await assert.rejects(() => p, (error) => error.code === 'LIFECYCLE_ABORTED')
+    assert.deepEqual(events, ['drain-abort-race:requested'])
+    await harness.controller.close()
+  }
+})
