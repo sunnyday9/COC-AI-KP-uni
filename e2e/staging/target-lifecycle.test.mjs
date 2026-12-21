@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import https from 'node:https'
@@ -8,6 +9,7 @@ import path from 'node:path'
 import { after, before, test } from 'node:test'
 
 import { LifecycleError } from './lifecycle.mjs'
+import { requestChildCausalAck } from './target-causal-ack.mjs'
 import {
   TARGET_LIFECYCLE_PATHS,
   TARGET_LIFECYCLE_VERSION,
@@ -1088,6 +1090,372 @@ test('target v2 child acknowledgment preserves a negative-skew exit timestamp', 
       assert.equal(record.evidence.observedCompletedAt, '2026-12-19T00:00:10.000Z')
       assert.deepEqual(record.evidence.causalProof, proofs.get(actionId))
     }
+  } finally {
+    await server.close()
+  }
+})
+
+function startMockCausalChild(t) {
+  const keeperUrl = new URL('./keeper.mjs', import.meta.url).href
+  const script = `await import(${JSON.stringify(keeperUrl)}); process.send({ type: 'keeper:ready' }); setInterval(() => {}, 1000)`
+  const env = { ...process.env, AIKP_SYNTHETIC_CHILD: '1', MOCK_AI: '1', AIKP_FIXTURE_SEED: '126', AIKP_TARGET_CAUSAL_ACK: '1' }
+  for (const key of ['AIKP_FAULT_TRANSPORT', 'AIKP_FAULT_RELAY_HOST', 'AIKP_FAULT_RELAY_PORT', 'AIKP_FAULT_RELAY_TOKEN', 'AIKP_FAULT_RELAY_CA_FILE']) {
+    delete env[key]
+  }
+  const child = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), '--input-type=module', '--eval', script], {
+    env, stdio: ['ignore', 'ignore', 'inherit', 'ipc'], windowsHide: true,
+  })
+  const exited = new Promise((resolve) => {
+    child.once('exit', resolve)
+    child.once('error', resolve)
+  })
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      try { child.kill('SIGKILL') } catch {}
+    }
+    await exited
+  })
+  const ready = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Mock keeper child did not become ready')), 15_000)
+    const onMessage = (message) => {
+      if (message?.type === 'keeper:ready') {
+        clearTimeout(timer)
+        child.off('message', onMessage)
+        child.off('exit', onExit)
+        resolve()
+      }
+    }
+    const onExit = (code, signal) => {
+      clearTimeout(timer)
+      child.off('message', onMessage)
+      reject(new Error(`Mock keeper child exited early (${code}/${signal})`))
+    }
+    child.on('message', onMessage)
+    child.once('exit', onExit)
+  })
+  return { child, ready, exited }
+}
+
+function makeProofFixture(request, exitedAt, overrides = {}) {
+  const challengeId = overrides.challengeId ?? `challenge-${request.actionId}`
+  const controllerEpoch = overrides.controllerEpoch ?? 'controller-epoch-1'
+  return {
+    schemaVersion: 1,
+    kind: 'child-ipc-ack',
+    controllerEpoch,
+    request,
+    challengeId,
+    acceptedSeq: 1,
+    acknowledgement: {
+      seq: 2,
+      challengeId,
+      controllerEpoch,
+      runId: request.runId,
+      actionId: request.actionId,
+      replicaId: request.replicaId,
+      instanceId: request.instanceId,
+      ...overrides.acknowledgement,
+    },
+    exitObservedSeq: 3,
+    exitedAt,
+    ...overrides.proof,
+  }
+}
+
+test('v2 mock controller proves live child-ack order under -25ms skew, preserves replay, and rejects stale exits', async (t) => {
+  if (!tls) {
+    t.skip('openssl is unavailable')
+    return
+  }
+  const gwChild = startMockCausalChild(t)
+  const rwLiveChild = startMockCausalChild(t)
+  const rwStaleChild = startMockCausalChild(t)
+  await Promise.all([gwChild.ready, rwLiveChild.ready, rwStaleChild.ready])
+  rwStaleChild.child.kill('SIGKILL')
+  await rwStaleChild.exited
+
+  let localWallMs = Date.parse('2026-12-19T00:00:10.000Z')
+  const remoteSkewMs = -25
+  const opDelayMs = 20
+  const clock = { now: () => localWallMs, isoNow: () => new Date(localWallMs).toISOString() }
+  const controllerEpoch = randomUUID()
+  let seq = 0
+  const actions = new Map()
+  const inFlight = new Set()
+  const ackAttempts = []
+  const replicas = [
+    gatewayView(1),
+    workerView('room-worker', 0),
+    workerView('room-worker', 1),
+  ]
+  const children = new Map([
+    ['gateway-1', gwChild],
+    ['room-worker-0', rwLiveChild],
+    ['room-worker-1', rwStaleChild],
+  ])
+
+  const server = await startController(async (entry, res) => {
+    if (entry.method === 'GET' && entry.url === '/control/v1/replicas') {
+      sendJson(res, {
+        schemaVersion: TARGET_LIFECYCLE_VERSION,
+        runId: RUN_ID,
+        deploymentSha: SHA,
+        generatedAt: new Date(localWallMs + remoteSkewMs).toISOString(),
+        replicas,
+      })
+      return
+    }
+    if (entry.method !== 'POST' || entry.url !== '/control/v1/actions') {
+      sendJson(res, { code: 'NOT_FOUND' }, 404)
+      return
+    }
+    const request = entry.json
+    if (actions.has(request.actionId)) {
+      const cached = actions.get(request.actionId)
+      if (stableJson(cached.request) !== stableJson(request)) {
+        sendJson(res, { code: 'ACTION_CONFLICT' }, 409)
+        return
+      }
+      sendJson(res, cached.body, cached.status)
+      return
+    }
+    const index = replicas.findIndex((item) => item.replicaId === request.replicaId)
+    const replica = replicas[index]
+    if (!replica || replica.role !== request.role || replica.instanceId !== request.instanceId || !replica.active) {
+      sendJson(res, { code: 'REPLICA_CONFLICT' }, 409)
+      return
+    }
+    if (inFlight.has(replica.replicaId)) {
+      sendJson(res, { code: 'ACTION_IN_PROGRESS' }, 409)
+      return
+    }
+    inFlight.add(replica.replicaId)
+    try {
+      const acceptedSeq = ++seq
+      const challengeId = randomUUID()
+      const target = children.get(replica.replicaId)
+      ackAttempts.push({ actionId: request.actionId, replicaId: replica.replicaId, instanceId: replica.instanceId, challengeId })
+      let ack
+      try {
+        ack = await requestChildCausalAck({
+          child: target.child, runId: RUN_ID, actionId: request.actionId, replicaId: replica.replicaId,
+          instanceId: replica.instanceId, challengeId, controllerEpoch, timeoutMs: 2000,
+        })
+      } catch (error) {
+        sendJson(res, { code: error.code ?? 'CAUSAL_ACK_FAILED' }, 409)
+        return
+      }
+      const ackSeq = ++seq
+      localWallMs += opDelayMs
+      if (target.child.exitCode === null && target.child.signalCode === null) {
+        target.child.kill(request.killSignal ?? 'SIGTERM')
+      }
+      await target.exited
+      const exitObservedSeq = ++seq
+      const exitedAt = new Date(localWallMs + remoteSkewMs).toISOString()
+      const updated = {
+        ...replica,
+        active: false,
+        ready: false,
+        exitedAt,
+        signal: request.killSignal ?? 'SIGTERM',
+      }
+      replicas[index] = updated
+      const causalProof = {
+        schemaVersion: 1,
+        kind: 'child-ipc-ack',
+        controllerEpoch: ack.controllerEpoch,
+        request,
+        challengeId: ack.challengeId,
+        acceptedSeq,
+        acknowledgement: {
+          seq: ackSeq,
+          challengeId: ack.challengeId,
+          controllerEpoch: ack.controllerEpoch,
+          runId: ack.runId,
+          actionId: ack.actionId,
+          replicaId: ack.replicaId,
+          instanceId: ack.instanceId,
+        },
+        exitObservedSeq,
+        exitedAt,
+      }
+      const body = {
+        schemaVersion: 2,
+        runId: RUN_ID,
+        deploymentSha: SHA,
+        actionId: request.actionId,
+        operation: request.operation,
+        replica: updated,
+        exit: { exited: true, exitedAt, signal: updated.signal },
+        causalProof,
+      }
+      actions.set(request.actionId, { request, status: 200, body })
+      sendJson(res, body, 200)
+    } finally {
+      inFlight.delete(replica.replicaId)
+    }
+  })
+  try {
+    const controller = createTargetLifecycleController({
+      manifest: manifest(server.endpoint), secrets: controllerSecrets(),
+      runContext: CONTEXT, timeoutMs: 5000, clock,
+    })
+    const drained = await controller.drainGateway({ replicaId: 'gateway-1', actionId: 'v2-mock-drain', reason: 'drain-skew' })
+    assert.equal(drained.exitedAt, '2026-12-19T00:00:09.995Z')
+    assert.ok(Date.parse(drained.exitedAt) < Date.parse(drained.requestedAt))
+    assert.equal(drained.evidence.observedCompletedAt, '2026-12-19T00:00:10.020Z')
+    assert.equal(drained.evidence.causalProof.controllerEpoch, controllerEpoch)
+    assert.ok(drained.evidence.causalProof.acceptedSeq < drained.evidence.causalProof.acknowledgement.seq)
+    assert.ok(drained.evidence.causalProof.acknowledgement.seq < drained.evidence.causalProof.exitObservedSeq)
+    assert.ok(gwChild.child.exitCode !== null || gwChild.child.signalCode !== null)
+
+    const stopped = await controller.stopWorker({
+      replicaId: 'room-worker-0', instanceId: 'room-worker-0-instance-1',
+      expectedRevision: SHA, actionId: 'v2-mock-stop', killSignal: 'SIGKILL',
+    })
+    assert.equal(stopped.exitedAt, '2026-12-19T00:00:10.015Z')
+    assert.ok(Date.parse(stopped.exitedAt) < Date.parse(stopped.requestedAt))
+    assert.equal(stopped.evidence.observedCompletedAt, '2026-12-19T00:00:10.040Z')
+    assert.ok(stopped.evidence.causalProof.acceptedSeq > drained.evidence.causalProof.exitObservedSeq)
+    assert.ok(rwLiveChild.child.exitCode !== null || rwLiveChild.child.signalCode !== null)
+
+    const drainReplay = await controller.drainGateway({ replicaId: 'gateway-1', actionId: 'v2-mock-drain', reason: 'drain-skew' })
+    assert.deepEqual(drainReplay, drained)
+    assert.equal(ackAttempts.length, 2)
+
+    await assert.rejects(controller.stopWorker({
+      replicaId: 'room-worker-0', instanceId: 'room-worker-0-instance-1',
+      expectedRevision: SHA, actionId: 'v2-mock-stop', killSignal: 'SIGTERM',
+    }), { code: 'LIFECYCLE_ACTION_CONFLICT' })
+
+    const postAction = (payload) => new Promise((resolve, reject) => {
+      const data = JSON.stringify(payload)
+      const req = https.request({
+        protocol: 'https:', hostname: '127.0.0.1', port: server.port, path: '/control/v1/actions', method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + TOKEN,
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(data),
+        },
+        ca: tls.caPem, agent: false,
+      }, (res) => {
+        const chunks = []
+        res.on('data', (chunk) => chunks.push(chunk))
+        res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(Buffer.concat(chunks).toString('utf8')) }))
+      })
+      req.on('error', reject)
+      req.write(data)
+      req.end()
+    })
+    const httpReplay = await postAction(drained.evidence.causalProof.request)
+    assert.equal(httpReplay.status, 200)
+    assert.deepEqual(httpReplay.json.causalProof, drained.evidence.causalProof)
+    assert.equal(httpReplay.json.exit.exitedAt, drained.exitedAt)
+    assert.equal(ackAttempts.length, 2)
+
+    const httpConflict = await postAction({ ...drained.evidence.causalProof.request, reason: 'other-reason' })
+    assert.equal(httpConflict.status, 409)
+    assert.equal(httpConflict.json.code, 'ACTION_CONFLICT')
+
+    await assert.rejects(controller.stopWorker({
+      replicaId: 'room-worker-1', instanceId: 'room-worker-1-instance-1',
+      expectedRevision: SHA, actionId: 'v2-mock-stale-stop', killSignal: 'SIGKILL',
+    }), (error) => error instanceof LifecycleError &&
+      error.code === 'LIFECYCLE_BACKEND_FAILED' &&
+      error.causeCode === 'TARGET_LIFECYCLE_REJECTED')
+    assert.equal(ackAttempts.length, 3)
+    assert.equal(ackAttempts[2].replicaId, 'room-worker-1')
+    assert.equal(actions.has('v2-mock-stale-stop'), false)
+  } finally {
+    await server.close()
+  }
+})
+
+test('target lifecycle rejects legacy v1 skew, v1 proof, unsupported v2, and invalid or contradictory v2 proofs', async (t) => {
+  if (!tls) {
+    t.skip('openssl is unavailable')
+    return
+  }
+  const clock = makeClock('2026-12-19T00:00:10.000Z')
+  let responder
+  const server = await startController((entry, res) => responder(entry, res))
+  const backend = createTargetLifecycleBackend({
+    manifest: manifest(server.endpoint), secrets: controllerSecrets(), timeoutMs: 3000, clock,
+  })
+  const gw = gatewayView(1)
+  const rw = workerView('room-worker', 0)
+  const baseExit = (request, exitedAt, extra = {}) => ({
+    schemaVersion: 2, runId: RUN_ID, deploymentSha: SHA,
+    actionId: request.actionId, operation: request.operation,
+    replica: { ...(request.operation === 'drainGateway' ? gw : rw), active: false, ready: false, exitedAt },
+    exit: { exited: true, exitedAt, signal: 'SIGTERM' },
+    ...extra,
+  })
+  try {
+    responder = (_entry, res) => sendJson(res, { ...envelope([gw, rw]), schemaVersion: 2 })
+    await assert.rejects(backend.listReplicas({ context: CONTEXT }), { code: 'TARGET_LIFECYCLE_RESPONSE_INVALID', field: 'response.schemaVersion' })
+
+    responder = (entry, res) => {
+      const request = entry.json
+      sendJson(res, {
+        schemaVersion: 2, runId: RUN_ID, deploymentSha: SHA,
+        actionId: request.actionId, operation: request.operation,
+        replica: { ...gw, instanceId: 'gateway-1-instance-2', readyAt: '2026-12-19T00:00:10.000Z' },
+        readyAt: '2026-12-19T00:00:10.000Z',
+      })
+    }
+    await assert.rejects(backend.startReplica({
+      context: CONTEXT, replicaId: 'gateway-1', role: 'gateway', previousInstanceId: gw.instanceId, actionId: 'v2-replace',
+    }), { code: 'TARGET_LIFECYCLE_RESPONSE_INVALID', field: 'response.schemaVersion' })
+
+    const drainCases = [
+      ['v1-negative-skew', (req) => ({ ...baseExit(req, '2026-12-19T00:00:09.995Z'), schemaVersion: 1 }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.exit.exitedAt'],
+      ['v1-with-proof', (req) => ({ ...baseExit(req, '2026-12-19T00:00:10.000Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:10.000Z') }), schemaVersion: 1 }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.<unknown>'],
+      ['v2-missing-proof', (req) => baseExit(req, '2026-12-19T00:00:09.995Z'), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-wrong-proof-version', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z', { proof: { schemaVersion: 2 } }) }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-wrong-kind', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z', { proof: { kind: 'exit-callback' } }) }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-extra-field', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z', { proof: { extra: true } }) }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-ack-epoch-mismatch', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z', { acknowledgement: { controllerEpoch: 'other-epoch' } }) }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-ack-challenge-mismatch', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z', { acknowledgement: { challengeId: 'other-challenge' } }) }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-ack-action-mismatch', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z', { acknowledgement: { actionId: 'other-action' } }) }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-ack-replica-mismatch', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z', { acknowledgement: { replicaId: 'gateway-0' } }) }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-ack-instance-mismatch', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z', { acknowledgement: { instanceId: 'gateway-1-other' } }) }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-request-reason-mismatch', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture({ ...req, reason: 'other' }, '2026-12-19T00:00:09.995Z') }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-proof-exitedAt-mismatch', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.996Z') }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-replica-exitedAt-mismatch', (req) => {
+        const body = baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z') })
+        body.replica.exitedAt = '2026-12-19T00:00:09.996Z'
+        return body
+      }, 'TARGET_LIFECYCLE_RESPONSE_MISMATCH', 'response.exit.exitedAt'],
+      ['v2-seq-equal', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z', { acknowledgement: { seq: 1 } }) }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-seq-reversed', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z', { acknowledgement: { seq: 4 }, proof: { exitObservedSeq: 3 } }) }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-seq-zero', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z', { proof: { acceptedSeq: 0 } }) }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-seq-float', (req) => baseExit(req, '2026-12-19T00:00:09.995Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:09.995Z', { acknowledgement: { seq: 2.5 } }) }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.causalProof'],
+      ['v2-skew-over-limit', (req) => baseExit(req, '2026-12-19T00:00:04.999Z', { causalProof: makeProofFixture(req, '2026-12-19T00:00:04.999Z') }), 'TARGET_LIFECYCLE_RESPONSE_INVALID', 'response.exit.exitedAt'],
+    ]
+    for (const [label, build, code, field] of drainCases) {
+      responder = (entry, res) => sendJson(res, build(entry.json))
+      await assert.rejects(backend.drainReplica({
+        context: CONTEXT, replica: gw, actionId: `case-${label}`, reason: 'check',
+      }), (error) => error instanceof TargetLifecycleError &&
+        error.code === code &&
+        error.field === field, label)
+    }
+
+    responder = (entry, res) => sendJson(res, baseExit(entry.json, '2026-12-19T00:00:09.995Z', {
+      causalProof: makeProofFixture({ ...entry.json, killSignal: 'SIGTERM' }, '2026-12-19T00:00:09.995Z'),
+    }))
+    await assert.rejects(backend.stopReplica({
+      context: CONTEXT, replica: rw, actionId: 'case-stop-signal-mismatch', killSignal: 'SIGKILL',
+    }), { code: 'TARGET_LIFECYCLE_RESPONSE_INVALID', field: 'response.causalProof' })
+
+    responder = (entry, res) => sendJson(res, baseExit(entry.json, '2026-12-19T00:00:05.000Z', {
+      causalProof: makeProofFixture(entry.json, '2026-12-19T00:00:05.000Z'),
+    }))
+    const boundary = await backend.drainReplica({ context: CONTEXT, replica: gw, actionId: 'case-v2-exact-bound', reason: 'check' })
+    assert.equal(boundary.exitedAt, '2026-12-19T00:00:05.000Z')
+    assert.equal(boundary.evidence.causalProof.exitedAt, '2026-12-19T00:00:05.000Z')
   } finally {
     await server.close()
   }
