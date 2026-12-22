@@ -10,6 +10,7 @@ import { after, before, test } from 'node:test'
 
 import { LifecycleError } from './lifecycle.mjs'
 import { requestChildCausalAck } from './target-causal-ack.mjs'
+import { hasTargetExitProof, targetExitRequestFromRecord, validTargetExitProof } from './target-causal-proof.mjs'
 import {
   TARGET_LIFECYCLE_PATHS,
   TARGET_LIFECYCLE_VERSION,
@@ -1792,4 +1793,97 @@ test('target runtime binds TLS inventory, relay signals, occupancy inputs and wr
   assert.equal(runtime.readyCount('room-worker'), 0)
   assert.throws(() => runtime.connectionIdentity(inventory.gateways[0]), { code: 'TARGET_GATEWAY_ORIGIN_MISMATCH' })
   assert.ok(replicas.every((entry) => !entry.active))
+})
+
+test('causal proof helpers reject malformed parameters and contradictory evidence metadata', () => {
+  const exitedAt = '2026-12-19T00:00:09.995Z'
+  const baseDrainRequest = {
+    schemaVersion: 1, runId: RUN_ID, deploymentSha: SHA, actionId: 'proof-drain-1',
+    operation: 'drainGateway', replicaId: 'gateway-1', role: 'gateway', instanceId: 'gateway-1-instance-1',
+  }
+  const baseStopRequest = {
+    schemaVersion: 1, runId: RUN_ID, deploymentSha: SHA, actionId: 'proof-stop-1',
+    operation: 'stopWorker', replicaId: 'room-worker-0', role: 'room-worker',
+    instanceId: 'room-worker-0-instance-1', killSignal: 'SIGTERM',
+  }
+  const makeRecord = (request, evidenceOverrides = {}) => ({
+    runId: request.runId,
+    deploymentSha: request.deploymentSha,
+    actionId: request.actionId,
+    operation: request.operation,
+    role: request.role,
+    replicaId: request.replicaId,
+    previousInstanceId: request.instanceId,
+    exitedAt,
+    evidence: {
+      targetController: true,
+      actionId: request.actionId,
+      operation: request.operation,
+      ...(request.operation === 'stopWorker' ? { killSignal: request.killSignal } : {}),
+      ...(request.reason === undefined ? {} : { reason: request.reason }),
+      causalProof: makeProofFixture(request, exitedAt),
+      ...evidenceOverrides,
+    },
+  })
+
+  // Baseline valid cases must pass.
+  assert.equal(validTargetExitProof(makeProofFixture(baseDrainRequest, exitedAt), baseDrainRequest, exitedAt), true)
+  const drainWithReason = { ...baseDrainRequest, reason: 'planned-drain' }
+  assert.equal(validTargetExitProof(makeProofFixture(drainWithReason, exitedAt), drainWithReason, exitedAt), true)
+  assert.equal(hasTargetExitProof(makeRecord(drainWithReason)), true)
+  assert.equal(validTargetExitProof(makeProofFixture(baseStopRequest, exitedAt), baseStopRequest, exitedAt), true)
+  assert.equal(hasTargetExitProof(makeRecord({ ...baseStopRequest, role: 'preparation-worker', killSignal: 'SIGKILL' })), true)
+
+  // Malformed parameters and request identities must be rejected on direct calls.
+  const invalidRequests = [
+    ['stop-signal-sigint', { ...baseStopRequest, killSignal: 'SIGINT' }],
+    ['stop-signal-sigfoo', { ...baseStopRequest, killSignal: 'SIGFOO' }],
+    ['stop-signal-empty', { ...baseStopRequest, killSignal: '' }],
+    ['stop-role-gateway', { ...baseStopRequest, role: 'gateway' }],
+    ['stop-extra-reason', { ...baseStopRequest, reason: 'unexpected' }],
+    ['drain-reason-empty', { ...baseDrainRequest, reason: '' }],
+    ['drain-reason-too-long', { ...baseDrainRequest, reason: 'r'.repeat(257) }],
+    ['drain-reason-number', { ...baseDrainRequest, reason: 123 }],
+    ['drain-role-worker', { ...baseDrainRequest, role: 'room-worker' }],
+    ['drain-extra-signal', { ...baseDrainRequest, killSignal: 'SIGTERM' }],
+    ['invalid-runId', { ...baseDrainRequest, runId: 'bad id' }],
+    ['invalid-sha-zero', { ...baseDrainRequest, deploymentSha: '0'.repeat(40) }],
+    ['invalid-sha-short', { ...baseDrainRequest, deploymentSha: 'abcd' }],
+    ['invalid-actionId', { ...baseDrainRequest, actionId: '' }],
+    ['invalid-replicaId', { ...baseDrainRequest, replicaId: '../bad' }],
+    ['invalid-instanceId', { ...baseDrainRequest, instanceId: ' ' }],
+  ]
+  for (const [label, request] of invalidRequests) {
+    assert.equal(validTargetExitProof(makeProofFixture(request, exitedAt), request, exitedAt), false, label)
+  }
+
+  // Contradictory optional metadata and malformed params on records must be rejected.
+  const invalidRecords = [
+    ['record-stop-signal', makeRecord({ ...baseStopRequest, killSignal: 'SIGINT' })],
+    ['record-drain-reason-empty', makeRecord(baseDrainRequest, { reason: '', causalProof: makeProofFixture({ ...baseDrainRequest, reason: '' }, exitedAt) })],
+    ['record-drain-reason-long', makeRecord(baseDrainRequest, { reason: 'r'.repeat(257), causalProof: makeProofFixture({ ...baseDrainRequest, reason: 'r'.repeat(257) }, exitedAt) })],
+    ['record-role-mismatch', { ...makeRecord(baseDrainRequest), role: 'room-worker' }],
+    ['ev-actionId-mismatch', makeRecord(baseDrainRequest, { actionId: 'other-action' })],
+    ['ev-operation-mismatch', makeRecord(baseDrainRequest, { operation: 'stopWorker' })],
+    ['ev-runId-mismatch', makeRecord(baseDrainRequest, { runId: 'other-run' })],
+    ['ev-sha-mismatch', makeRecord(baseDrainRequest, { deploymentSha: 'c'.repeat(40) })],
+    ['ev-replicaId-mismatch', makeRecord(baseDrainRequest, { replicaId: 'other-replica' })],
+    ['ev-instanceId-mismatch', makeRecord(baseDrainRequest, { instanceId: 'other-instance' })],
+    ['ev-targetController-false', makeRecord(baseDrainRequest, { targetController: false })],
+    ['ev-targetController-string', makeRecord(baseDrainRequest, { targetController: 'true' })],
+  ]
+  for (const [label, record] of invalidRecords) {
+    assert.equal(targetExitRequestFromRecord(record), null, `${label} request`)
+    assert.equal(hasTargetExitProof(record), false, `${label} proof`)
+  }
+
+  // Matching optional metadata fields must still pass.
+  const matched = makeRecord(baseDrainRequest, {
+    runId: RUN_ID,
+    deploymentSha: SHA,
+    replicaId: 'gateway-1',
+    instanceId: 'gateway-1-instance-1',
+  })
+  assert.deepEqual(targetExitRequestFromRecord(matched), baseDrainRequest)
+  assert.equal(hasTargetExitProof(matched), true)
 })
