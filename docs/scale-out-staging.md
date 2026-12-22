@@ -191,6 +191,28 @@ The target profile of `e2e/staging-load.mjs` requires explicit approval and runt
 - `gatewayOccupancyScorecard` in `e2e/staging/workload.mjs` checks sampled client-confirmed cross-gateway multiplayer rooms and peak room subscriptions against placement policy. Sustained occupancy is evaluated only from complete per-gateway telemetry covering every expected gateway and the warmup, paced, and recovery phases. Without that telemetry, sustained occupancy remains `unmeasured`; sampled checks alone cannot pass capacity acceptance.
 - `e2e/staging/preflight-runner.mjs` runs the standalone two-gateway preflight in a child process, injects synthetic credentials only through child environment variables, preserves the raw JSON output, and validates exit codes 0, 1, and 2 plus room ID, revision, exact A/B gateway identity, and gateway/cross-gateway status consistency. It does not operate the controller; pair it with lifecycle records and explicit gateway instance identities.
 
+### External target controller v2 causal-proof contract
+
+External target controller v2 support has not been implemented or measured yet. Passing checks against an in-repo loopback mock only prove probe and client contract logic. They do not prove compliance of an external staging controller.
+
+- `TARGET_LIFECYCLE_VERSION` remains `1` for `GET /control/v1/replicas`, request envelopes, and `replaceGateway` or `replaceWorker` responses. Only `drainGateway` and `stopWorker` exit responses use `schemaVersion: 2`.
+- Each v2 exit response includes `causalProof` with exact fields `schemaVersion` (`1`), `kind` (`'child-ipc-ack'`), `controllerEpoch`, `request`, `challengeId`, `acceptedSeq`, `acknowledgement`, `exitObservedSeq`, and `exitedAt`. The `acknowledgement` object has exact fields `seq`, `challengeId`, `controllerEpoch`, `runId`, `actionId`, `replicaId`, and `instanceId`.
+- `controllerEpoch` stays constant across actions for one controller process and rotates when that controller restarts.
+- Sequence numbers must be positive safe integers in strict order `acceptedSeq < acknowledgement.seq < exitObservedSeq`.
+- `exit.exitedAt`, `replica.exitedAt`, and `causalProof.exitedAt` must carry the exact same raw UTC ISO string. That timestamp must stay within `[-5000, +5000]` milliseconds of the request and response clock window (`TARGET_LIFECYCLE_WINDOW_SKEW_MS`).
+- Replaying an identical `actionId` and request returns HTTP `200` with `schemaVersion: 2` and the exact original `causalProof`. Replaying an `actionId` with different parameters returns HTTP `409`.
+- Requests targeting in-flight, stale, already-exited, or unacknowledged replicas return HTTP `409`.
+- `stopWorker` requests accept only `'SIGTERM'` or `'SIGKILL'` for `killSignal`. Observed `exit.signal` on responses still allows `SIGNAL_PATTERN`.
+- For non-mock processes, the controller must obtain live private challenge and acknowledgement evidence or runtime epoch evidence that a pre-action exit cannot satisfy.
+
+Run the conformance probe without passing the token as a CLI flag.
+
+```powershell
+node e2e/staging/target-controller-conformance.mjs --config probe.json --ca-file ca.pem --token-file controller.token --output conformance.json --require-all
+```
+
+If you omit `--token-file`, the probe reads `AIKP_CONTROLLER_TOKEN`. Omit `--ca-file` to use `config.caFile` or the system trust store. Exit `0` means `summary.overall` is `'passed'`. Exit `1` means at least one check failed or a required check was skipped. Exit `2` means arguments, config, endpoint, CA, or secret input failed validation.
+
 ### Local HTTPS/WSS placement fixture
 
 Run the single-machine placement rehearsal with a local Docker context, OpenSSL (or the default Git for Windows path; set `AIKP_OPENSSL` to override), Node 24, and installed dependencies:
