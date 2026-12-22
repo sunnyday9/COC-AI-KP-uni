@@ -36,8 +36,15 @@ function validateRequest(input) {
   }
 }
 
+const ACK_KEYS = ['type', ...CORRELATION_FIELDS]
+const isPlainObject = (value) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) &&
+  Object.getPrototypeOf(value) === Object.prototype
+
 function matchesAcknowledgement(message, expected) {
-  if (!message || typeof message !== 'object' || message.type !== 'lifecycle-causal-ack') return false
+  if (!isPlainObject(message) || message.type !== 'lifecycle-causal-ack') return false
+  const keys = Object.keys(message)
+  if (keys.length !== ACK_KEYS.length || !ACK_KEYS.every((field) => Object.hasOwn(message, field))) return false
   return CORRELATION_FIELDS.every((field) => message[field] === expected[field])
 }
 

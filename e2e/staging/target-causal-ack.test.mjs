@@ -62,6 +62,7 @@ const childSource = String.raw`
       const missing = acknowledgement(message)
       delete missing.controllerEpoch
       process.send(missing)
+      process.send({ ...acknowledgement(message), extra: 'unexpected' })
       return
     }
     process.send(acknowledgement(message))
