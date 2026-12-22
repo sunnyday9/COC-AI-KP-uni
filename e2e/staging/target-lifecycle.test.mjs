@@ -1100,7 +1100,19 @@ function startMockCausalChild(t) {
   const keeperUrl = new URL('./keeper.mjs', import.meta.url).href
   const script = `await import(${JSON.stringify(keeperUrl)}); process.send({ type: 'keeper:ready' }); setInterval(() => {}, 1000)`
   const env = { ...process.env, AIKP_SYNTHETIC_CHILD: '1', MOCK_AI: '1', AIKP_FIXTURE_SEED: '126', AIKP_TARGET_CAUSAL_ACK: '1' }
-  for (const key of ['AIKP_FAULT_TRANSPORT', 'AIKP_FAULT_RELAY_HOST', 'AIKP_FAULT_RELAY_PORT', 'AIKP_FAULT_RELAY_TOKEN', 'AIKP_FAULT_RELAY_CA_FILE']) {
+  for (const key of [
+    'AIKP_FAULT_TRANSPORT',
+    'AIKP_FAULT_RELAY_HOST',
+    'AIKP_FAULT_RELAY_PORT',
+    'AIKP_FAULT_RELAY_TOKEN',
+    'AIKP_FAULT_RELAY_CA_FILE',
+    'AIKP_RUN_ID',
+    'AIKP_ROLE',
+    'AIKP_REPLICA_ID',
+    'AIKP_INSTANCE_ID',
+    'AIKP_REVISION',
+    'ROOM_RUNTIME',
+  ]) {
     delete env[key]
   }
   const child = spawn(process.execPath, ['--import', import.meta.resolve('tsx'), '--input-type=module', '--eval', script], {
