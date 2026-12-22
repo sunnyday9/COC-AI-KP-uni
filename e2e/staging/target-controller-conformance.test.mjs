@@ -17,7 +17,6 @@ import {
 } from './target-controller-conformance.mjs'
 import {
   TARGET_LIFECYCLE_VERSION,
-  TARGET_LIFECYCLE_WINDOW_SKEW_MS,
   TargetLifecycleError,
   createTargetLifecycleBackend,
 } from './target-lifecycle.mjs'
@@ -239,26 +238,26 @@ async function startHttpsServer(t, handler) {
   }
 }
 
-async function startMockV2Controller(t, mode = 'compliant') {
+async function startMockV2Controller(t, mode = 'compliant', advanceClock = () => {}) {
   const remoteSkewMs = -25
   const opDelayMs = 20
   const startedAt = new Date(Date.now() - 5000).toISOString()
   const gwChild = startMockCausalChild(t)
   const rwLiveChild = startMockCausalChild(t)
-  const rwStaleChild = startMockCausalChild(t)
-  await Promise.all([gwChild.ready, rwLiveChild.ready, rwStaleChild.ready])
-  rwStaleChild.child.kill('SIGKILL')
-  await rwStaleChild.exited
+  const rwReplacementChild = startMockCausalChild(t)
+  await Promise.all([gwChild.ready, rwLiveChild.ready, rwReplacementChild.ready])
 
   const controllerEpoch = randomUUID()
   let seq = 0
   let stopEpochOverride = null
   const actions = new Map()
-  const replicas = [gatewayView(startedAt), workerView(0, startedAt), workerView(1, startedAt)]
+  const actionRequests = []
+  const replacement = { ...workerView(1, startedAt), instanceId: 'room-worker-1-instance-2' }
+  const replicas = [gatewayView(startedAt), workerView(0, startedAt), replacement]
   const children = new Map([
     ['gateway-1', gwChild],
     ['room-worker-0', rwLiveChild],
-    ['room-worker-1', rwStaleChild],
+    ['room-worker-1', rwReplacementChild],
   ])
 
   const server = await startHttpsServer(t, async (entry, res) => {
@@ -281,6 +280,7 @@ async function startMockV2Controller(t, mode = 'compliant') {
       return
     }
     const request = entry.json
+    actionRequests.push(request)
     const acceptedMs = Date.now()
     if (actions.has(request.actionId)) {
       const cached = actions.get(request.actionId)
@@ -301,12 +301,25 @@ async function startMockV2Controller(t, mode = 'compliant') {
         sendJson(res, mutated, 200)
         return
       }
-      sendJson(res, cached.body, cached.status)
+      if (mode === 'replay-inconsistent-instance') {
+        const mutated = structuredClone(cached.body)
+        mutated.replica.instanceId += '-different'
+        sendJson(res, mutated, 200)
+        return
+      }
+      sendJson(res, Object.fromEntries(Object.entries(cached.body).reverse()), cached.status)
       return
     }
 
     const index = replicas.findIndex((item) => item.replicaId === request.replicaId)
     const replica = replicas[index]
+    if (
+      (mode === 'stale-accepted' && replica?.replicaId === replacement.replicaId && request.instanceId !== replica.instanceId) ||
+      (mode === 'already-exited-accepted' && replica?.active === false && request.instanceId === replica.instanceId)
+    ) {
+      sendJson(res, { exit: { exited: true, exitedAt: new Date(acceptedMs + remoteSkewMs).toISOString() } }, 200)
+      return
+    }
     if (!replica || replica.role !== request.role || replica.instanceId !== request.instanceId || !replica.active) {
       sendJson(res, { code: 'REPLICA_CONFLICT' }, 409)
       return
@@ -327,46 +340,6 @@ async function startMockV2Controller(t, mode = 'compliant') {
       }
       actions.set(request.actionId, { request, status: 200, body })
       sendJson(res, body, 200)
-      return
-    }
-
-    const isStale = request.replicaId === 'room-worker-1'
-    if (isStale && mode === 'stale-accepted') {
-      const acceptedSeq = ++seq
-      const ackSeq = ++seq
-      const exitObservedSeq = ++seq
-      const exitedAt = new Date(acceptedMs + opDelayMs + remoteSkewMs).toISOString()
-      const challengeId = randomUUID()
-      const updated = { ...replica, active: false, ready: false, exitedAt, signal: request.killSignal ?? 'SIGTERM' }
-      replicas[index] = updated
-      sendJson(res, {
-        schemaVersion: 2,
-        runId: RUN_ID,
-        deploymentSha: SHA,
-        actionId: request.actionId,
-        operation: request.operation,
-        replica: updated,
-        exit: { exited: true, exitedAt, signal: updated.signal },
-        causalProof: {
-          schemaVersion: 1,
-          kind: 'child-ipc-ack',
-          controllerEpoch,
-          request,
-          challengeId,
-          acceptedSeq,
-          acknowledgement: {
-            seq: ackSeq,
-            challengeId,
-            controllerEpoch,
-            runId: RUN_ID,
-            actionId: request.actionId,
-            replicaId: request.replicaId,
-            instanceId: request.instanceId,
-          },
-          exitObservedSeq,
-          exitedAt,
-        },
-      }, 200)
       return
     }
 
@@ -395,6 +368,7 @@ async function startMockV2Controller(t, mode = 'compliant') {
       target.child.kill(request.killSignal ?? 'SIGTERM')
     }
     await target.exited
+    advanceClock(opDelayMs)
     const exitObservedSeq = ++seq
     const exitedAt = new Date(acceptedMs + opDelayMs + remoteSkewMs).toISOString()
     const updated = { ...replica, active: false, ready: false, exitedAt, signal: request.killSignal ?? 'SIGTERM' }
@@ -450,6 +424,7 @@ async function startMockV2Controller(t, mode = 'compliant') {
     origin: server.origin,
     controllerEpoch,
     startedAt,
+    actionRequests,
   }
 }
 
@@ -497,7 +472,8 @@ test('compliant v2 mock passes library probe and CLI without leaking token', asy
     t.skip('openssl is unavailable')
     return
   }
-  const libMock = await startMockV2Controller(t, 'compliant')
+  const libMock = await startMockV2Controller(t, 'compliant', (ms) => t.mock.timers.tick(ms))
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
   const report = await runTargetControllerConformance({
     endpoint: libMock.endpoint,
     token: TOKEN,
@@ -508,7 +484,7 @@ test('compliant v2 mock passes library probe and CLI without leaking token', asy
     timeoutMs: 5000,
     requireAll: true,
     ...baseTargets('lib-pass'),
-  })
+  }).finally(() => t.mock.timers.reset())
   assert.equal(report.schemaVersion, 1)
   assert.equal(report.scope, 'target-controller-v2-conformance')
   assert.equal(report.endpointOrigin, libMock.origin)
@@ -516,14 +492,19 @@ test('compliant v2 mock passes library probe and CLI without leaking token', asy
   assert.equal(report.summary.overall, 'passed')
   assert.equal(report.summary.failed, 0)
   assert.equal(report.summary.skipped, 0)
-  assert.equal(report.summary.passed, 8)
+  assert.equal(report.summary.passed, 9)
+  assert.equal(checkById(report, 'v2_stale_exit_rejected').httpStatus, 409)
+  assert.equal(checkById(report, 'v2_already_exited_rejected').httpStatus, 409)
+  const staleRequests = libMock.actionRequests.filter((request) => request.replicaId === 'room-worker-1')
+  assert.deepEqual(staleRequests.map((request) => request.instanceId), ['room-worker-1-instance-1'])
+  const stoppedRequests = libMock.actionRequests.filter((request) => request.replicaId === 'room-worker-0')
+  assert.equal(new Set(stoppedRequests.map((request) => request.actionId)).size, 2)
+  assert.ok(stoppedRequests.every((request) => request.instanceId === 'room-worker-0-instance-1'))
   assert.match(report.notice, /loopback mock verifies probe logic only/i)
   const drainCheck = checkById(report, 'v2_drain_causal_proof')
   const stopCheck = checkById(report, 'v2_stop_causal_proof')
-  assert.equal(typeof drainCheck.observedSkewMs, 'number')
-  assert.ok(drainCheck.observedSkewMs >= -TARGET_LIFECYCLE_WINDOW_SKEW_MS)
-  assert.ok(drainCheck.observedSkewMs <= TARGET_LIFECYCLE_WINDOW_SKEW_MS)
-  assert.equal(typeof stopCheck.observedSkewMs, 'number')
+  assert.equal(drainCheck.observedSkewMs, -5)
+  assert.equal(stopCheck.observedSkewMs, -5)
   assert.equal(JSON.stringify(report).includes(TOKEN), false)
 
   const cliMock = await startMockV2Controller(t, 'compliant')
@@ -644,6 +625,37 @@ test('mutated-replay mock fails v2_drain_replay_idempotent', async (t) => {
   assert.equal(checkById(report, 'v2_drain_replay_idempotent').code, 'REPLAY_PROOF_MUTATED')
 })
 
+test('a current instance ID is never sent as the stale fixture', async (t) => {
+  if (!tls) {
+    t.skip('openssl is unavailable')
+    return
+  }
+  const mock = await startMockV2Controller(t)
+  const targets = baseTargets('stale-current-id')
+  targets.staleStopTarget.instanceId = 'room-worker-1-instance-2'
+  const report = await runTargetControllerConformance({
+    endpoint: mock.endpoint, token: TOKEN, caPem: tls.caPem, runId: RUN_ID, deploymentSha: SHA,
+    startedAt: mock.startedAt, requireAll: true, ...targets,
+  })
+  assert.equal(checkById(report, 'inventory_v1').code, 'TARGET_INSTANCE_NOT_STALE')
+  assert.equal(mock.actionRequests.length, 0)
+})
+
+test('accepting a new action for the worker just stopped fails the already-exited check', async (t) => {
+  if (!tls) {
+    t.skip('openssl is unavailable')
+    return
+  }
+  const mock = await startMockV2Controller(t, 'already-exited-accepted')
+  const report = await runTargetControllerConformance({
+    endpoint: mock.endpoint, token: TOKEN, caPem: tls.caPem, runId: RUN_ID, deploymentSha: SHA,
+    startedAt: mock.startedAt, requireAll: true, ...baseTargets('already-exited'),
+  })
+  assert.equal(report.summary.overall, 'failed')
+  assert.equal(checkById(report, 'v2_already_exited_rejected').code, 'ALREADY_EXITED_ACCEPTED')
+  assert.equal(checkById(report, 'v2_stale_exit_rejected').httpStatus, 409)
+})
+
 test('conflict-returns-200 mock fails both replay conflict checks', async (t) => {
   if (!tls) {
     t.skip('openssl is unavailable')
@@ -662,6 +674,49 @@ test('conflict-returns-200 mock fails both replay conflict checks', async (t) =>
   assert.equal(report.summary.overall, 'failed')
   assert.equal(checkById(report, 'v2_drain_replay_conflict').code, 'CONFLICT_ACCEPTED')
   assert.equal(checkById(report, 'v2_stop_replay_conflict').code, 'CONFLICT_ACCEPTED')
+})
+
+test('an unchanged proof cannot justify a replay for a different replica instance', async (t) => {
+  if (!tls) {
+    t.skip('openssl is unavailable')
+    return
+  }
+  const mock = await startMockV2Controller(t, 'replay-inconsistent-instance')
+  const report = await runTargetControllerConformance({
+    endpoint: mock.endpoint,
+    token: TOKEN,
+    caPem: tls.caPem,
+    runId: RUN_ID,
+    deploymentSha: SHA,
+    startedAt: mock.startedAt,
+    requireAll: true,
+    ...baseTargets('replay-mismatch'),
+  })
+  assert.equal(report.summary.overall, 'failed')
+  for (const id of ['v2_drain_replay_idempotent', 'v2_stop_replay_idempotent']) {
+    assert.equal(checkById(report, id).code, 'REPLAY_ENVELOPE_MISMATCH')
+  }
+})
+
+test('inventory timeout bounds a response that is still arriving', async (t) => {
+  if (!tls) {
+    t.skip('openssl is unavailable')
+    return
+  }
+  const server = await startHttpsServer(t, (_, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.write('{')
+    const chunks = setInterval(() => res.write(' '), 25)
+    const end = setTimeout(() => res.end(JSON.stringify({
+      schemaVersion: 1, runId: RUN_ID, deploymentSha: SHA, replicas: [],
+    }).slice(1)), 900)
+    res.once('close', () => { clearInterval(chunks); clearTimeout(end) })
+  })
+  const report = await runTargetControllerConformance({
+    endpoint: server.endpoint, token: TOKEN, caPem: tls.caPem,
+    runId: RUN_ID, deploymentSha: SHA, timeoutMs: 400,
+  })
+  assert.equal(checkById(report, 'inventory_v1').code, 'REQUEST_TIMEOUT')
 })
 
 test('invalid causal proofs fail v2 exit checks', async (t) => {

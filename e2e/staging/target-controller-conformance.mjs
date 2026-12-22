@@ -7,7 +7,7 @@ import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import https from 'node:https'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { parseArgs } from 'node:util'
+import { isDeepStrictEqual, parseArgs } from 'node:util'
 import { LifecycleError, validateReplicaView } from './lifecycle.mjs'
 import { canonicalGatewayOrigin } from './placement.mjs'
 import { validTargetExitProof } from './target-causal-proof.mjs'
@@ -100,19 +100,6 @@ function isUtcIso(value) {
     UTC_PATTERN.test(value) &&
     Number.isFinite(Date.parse(value)) &&
     new Date(value).toISOString() === value
-  )
-}
-
-function canonicalJson(value) {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value)
-  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']'
-  return (
-    '{' +
-    Object.keys(value)
-      .sort()
-      .map((key) => JSON.stringify(key) + ':' + canonicalJson(value[key]))
-      .join(',') +
-    '}'
   )
 }
 
@@ -382,10 +369,9 @@ function validateReplicaEntry(raw, config, field, bounds) {
 }
 
 function mapTransportFailure(error) {
-  if (error?.code === 'ETIMEDOUT' || error?.code === 'ESOCKETTIMEDOUT' || error?.code === 'REQUEST_TIMEOUT') {
+  if (error?.code === 'ETIMEDOUT' || error?.code === 'ESOCKETTIMEDOUT') {
     return 'REQUEST_TIMEOUT'
   }
-  if (error?.code === 'RESPONSE_TOO_LARGE') return 'RESPONSE_TOO_LARGE'
   if (typeof error?.code === 'string' && TLS_ERROR_PATTERN.test(error.code)) return 'TLS_ERROR'
   return 'TRANSPORT_ERROR'
 }
@@ -393,9 +379,11 @@ function mapTransportFailure(error) {
 function requestJson(config, { method, pathSuffix, body }) {
   return new Promise((resolve) => {
     let settled = false
+    let timer
     const finish = (outcome) => {
       if (settled) return
       settled = true
+      clearTimeout(timer)
       resolve(outcome)
     }
     const payload = body === undefined ? null : JSON.stringify(body)
@@ -419,13 +407,12 @@ function requestJson(config, { method, pathSuffix, body }) {
         ...(config.caPem === undefined ? {} : { ca: config.caPem }),
         rejectUnauthorized: true,
         agent: false,
-        timeout: config.timeoutMs,
       },
       (res) => {
         const httpStatus = res.statusCode ?? null
         if (httpStatus !== 200) {
-          res.resume()
           finish({ ok: true, httpStatus, text: null })
+          res.destroy()
           return
         }
         const chunks = []
@@ -433,11 +420,8 @@ function requestJson(config, { method, pathSuffix, body }) {
         res.on('data', (chunk) => {
           total += chunk.length
           if (total > MAX_RESPONSE_BYTES) {
-            const error = new Error('response exceeded cap')
-            error.code = 'RESPONSE_TOO_LARGE'
-            res.destroy()
-            req.destroy(error)
             finish({ ok: false, errorCode: 'RESPONSE_TOO_LARGE', httpStatus })
+            res.destroy()
             return
           }
           chunks.push(chunk)
@@ -447,13 +431,11 @@ function requestJson(config, { method, pathSuffix, body }) {
         res.on('error', (error) => finish({ ok: false, errorCode: mapTransportFailure(error), httpStatus }))
       },
     )
-    req.on('timeout', () => {
-      const error = new Error('request timed out')
-      error.code = 'REQUEST_TIMEOUT'
-      req.destroy(error)
-      finish({ ok: false, errorCode: 'REQUEST_TIMEOUT', httpStatus: null })
-    })
     req.on('error', (error) => finish({ ok: false, errorCode: mapTransportFailure(error), httpStatus: null }))
+    timer = setTimeout(() => {
+      finish({ ok: false, errorCode: 'REQUEST_TIMEOUT', httpStatus: null })
+      req.destroy()
+    }, config.timeoutMs)
     if (payload !== null) req.write(payload)
     req.end()
   })
@@ -763,11 +745,11 @@ async function runInventoryCheck(config, state) {
     instanceIds.add(entry.view.instanceId)
   }
   const targetExpectations = [
-    ['drainTarget', config.drainTarget, ['gateway'], true],
-    ['stopTarget', config.stopTarget, WORKER_ROLES, true],
-    ['staleStopTarget', config.staleStopTarget, WORKER_ROLES, false],
+    ['drainTarget', config.drainTarget, ['gateway']],
+    ['stopTarget', config.stopTarget, WORKER_ROLES],
+    ['staleStopTarget', config.staleStopTarget, WORKER_ROLES],
   ]
-  for (const [name, target, roles, requireActive] of targetExpectations) {
+  for (const [name, target, roles] of targetExpectations) {
     if (!target) continue
     const found = replicasById.get(target.replicaId)
     if (!found) {
@@ -777,7 +759,15 @@ async function runInventoryCheck(config, state) {
         detail: `Configured ${name} was absent from inventory.`,
       })
     }
-    if (found.instanceId !== target.instanceId) {
+    const oldInstance = name === 'staleStopTarget'
+    if (oldInstance && instanceIds.has(target.instanceId)) {
+      return makeResult('inventory_v1', 'failed', 'TARGET_INSTANCE_NOT_STALE', {
+        field: 'staleStopTarget.instanceId',
+        httpStatus: 200,
+        detail: 'The previous worker instance must be absent from current inventory.',
+      })
+    }
+    if (!oldInstance && found.instanceId !== target.instanceId) {
       return makeResult('inventory_v1', 'failed', 'TARGET_INSTANCE_MISMATCH', {
         field: `${name}.instanceId`,
         httpStatus: 200,
@@ -791,11 +781,11 @@ async function runInventoryCheck(config, state) {
         detail: `Configured ${name} role is incompatible with this probe check.`,
       })
     }
-    if (requireActive && found.active !== true) {
+    if (found.active !== true) {
       return makeResult('inventory_v1', 'failed', 'TARGET_NOT_ACTIVE', {
         field: `${name}.active`,
         httpStatus: 200,
-        detail: `Configured live ${name} must be active in inventory.`,
+        detail: `The current replica for ${name} must be active in inventory.`,
       })
     }
   }
@@ -860,7 +850,7 @@ async function runV2ExitCheck(id, config, state, slot, buildRequest) {
       detail: 'controllerEpoch changed between v2 exit actions.',
     })
   }
-  state.proofs[slot] = { request, causalProof: validation.causalProof }
+  state.receipts[slot] = { request, body }
   return makeResult(id, 'passed', 'OK', {
     httpStatus: 200,
     observedSkewMs: validation.observedSkewMs,
@@ -869,7 +859,7 @@ async function runV2ExitCheck(id, config, state, slot, buildRequest) {
 }
 
 async function runReplayIdempotentCheck(id, config, state, slot) {
-  const saved = state.proofs[slot]
+  const saved = state.receipts[slot]
   if (!saved) {
     return makeResult(id, 'skipped', 'SKIPPED_PREREQUISITE_FAILED', {
       detail: `Skipped because ${slot} causal proof check did not pass.`,
@@ -916,35 +906,28 @@ async function runReplayIdempotentCheck(id, config, state, slot) {
       detail: 'Expected schemaVersion 2 on idempotent replay.',
     })
   }
-  if (canonicalJson(body.causalProof) !== canonicalJson(saved.causalProof)) {
+  if (!isDeepStrictEqual(body.causalProof, saved.body.causalProof)) {
     return makeResult(id, 'failed', 'REPLAY_PROOF_MUTATED', {
       field: 'response.causalProof',
       httpStatus: 200,
       detail: 'Replay altered causalProof relative to the original response.',
     })
   }
-  if (
-    body.exit?.exitedAt !== saved.causalProof.exitedAt ||
-    body.replica?.exitedAt !== saved.causalProof.exitedAt ||
-    body.runId !== saved.request.runId ||
-    body.deploymentSha !== saved.request.deploymentSha ||
-    body.actionId !== saved.request.actionId ||
-    body.operation !== saved.request.operation
-  ) {
+  if (!isDeepStrictEqual(body, saved.body)) {
     return makeResult(id, 'failed', 'REPLAY_ENVELOPE_MISMATCH', {
       field: 'response',
       httpStatus: 200,
-      detail: 'Replay envelope fields did not match the original response.',
+      detail: 'Replay response did not match the original exit receipt.',
     })
   }
   return makeResult(id, 'passed', 'OK', {
     httpStatus: 200,
-    detail: 'Idempotent replay returned canonical original causalProof.',
+    detail: 'Idempotent replay returned the original exit receipt and causalProof.',
   })
 }
 
 async function runReplayConflictCheck(id, config, state, slot, mutateRequest) {
-  const saved = state.proofs[slot]
+  const saved = state.receipts[slot]
   if (!saved) {
     return makeResult(id, 'skipped', 'SKIPPED_PREREQUISITE_FAILED', {
       detail: `Skipped because ${slot} causal proof check did not pass.`,
@@ -982,49 +965,57 @@ async function runReplayConflictCheck(id, config, state, slot, mutateRequest) {
   })
 }
 
-async function runStaleExitCheck(config, state) {
-  const target = config.staleStopTarget
-  if (!target) {
-    return makeResult('v2_stale_exit_rejected', 'skipped', 'SKIPPED_NOT_CONFIGURED', {
-      detail: 'staleStopTarget is not configured.',
-    })
-  }
-  if (!state.inventoryOk) {
-    return makeResult('v2_stale_exit_rejected', 'skipped', 'SKIPPED_INVENTORY_FAILED', {
-      detail: 'Skipped mutating action because inventory_v1 did not pass.',
-    })
-  }
-  const role = state.replicasById.get(target.replicaId)?.role ?? 'room-worker'
+async function checkStopConflict(config, id, request, acceptedCode) {
   const response = await requestJson(config, {
     method: 'POST',
     pathSuffix: TARGET_LIFECYCLE_PATHS.actions,
-    body: buildStopRequest(config, target, role),
+    body: request,
   })
   if (!response.ok) {
-    return makeResult('v2_stale_exit_rejected', 'failed', response.errorCode, {
+    return makeResult(id, 'failed', response.errorCode, {
       field: 'controller',
       httpStatus: response.httpStatus,
-      detail: 'Stale stop request failed.',
-    })
-  }
-  if (response.httpStatus === 200) {
-    return makeResult('v2_stale_exit_rejected', 'failed', 'STALE_EXIT_ACCEPTED', {
-      field: 'httpStatus',
-      httpStatus: 200,
-      detail: 'Controller accepted a stopWorker request for a stale replica with HTTP 200.',
+      detail: 'Stop request failed.',
     })
   }
   if (response.httpStatus !== 409) {
-    return makeResult('v2_stale_exit_rejected', 'failed', 'HTTP_STATUS_UNEXPECTED', {
+    return makeResult(id, 'failed', response.httpStatus === 200 ? acceptedCode : 'HTTP_STATUS_UNEXPECTED', {
       field: 'httpStatus',
       httpStatus: response.httpStatus,
-      detail: 'Expected HTTP 409 when rejecting a stale replica exit.',
+      detail: 'Expected HTTP 409 when stopping an old or exited instance.',
     })
   }
-  return makeResult('v2_stale_exit_rejected', 'passed', 'OK', {
+  return makeResult(id, 'passed', 'OK', {
     httpStatus: 409,
-    detail: 'Stale replica stop was rejected with HTTP 409.',
+    detail: 'Controller rejected the stop request with HTTP 409.',
   })
+}
+
+async function runStaleExitCheck(config, state) {
+  const id = 'v2_stale_exit_rejected'
+  const target = config.staleStopTarget
+  if (!target) {
+    return makeResult(id, 'skipped', 'SKIPPED_NOT_CONFIGURED', { detail: 'staleStopTarget is not configured.' })
+  }
+  if (!state.inventoryOk) {
+    return makeResult(id, 'skipped', 'SKIPPED_INVENTORY_FAILED', {
+      detail: 'Skipped mutating action because inventory_v1 did not pass.',
+    })
+  }
+  const role = state.replicasById.get(target.replicaId).role
+  return checkStopConflict(config, id, buildStopRequest(config, target, role), 'STALE_EXIT_ACCEPTED')
+}
+
+async function runAlreadyExitedCheck(config, state) {
+  const id = 'v2_already_exited_rejected'
+  const stopped = state.receipts.stopTarget
+  if (!stopped) {
+    return makeResult(id, 'skipped', 'SKIPPED_PREREQUISITE_FAILED', {
+      detail: 'Skipped because no successful v2 worker stop was observed.',
+    })
+  }
+  const request = { ...stopped.request, actionId: `conformance-exited-${randomUUID()}` }
+  return checkStopConflict(config, id, request, 'ALREADY_EXITED_ACCEPTED')
 }
 
 const CHECK_PLAN = [
@@ -1052,6 +1043,7 @@ const CHECK_PLAN = [
       ...req,
       killSignal: req.killSignal === 'SIGKILL' ? 'SIGTERM' : 'SIGKILL',
     })),
+  (config, state) => runAlreadyExitedCheck(config, state),
   (config, state) => runStaleExitCheck(config, state),
 ]
 
@@ -1061,7 +1053,7 @@ export async function runTargetControllerConformance(options) {
     inventoryOk: false,
     replicasById: new Map(),
     controllerEpoch: null,
-    proofs: { drainTarget: null, stopTarget: null },
+    receipts: { drainTarget: null, stopTarget: null },
   }
   const checks = []
   for (const step of CHECK_PLAN) {

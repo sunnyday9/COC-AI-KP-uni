@@ -197,21 +197,32 @@ External target controller v2 support has not been implemented or measured yet. 
 
 - `TARGET_LIFECYCLE_VERSION` remains `1` for `GET /control/v1/replicas`, request envelopes, and `replaceGateway` or `replaceWorker` responses. Only `drainGateway` and `stopWorker` exit responses use `schemaVersion: 2`.
 - Each v2 exit response includes `causalProof` with exact fields `schemaVersion` (`1`), `kind` (`'child-ipc-ack'`), `controllerEpoch`, `request`, `challengeId`, `acceptedSeq`, `acknowledgement`, `exitObservedSeq`, and `exitedAt`. The `acknowledgement` object has exact fields `seq`, `challengeId`, `controllerEpoch`, `runId`, `actionId`, `replicaId`, and `instanceId`.
+- The proof echoes the complete action request, including its parameters. The acknowledgement binds the same run, action, replica, instance, controller epoch, and one-time challenge. The controller reserves the exact instance for this action before sending the challenge.
 - `controllerEpoch` stays constant across actions for one controller process and rotates when that controller restarts.
 - Sequence numbers must be positive safe integers in strict order `acceptedSeq < acknowledgement.seq < exitObservedSeq`.
 - `exit.exitedAt`, `replica.exitedAt`, and `causalProof.exitedAt` must carry the exact same raw UTC ISO string. That timestamp must stay within `[-5000, +5000]` milliseconds of the request and response clock window (`TARGET_LIFECYCLE_WINDOW_SKEW_MS`).
-- Replaying an identical `actionId` and request returns HTTP `200` with `schemaVersion: 2` and the exact original `causalProof`. Replaying an `actionId` with different parameters returns HTTP `409`.
+- Replaying an identical `actionId` and request returns HTTP `200` with the original v2 exit receipt, including its replica, exit status, and `causalProof`. JSON object key order may change. Reusing an `actionId` with different parameters returns HTTP `409`. If the original receipt cannot be recovered after a restart, the controller must reject the replay.
 - Requests targeting in-flight, stale, already-exited, or unacknowledged replicas return HTTP `409`.
 - `stopWorker` requests accept only `'SIGTERM'` or `'SIGKILL'` for `killSignal`. Observed `exit.signal` on responses still allows `SIGNAL_PATTERN`.
 - For non-mock processes, the controller must obtain live private challenge and acknowledgement evidence or runtime epoch evidence that a pre-action exit cannot satisfy.
 
-Run the conformance probe without passing the token as a CLI flag.
+The probe drains a gateway and stops a worker. Use a dedicated disposable fixture deployment. In `probe.json`, set `endpoint` to the controller base URL (for example, `https://controller.staging.example.test/control`), `runId` and `deploymentSha` to the exact fixture deployment, and `replicaId` and `instanceId` for each of the following three distinct replicas.
+
+| Config entry | Fixture instance |
+|---|---|
+| `drainTarget` | A running gateway. Optional `reason` overrides the fixture drain reason. |
+| `stopTarget` | A running room or preparation worker. Optional `killSignal` defaults to `SIGTERM`. |
+| `staleStopTarget` | A separate room or preparation worker that has been replaced. Set `instanceId` to the previous instance, which must be absent from inventory while the replacement is active under the same `replicaId`. |
+
+The probe generates action IDs unless the config supplies them. It checks that the previous instance in `staleStopTarget` and a new action for the just-stopped `stopTarget` each get HTTP `409`. The operator provisions and cleans up the fixtures. Use `--require-all` for a full report and provide the token through a file or the environment.
 
 ```powershell
 node e2e/staging/target-controller-conformance.mjs --config probe.json --ca-file ca.pem --token-file controller.token --output conformance.json --require-all
 ```
 
-If you omit `--token-file`, the probe reads `AIKP_CONTROLLER_TOKEN`. Omit `--ca-file` to use `config.caFile` or the system trust store. Exit `0` means `summary.overall` is `'passed'`. Exit `1` means at least one check failed or a required check was skipped. Exit `2` means arguments, config, endpoint, CA, or secret input failed validation.
+If you omit `--token-file`, the probe reads `AIKP_CONTROLLER_TOKEN`. Omit `--ca-file` to use `config.caFile` or the system trust store. `timeoutMs` bounds each HTTPS request, including reception of its response. The report's `observedSkewMs` is the raw difference between remote `exitedAt` and the local request time. It includes transport and action time.
+
+Exit `0` means `summary.overall` is `'passed'`. With `--require-all`, every check must pass. Without it, the report can include skipped checks and still pass if a live v2 exit passes and no check fails. Exit `1` means the checks did not meet those conditions. Exit `2` means setup or report output failed.
 
 ### Local HTTPS/WSS placement fixture
 
