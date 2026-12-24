@@ -452,7 +452,7 @@ function buildActionRequest(operation, input, context, manifest) {
         typeof replica.replicaId !== 'string' || !ID_PATTERN.test(replica.replicaId) ||
         typeof replica.instanceId !== 'string' || !ID_PATTERN.test(replica.instanceId) ||
         !['room-worker', 'preparation-worker'].includes(replica.role) ||
-        typeof input.killSignal !== 'string' || !SIGNAL_PATTERN.test(input.killSignal)) {
+        typeof input.killSignal !== 'string' || !['SIGTERM', 'SIGKILL'].includes(input.killSignal)) {
       fail('TARGET_LIFECYCLE_REQUEST_INVALID')
     }
     return {
