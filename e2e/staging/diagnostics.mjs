@@ -422,7 +422,9 @@ function timelineMonotonicAround(records, target, targetAtMs) {
   return true
 }
 
-function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, record, evidence) {
+function hasWorkerFailoverBracket(
+  close, closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, record, evidence, localCausal = null,
+) {
   if (close.intent !== 'worker_stop') return false
   if (close.clientId === undefined || close.connectionId === undefined) return false
   if (close.replicaId === undefined || close.instanceId === undefined || close.revision === undefined) return false
@@ -478,24 +480,43 @@ function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, exitedAtMs, a
   const startedAtMs = parseEventTime(start.at)
   const endedAtMs = parseEventTime(end.at)
   if (startedAtMs === null || endedAtMs === null) return false
-  if (startedAtMs < requestedAtMs || startedAtMs > closeAtMs || endedAtMs < closeAtMs) return false
-  if (endedAtMs > exitedAtMs + WORKER_FAILOVER_MAX_MS) return false
-  let sawRequested = false
-  for (const actionEvent of actionEvents) {
-    if (actionEvent.event !== 'worker_stop_requested') continue
-    if (actionEvent.initiator !== 'harness' || actionEvent.intent !== 'worker_stop') return false
-    if (actionEvent.replicaId !== record.replicaId ||
-        actionEvent.instanceId !== record.previousInstanceId ||
-        actionEvent.role !== record.role) {
+  if (localCausal !== null) {
+    if (start.seq <= localCausal.completed.seq || startedAtMs < localCausal.completedAtMs ||
+        startedAtMs > closeAtMs || endedAtMs < closeAtMs) {
       return false
     }
-    if (actionEvent.revision !== undefined && actionEvent.revision !== record.previousRevision) return false
-    sawRequested = true
-    const reqTimeMs = parseEventTime(actionEvent.at)
-    if (reqTimeMs === null || startedAtMs < reqTimeMs) return false
-    if (Number.isSafeInteger(actionEvent.seq) && start.seq <= actionEvent.seq) return false
+    if (Number.isFinite(localCausal.completed.sinceStartMs) && Number.isFinite(start.sinceStartMs) &&
+        localCausal.completed.sinceStartMs > start.sinceStartMs) {
+      return false
+    }
+    if (endedAtMs > localCausal.completedAtMs + WORKER_FAILOVER_MAX_MS) return false
+    if (end.event === 'reconnect_completed' &&
+        (end.replicaId === undefined || end.instanceId === undefined ||
+         end.revision !== close.revision ||
+         end.replicaId === record.replicaId ||
+         end.instanceId === record.previousInstanceId)) {
+      return false
+    }
+  } else {
+    if (startedAtMs < requestedAtMs || startedAtMs > closeAtMs || endedAtMs < closeAtMs) return false
+    if (endedAtMs > exitedAtMs + WORKER_FAILOVER_MAX_MS) return false
+    let sawRequested = false
+    for (const actionEvent of actionEvents) {
+      if (actionEvent.event !== 'worker_stop_requested') continue
+      if (actionEvent.initiator !== 'harness' || actionEvent.intent !== 'worker_stop') return false
+      if (actionEvent.replicaId !== record.replicaId ||
+          actionEvent.instanceId !== record.previousInstanceId ||
+          actionEvent.role !== record.role) {
+        return false
+      }
+      if (actionEvent.revision !== undefined && actionEvent.revision !== record.previousRevision) return false
+      sawRequested = true
+      const reqTimeMs = parseEventTime(actionEvent.at)
+      if (reqTimeMs === null || startedAtMs < reqTimeMs) return false
+      if (Number.isSafeInteger(actionEvent.seq) && start.seq <= actionEvent.seq) return false
+    }
+    if (!sawRequested) return false
   }
-  if (!sawRequested) return false
   if (!timelineMonotonicAround(records, start, startedAtMs) ||
       !timelineMonotonicAround(records, close, closeAtMs) ||
       !timelineMonotonicAround(records, end, endedAtMs)) {
@@ -504,12 +525,92 @@ function hasWorkerFailoverBracket(close, closeAtMs, requestedAtMs, exitedAtMs, a
   return true
 }
 
-function verifyCausalTimeOrder(event, record, actionId, evidence, classification) {
-  // An IPC witness orders acceptance and remote exit; it does not order an
-  // independently observed client close across clocks. Leave it unattributed
-  // until the timeline supplies a cross-host causal bracket.
-  if (record.evidence?.causalProof !== undefined) {
+function matchesWorkerStopActionEvent(candidate, record) {
+  return candidate.initiator === 'harness' && candidate.intent === 'worker_stop' &&
+    candidate.replicaId === record.replicaId &&
+    candidate.instanceId === record.previousInstanceId &&
+    candidate.role === record.role &&
+    candidate.revision === record.previousRevision &&
+    Number.isSafeInteger(candidate.seq) &&
+    isUtcIso(candidate.at)
+}
+
+function verifyWorkerStopCausalProof(event, record, actionId, evidence) {
+  // Attribute strictly on the generator-local causal sequence and never
+  // compare remote exitedAt against local event timestamps.
+  if (!isUtcIso(event.at) || parseEventTime(event.at) === null) {
     return { ok: false, reason: 'causal_time_order_mismatch' }
+  }
+  const closeEvents = evidence.timelineRecords.filter((candidate) =>
+    candidate.event === 'client_closed' && candidate.actionId === actionId)
+  if (event.event === 'client_closed' && !closeEvents.includes(event)) closeEvents.push(event)
+  if (closeEvents.length === 0) return { ok: false, reason: 'causal_time_order_mismatch' }
+  const connections = new Set()
+  const closeTimes = []
+  for (const close of closeEvents) {
+    if (close.connectionId !== undefined) {
+      if (connections.has(close.connectionId)) return { ok: false, reason: 'ambiguous' }
+      connections.add(close.connectionId)
+    }
+    if (hasCompetingClientClosed(evidence, close)) return { ok: false, reason: 'ambiguous' }
+    const closeAtMs = parseEventTime(close.at)
+    if (!isUtcIso(close.at) || closeAtMs === null ||
+        close.initiator !== 'harness' || close.intent !== 'worker_stop' ||
+        close.replicaId === record.replicaId || close.instanceId === record.previousInstanceId ||
+        (close.role !== undefined && close.role !== 'gateway')) {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+    closeTimes.push(closeAtMs)
+  }
+  const actionEvents = evidence.timelineRecords.filter((candidate) =>
+    candidate.actionId === actionId &&
+    (candidate.event === 'worker_stop_requested' || candidate.event === 'worker_stop_completed'))
+  const requestedEvents = actionEvents.filter((candidate) => candidate.event === 'worker_stop_requested')
+  const completedEvents = actionEvents.filter((candidate) => candidate.event === 'worker_stop_completed')
+  if (requestedEvents.length !== 1 || completedEvents.length !== 1) {
+    return { ok: false, reason: 'causal_time_order_mismatch' }
+  }
+  const requested = requestedEvents[0]
+  const completed = completedEvents[0]
+  if (!matchesWorkerStopActionEvent(requested, record) || !matchesWorkerStopActionEvent(completed, record)) {
+    return { ok: false, reason: 'causal_time_order_mismatch' }
+  }
+  const requestedAtMs = parseEventTime(requested.at)
+  const completedAtMs = parseEventTime(completed.at)
+  if (requestedAtMs === null || completedAtMs === null ||
+      requested.seq >= completed.seq || requestedAtMs > completedAtMs) {
+    return { ok: false, reason: 'causal_time_order_mismatch' }
+  }
+  if (Number.isFinite(requested.sinceStartMs) && Number.isFinite(completed.sinceStartMs) &&
+      requested.sinceStartMs > completed.sinceStartMs) {
+    return { ok: false, reason: 'causal_time_order_mismatch' }
+  }
+  if (!timelineMonotonicAround(evidence.timelineRecords, requested, requestedAtMs) ||
+      !timelineMonotonicAround(evidence.timelineRecords, completed, completedAtMs)) {
+    return { ok: false, reason: 'causal_time_order_mismatch' }
+  }
+  if (record.evidence.observedCompletedAt !== undefined) {
+    const observedCompletedAtMs = parseEventTime(record.evidence.observedCompletedAt)
+    if (!isUtcIso(record.evidence.observedCompletedAt) || observedCompletedAtMs === null ||
+        completedAtMs > observedCompletedAtMs) {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+  }
+  const localCausal = { completed, completedAtMs }
+  for (let i = 0; i < closeEvents.length; i++) {
+    if (!hasWorkerFailoverBracket(closeEvents[i], closeTimes[i], requestedAtMs, null, actionId, actionEvents, record, evidence, localCausal)) {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+  }
+  return { ok: true }
+}
+
+function verifyCausalTimeOrder(event, record, actionId, evidence, classification) {
+  if (record.evidence?.causalProof !== undefined) {
+    if (classification !== 'worker_stop') {
+      return { ok: false, reason: 'causal_time_order_mismatch' }
+    }
+    return verifyWorkerStopCausalProof(event, record, actionId, evidence)
   }
   const requestedAtMs = parseEventTime(record.requestedAt)
   const exitedAtMs = parseEventTime(record.exitedAt)

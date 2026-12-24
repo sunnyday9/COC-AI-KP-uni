@@ -205,6 +205,7 @@ External target controller v2 support has not been implemented or measured yet. 
 - Requests targeting in-flight, stale, already-exited, or unacknowledged replicas return HTTP `409`.
 - `stopWorker` requests accept only `'SIGTERM'` or `'SIGKILL'` for `killSignal`. Observed `exit.signal` on responses still allows `SIGNAL_PATTERN`.
 - For non-mock processes, the controller must obtain live private challenge and acknowledgement evidence or runtime epoch evidence that a pre-action exit cannot satisfy.
+- In `e2e/staging/diagnostics.mjs`, `worker_stop` with a validated v2 `causalProof` attributes from the generator-local causal sequence (`worker_stop_requested`, `worker_stop_completed`, `reconnect_started`, `client_closed`, and `reconnect_completed` or `reconnect_failed`, plus `worker_stop_completed.at <= observedCompletedAt` when present). It supports cross-gateway failover connections, preserves remote `exitedAt` verbatim, and never compares remote `exitedAt` against local timestamps. `gateway_drain` with v2 `causalProof` stays fail-closed as `unclassified` (`causal_time_order_mismatch`).
 
 The probe drains a gateway and stops a worker. Use a dedicated disposable fixture deployment. In `probe.json`, set `endpoint` to the controller base URL (for example, `https://controller.staging.example.test/control`), `runId` and `deploymentSha` to the exact fixture deployment, and `replicaId` and `instanceId` for each of the following three distinct replicas.
 

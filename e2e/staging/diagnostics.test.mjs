@@ -1934,12 +1934,30 @@ test('v2 worker_stop causal proof attributes across skew, missing calibration, c
 
   const byInstanceFx = v2WorkerStopFixture({ skewMs: -200, includeObservedCompletedAt: false })
   const byInstanceEvents = causalTimeline(byInstanceFx.entries)
-  const byInstance = classifyClientClosed(
-    { replicaId: byInstanceFx.record.replicaId, instanceId: byInstanceFx.record.previousInstanceId, actionId: byInstanceFx.record.actionId },
+  const byAction = classifyClientClosed(
+    { actionId: byInstanceFx.record.actionId },
     { timeline: byInstanceEvents.timeline.list(), lifecycleEvents: [byInstanceFx.record], runId: RUN, deploymentSha: SHA },
   )
-  assert.equal(byInstance.classification, 'worker_stop')
-  assert.equal(byInstance.matchedBy, 'instance_id')
+  assert.equal(byAction.classification, 'worker_stop')
+  assert.equal(byAction.matchedBy, 'action_id')
+  const byConnection = classifyClientClosed(
+    { connectionId: 'conn-old' },
+    { timeline: byInstanceEvents.timeline.list(), lifecycleEvents: [byInstanceFx.record], runId: RUN, deploymentSha: SHA },
+  )
+  assert.equal(byConnection.classification, 'worker_stop')
+  assert.equal(byConnection.matchedBy, 'connection_id')
+  const byGatewayInstance = classifyClientClosed(
+    { replicaId: byInstanceFx.startGw.replicaId, instanceId: byInstanceFx.startGw.instanceId },
+    { timeline: byInstanceEvents.timeline.list(), lifecycleEvents: [byInstanceFx.record], runId: RUN, deploymentSha: SHA },
+  )
+  assert.equal(byGatewayInstance.classification, 'worker_stop')
+  assert.equal(byGatewayInstance.matchedBy, 'instance_id')
+  const byWorkerInstance = classifyClientClosed(
+    { replicaId: byInstanceFx.record.replicaId, instanceId: byInstanceFx.record.previousInstanceId },
+    { timeline: byInstanceEvents.timeline.list(), lifecycleEvents: [byInstanceFx.record], runId: RUN, deploymentSha: SHA },
+  )
+  assert.equal(byWorkerInstance.classification, 'unclassified')
+  assert.equal(byWorkerInstance.reason, 'ambiguous')
 })
 
 test('v2 worker_stop causal proof fails closed on invalid identity, unrelated closes, bad brackets, late completion, and gateway_drain', () => {
