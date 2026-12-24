@@ -705,7 +705,10 @@ function verifyCausalTimeOrder(event, record, actionId, evidence, classification
       (classification === 'gateway_drain' &&
         hasGatewayDrainPostExitBracket(closeEvents[i], closeAtMs, requestedAtMs, exitedAtMs, observedCompletedAtMs, actionId, actionEvents, record, evidence))
     )
-    if (closeAtMs < requestedAtMs || (closeAtMs > exitedAtMs && !postExitBracketed)) {
+    const requiresPostExitBracket = classification === 'gateway_drain'
+      ? isPostExit
+      : closeAtMs > exitedAtMs
+    if (closeAtMs < requestedAtMs || (requiresPostExitBracket && !postExitBracketed)) {
       return { ok: false, reason: 'causal_time_order_mismatch' }
     }
     if (!postExitBracketed) {

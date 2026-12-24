@@ -2305,4 +2305,33 @@ test('non-causalProof gateway_drain post-exit bracket fails closed on invalid br
   ], 'ambiguous')
   assertUnclassified('reconnect exceeds 60s window after gateway_drain_completed', (fx) => fx.entries.map((e) =>
     e.key === 'rcEnd' ? { ...e, atMs: fx.baseMs + 571 + 60_001 } : e))
+
+  // targetController without causalProof: observedCompletedAt <= close <= exitedAt must still require a bracket.
+  const skewUnbracketedCases = [
+    ['same-ms tie without bracket (exitedAt +700ms)', { exitedAtOffsetMs: 700, completedAtOffsetMs: 600, observedCompletedAtOffsetMs: 600, targetController: true }, 600],
+    ['positive-skew tie without bracket (exitedAt +2245ms)', { exitedAtOffsetMs: 2245, completedAtOffsetMs: 245, observedCompletedAtOffsetMs: 245, targetController: true }, 245],
+    ['between observedCompletedAt and exitedAt without bracket', { exitedAtOffsetMs: 2245, completedAtOffsetMs: 600, observedCompletedAtOffsetMs: 600, targetController: true }, 650],
+  ]
+  for (const [label, opts, closeOffsetMs] of skewUnbracketedCases) {
+    assertUnclassified(label, (fx) => [
+      fx.entries[0],
+      fx.entries[1],
+      { ...fx.entries[3], atMs: fx.baseMs + closeOffsetMs },
+    ], 'causal_time_order_mismatch', opts)
+  }
+
+  // Same-ms tie with a valid post-completion reconnect bracket must still classify as gateway_drain.
+  const tieBracketed = nonCausalDrainFixture({
+    exitedAtOffsetMs: 700, completedAtOffsetMs: 600, observedCompletedAtOffsetMs: 600, targetController: true,
+  })
+  const tieEvents = causalTimeline(tieBracketed.entries.map((entry) =>
+    entry.key === 'rcStart' ? { ...entry, atMs: tieBracketed.baseMs + 600 }
+      : entry.key === 'close' ? { ...entry, atMs: tieBracketed.baseMs + 600 }
+        : entry.key === 'rcEnd' ? { ...entry, atMs: tieBracketed.baseMs + 610 } : entry))
+  assert.equal(
+    classifyClientClosed({ timelineId: tieEvents.byKey.close.timelineId }, {
+      timeline: tieEvents.timeline.list(), lifecycleEvents: [tieBracketed.record], ...scope,
+    }).classification,
+    'gateway_drain',
+  )
 })
