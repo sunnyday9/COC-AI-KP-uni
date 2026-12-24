@@ -424,13 +424,14 @@ function timelineMonotonicAround(records, target, targetAtMs) {
 
 function hasWorkerFailoverBracket(
   close, closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, record, evidence, localCausal = null,
+  intent = 'worker_stop',
 ) {
-  if (close.intent !== 'worker_stop') return false
+  if (close.intent !== intent) return false
   if (close.clientId === undefined || close.connectionId === undefined) return false
   if (close.replicaId === undefined || close.instanceId === undefined || close.revision === undefined) return false
   const records = evidence.timelineRecords
   const starts = records.filter((candidate) =>
-    candidate.event === 'reconnect_started' && candidate.intent === 'worker_stop' &&
+    candidate.event === 'reconnect_started' && candidate.intent === intent &&
     candidate.actionId === actionId && candidate.clientId === close.clientId &&
     candidate.connectionId === close.connectionId && typeof candidate.requestId === 'string')
   if (starts.length !== 1) return false
@@ -450,7 +451,7 @@ function hasWorkerFailoverBracket(
     return false
   }
   const ends = records.filter((candidate) =>
-    isReconnectTerminal(candidate) && candidate.intent === 'worker_stop' &&
+    isReconnectTerminal(candidate) && candidate.intent === intent &&
     candidate.actionId === actionId && candidate.clientId === close.clientId &&
     candidate.requestId === start.requestId)
   if (ends.length !== 1) return false
@@ -525,14 +526,53 @@ function hasWorkerFailoverBracket(
   return true
 }
 
-function matchesWorkerStopActionEvent(candidate, record) {
-  return candidate.initiator === 'harness' && candidate.intent === 'worker_stop' &&
+function matchesLifecycleActionEvent(candidate, record, intent) {
+  return candidate.initiator === 'harness' && candidate.intent === intent &&
     candidate.replicaId === record.replicaId &&
     candidate.instanceId === record.previousInstanceId &&
     candidate.role === record.role &&
     candidate.revision === record.previousRevision &&
     Number.isSafeInteger(candidate.seq) &&
     isUtcIso(candidate.at)
+}
+
+function hasGatewayDrainPostExitBracket(
+  close, closeAtMs, requestedAtMs, exitedAtMs, observedCompletedAtMs, actionId, actionEvents, record, evidence,
+) {
+  if (!isUtcIso(close.at) || close.initiator !== 'harness' || close.intent !== 'gateway_drain' ||
+      close.replicaId !== record.replicaId || close.instanceId !== record.previousInstanceId ||
+      close.revision !== record.previousRevision || (close.role !== undefined && close.role !== 'gateway')) {
+    return false
+  }
+  const requestedEvents = actionEvents.filter((candidate) => candidate.event === 'gateway_drain_requested')
+  const completedEvents = actionEvents.filter((candidate) => candidate.event === 'gateway_drain_completed')
+  if (requestedEvents.length !== 1 || completedEvents.length !== 1) return false
+  const requested = requestedEvents[0]
+  const completed = completedEvents[0]
+  if (!matchesLifecycleActionEvent(requested, record, 'gateway_drain') ||
+      !matchesLifecycleActionEvent(completed, record, 'gateway_drain')) {
+    return false
+  }
+  const reqTimeMs = parseEventTime(requested.at)
+  const completedAtMs = parseEventTime(completed.at)
+  const completionUpperBoundMs = observedCompletedAtMs ?? exitedAtMs
+  if (reqTimeMs === null || completedAtMs === null ||
+      reqTimeMs < requestedAtMs || requested.seq >= completed.seq ||
+      reqTimeMs > completedAtMs || completedAtMs > completionUpperBoundMs) {
+    return false
+  }
+  if (Number.isFinite(requested.sinceStartMs) && Number.isFinite(completed.sinceStartMs) &&
+      requested.sinceStartMs > completed.sinceStartMs) {
+    return false
+  }
+  if (!timelineMonotonicAround(evidence.timelineRecords, requested, reqTimeMs) ||
+      !timelineMonotonicAround(evidence.timelineRecords, completed, completedAtMs)) {
+    return false
+  }
+  return hasWorkerFailoverBracket(
+    close, closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, record, evidence,
+    { completed, completedAtMs }, 'gateway_drain',
+  )
 }
 
 function verifyWorkerStopCausalProof(event, record, actionId, evidence) {
@@ -572,7 +612,8 @@ function verifyWorkerStopCausalProof(event, record, actionId, evidence) {
   }
   const requested = requestedEvents[0]
   const completed = completedEvents[0]
-  if (!matchesWorkerStopActionEvent(requested, record) || !matchesWorkerStopActionEvent(completed, record)) {
+  if (!matchesLifecycleActionEvent(requested, record, 'worker_stop') ||
+      !matchesLifecycleActionEvent(completed, record, 'worker_stop')) {
     return { ok: false, reason: 'causal_time_order_mismatch' }
   }
   const requestedAtMs = parseEventTime(requested.at)
@@ -657,9 +698,13 @@ function verifyCausalTimeOrder(event, record, actionId, evidence, classification
   let latestInWindowCloseMs = null
   for (let i = 0; i < closeEvents.length; i++) {
     const closeAtMs = closeTimes[i]
-    const postExitBracketed = classification === 'worker_stop' &&
-      (closeAtMs > exitedAtMs || (observedCompletedAtMs !== null && closeAtMs >= observedCompletedAtMs)) &&
-      hasWorkerFailoverBracket(closeEvents[i], closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, record, evidence)
+    const isPostExit = closeAtMs > exitedAtMs || (observedCompletedAtMs !== null && closeAtMs >= observedCompletedAtMs)
+    const postExitBracketed = isPostExit && (
+      (classification === 'worker_stop' &&
+        hasWorkerFailoverBracket(closeEvents[i], closeAtMs, requestedAtMs, exitedAtMs, actionId, actionEvents, record, evidence)) ||
+      (classification === 'gateway_drain' &&
+        hasGatewayDrainPostExitBracket(closeEvents[i], closeAtMs, requestedAtMs, exitedAtMs, observedCompletedAtMs, actionId, actionEvents, record, evidence))
+    )
     if (closeAtMs < requestedAtMs || (closeAtMs > exitedAtMs && !postExitBracketed)) {
       return { ok: false, reason: 'causal_time_order_mismatch' }
     }
