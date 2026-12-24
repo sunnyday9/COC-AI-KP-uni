@@ -1200,7 +1200,7 @@ test('finding #7 classifies a unique legal client_closed across all selectors', 
   assert.equal(scorecardAttribution(report.diagnostics).status, 'passed')
 })
 
-test('worker_stop accepts a close bracketed by post-exit failover reconnect and rejects unbracketed or drain post-exit closes', () => {
+test('worker_stop accepts a close bracketed by post-exit failover reconnect and accepts bracketed non-causalProof drain post-exit closes', () => {
   const scope = { runId: RUN, deploymentSha: SHA }
   const stopIdentity = {
     actionId: 'stop-room-worker-0-8', replicaId: 'room-worker-0',
@@ -1362,16 +1362,17 @@ test('worker_stop accepts a close bracketed by post-exit failover reconnect and 
       key: 'rcEnd', atMs: baseMs + 500,
       input: {
         phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'gateway_drain',
-        ...drainIdentity, requestId: 'reconnect-c1-1', connectionId: 'conn-2', clientId: 1,
+        actionId: 'drain-1', replicaId: 'gateway-1', instanceId: 'gateway-1:live', revision: SHA,
+        requestId: 'reconnect-c1-1', connectionId: 'conn-2', clientId: 1,
       },
     },
   ])
-  const rejectedDrain = classifyClientClosed(
+  const acceptedDrain = classifyClientClosed(
     { timelineId: drainPostExit.byKey.close.timelineId },
     { timeline: drainPostExit.timeline.list(), lifecycleEvents: [drainRecord], ...scope },
   )
-  assert.equal(rejectedDrain.classification, 'unclassified')
-  assert.equal(rejectedDrain.reason, 'causal_time_order_mismatch')
+  assert.equal(acceptedDrain.classification, 'gateway_drain')
+  assert.equal(acceptedDrain.actionId, 'drain-1')
 })
 
 test('worker_stop failover bracket enforces initiator, seq order, timestamp bounds, uniqueness, correlation, and post-exit scope', () => {
@@ -2113,4 +2114,195 @@ test('v2 worker_stop causal proof fails closed on invalid identity, unrelated cl
   ], drainRecord)
   assert.equal(drainResult.classification, 'unclassified')
   assert.equal(drainResult.reason, 'causal_time_order_mismatch')
+})
+
+function nonCausalDrainFixture({
+  actionId = 'drain-n2',
+  requestedAtOffsetMs = 0,
+  exitedAtOffsetMs = 571,
+  completedAtOffsetMs = 571,
+  observedCompletedAtOffsetMs = undefined,
+  targetController = false,
+  terminalEvent = 'reconnect_completed',
+} = {}) {
+  const baseMs = Date.parse('2026-12-24T13:05:30.438Z')
+  const at = (ms) => new Date(baseMs + ms).toISOString()
+  const drainIdentity = { actionId, replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA }
+  const survivorIdentity = { actionId, replicaId: 'gateway-1', instanceId: 'gateway-1:live', revision: SHA }
+  const evidence = {
+    exitedObserved: true,
+    ...(targetController ? { targetController: true } : { local: true }),
+    ...(observedCompletedAtOffsetMs !== undefined ? { observedCompletedAt: at(observedCompletedAtOffsetMs) } : {}),
+  }
+  const record = operation({
+    actionId, operation: 'drainGateway', role: 'gateway',
+    replicaId: 'gateway-0', previousInstanceId: 'gateway-0:old', previousRevision: SHA,
+    requestedAt: at(requestedAtOffsetMs), exitedAt: at(exitedAtOffsetMs), outcome: 'exited', evidence,
+  })
+  const terminalInput = terminalEvent === 'reconnect_completed'
+    ? { phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'gateway_drain', ...survivorIdentity, requestId: 'rc-n2-1', connectionId: 'conn-new-1', clientId: 13 }
+    : { phase: 'paced', event: 'reconnect_failed', initiator: 'harness', intent: 'gateway_drain', actionId, requestId: 'rc-n2-1', clientId: 13, code: 'join_timeout' }
+  const entries = [
+    { key: 'requested', atMs: baseMs + 2, input: { phase: 'paced', event: 'gateway_drain_requested', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, role: 'gateway' } },
+    { key: 'completed', atMs: baseMs + completedAtOffsetMs, input: { phase: 'paced', event: 'gateway_drain_completed', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, role: 'gateway' } },
+    { key: 'rcStart', atMs: baseMs + 572, input: { phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, requestId: 'rc-n2-1', connectionId: 'conn-13', clientId: 13 } },
+    { key: 'close', atMs: baseMs + 573, input: { phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, connectionId: 'conn-13', clientId: 13 } },
+    { key: 'rcEnd', atMs: baseMs + 580, input: terminalInput },
+  ]
+  return { baseMs, at, drainIdentity, survivorIdentity, record, entries }
+}
+
+test('non-causalProof gateway_drain accepts run-1 post-exit reconnect bracket and preserves attempt-3 FIN-before-exit behavior', () => {
+  const scope = { runId: RUN, deploymentSha: SHA }
+
+  // run-1 shape: exit before FIN, single client with reconnect_completed and reconnect_failed.
+  for (const terminalEvent of ['reconnect_completed', 'reconnect_failed']) {
+    const fx = nonCausalDrainFixture({ terminalEvent })
+    const events = causalTimeline(fx.entries)
+    const result = classifyClientClosed({ timelineId: events.byKey.close.timelineId }, {
+      timeline: events.timeline.list(), lifecycleEvents: [fx.record], ...scope,
+    })
+    assert.equal(result.classification, 'gateway_drain', terminalEvent)
+    assert.equal(result.actionId, fx.record.actionId, terminalEvent)
+  }
+
+  // run-1 shape with multiple clients closed 2-10 ms after exitedAt passes attributionGate.
+  const baseMs = Date.parse('2026-12-24T13:05:30.438Z')
+  const actionId = 'drain-n2-multi'
+  const drainId = { actionId, replicaId: 'gateway-0', instanceId: 'gateway-0:old', revision: SHA }
+  const survivorId = { actionId, replicaId: 'gateway-1', instanceId: 'gateway-1:live', revision: SHA }
+  const multiRecord = operation({
+    actionId, operation: 'drainGateway', role: 'gateway',
+    replicaId: 'gateway-0', previousInstanceId: 'gateway-0:old', previousRevision: SHA,
+    requestedAt: new Date(baseMs).toISOString(),
+    exitedAt: new Date(baseMs + 571).toISOString(),
+    outcome: 'exited', evidence: { exitedObserved: true, local: true },
+  })
+  const multiEvents = causalTimeline([
+    { key: 'req', atMs: baseMs + 2, input: { phase: 'paced', event: 'gateway_drain_requested', initiator: 'harness', intent: 'gateway_drain', ...drainId, role: 'gateway' } },
+    { key: 'comp', atMs: baseMs + 571, input: { phase: 'paced', event: 'gateway_drain_completed', initiator: 'harness', intent: 'gateway_drain', ...drainId, role: 'gateway' } },
+    { key: 's1', atMs: baseMs + 572, input: { phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'gateway_drain', ...drainId, requestId: 'rc-m1', connectionId: 'conn-13', clientId: 13 } },
+    { key: 'c1', atMs: baseMs + 573, input: { phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain', ...drainId, connectionId: 'conn-13', clientId: 13 } },
+    { key: 's2', atMs: baseMs + 580, input: { phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'gateway_drain', ...drainId, requestId: 'rc-m2', connectionId: 'conn-31', clientId: 31 } },
+    { key: 'c2', atMs: baseMs + 581, input: { phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain', ...drainId, connectionId: 'conn-31', clientId: 31 } },
+    { key: 'e1', atMs: baseMs + 620, input: { phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'gateway_drain', ...survivorId, requestId: 'rc-m1', connectionId: 'conn-45', clientId: 13 } },
+    { key: 'e2', atMs: baseMs + 625, input: { phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'gateway_drain', ...survivorId, requestId: 'rc-m2', connectionId: 'conn-54', clientId: 31 } },
+  ])
+  const multiReport = collectDiagnosticsReport({
+    timeline: multiEvents.timeline,
+    lifecycleEvents: [multiRecord],
+    clientClosed: [{ timelineId: multiEvents.byKey.c1.timelineId }, { timelineId: multiEvents.byKey.c2.timelineId }],
+    ...scope,
+  })
+  assert.equal(multiReport.attribution.status, 'passed')
+  assert.equal(multiReport.diagnostics.clientClosed.classifiedCounts.gateway_drain, 2)
+
+  // non-causalProof targetController with observedCompletedAt still works when bracketed after completion.
+  const targetFx = nonCausalDrainFixture({
+    exitedAtOffsetMs: 571, completedAtOffsetMs: 590, observedCompletedAtOffsetMs: 600, targetController: true,
+  })
+  const targetEvents = causalTimeline(targetFx.entries.map((entry) =>
+    entry.key === 'rcStart' ? { ...entry, atMs: targetFx.baseMs + 595 }
+      : entry.key === 'close' ? { ...entry, atMs: targetFx.baseMs + 596 }
+        : entry.key === 'rcEnd' ? { ...entry, atMs: targetFx.baseMs + 610 } : entry))
+  assert.equal(
+    classifyClientClosed({ timelineId: targetEvents.byKey.close.timelineId }, {
+      timeline: targetEvents.timeline.list(), lifecycleEvents: [targetFx.record], ...scope,
+    }).classification,
+    'gateway_drain',
+  )
+
+  // attempt-3 shape: FIN arrives well before gateway_drain_completed without needing post-exit bracket.
+  const finEvents = causalTimeline([
+    { key: 'req', atMs: baseMs + 2, input: { phase: 'paced', event: 'gateway_drain_requested', initiator: 'harness', intent: 'gateway_drain', ...drainId, role: 'gateway' } },
+    { key: 'c1', atMs: baseMs + 373, input: { phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain', ...drainId, connectionId: 'conn-13', clientId: 13 } },
+    { key: 'comp', atMs: baseMs + 4039, input: { phase: 'paced', event: 'gateway_drain_completed', initiator: 'harness', intent: 'gateway_drain', ...drainId, role: 'gateway' } },
+  ])
+  const finRecord = operation({
+    actionId, operation: 'drainGateway', role: 'gateway',
+    replicaId: 'gateway-0', previousInstanceId: 'gateway-0:old', previousRevision: SHA,
+    requestedAt: new Date(baseMs).toISOString(),
+    exitedAt: new Date(baseMs + 4039).toISOString(),
+    outcome: 'exited', evidence: { exitedObserved: true, local: true },
+  })
+  assert.equal(
+    classifyClientClosed({ timelineId: finEvents.byKey.c1.timelineId }, {
+      timeline: finEvents.timeline.list(), lifecycleEvents: [finRecord], ...scope,
+    }).classification,
+    'gateway_drain',
+  )
+})
+
+test('non-causalProof gateway_drain post-exit bracket fails closed on invalid bracket, identity, initiator, competing close, and timeout', () => {
+  const scope = { runId: RUN, deploymentSha: SHA }
+  const assertUnclassified = (label, mutateEntries, expectedReason = 'causal_time_order_mismatch', opts = {}) => {
+    const fx = nonCausalDrainFixture(opts)
+    const entries = mutateEntries(fx)
+    const events = causalTimeline(entries)
+    const result = classifyClientClosed({ timelineId: events.byKey.close.timelineId }, {
+      timeline: events.timeline.list(), lifecycleEvents: [fx.record], ...scope,
+    })
+    assert.equal(result.classification, 'unclassified', label)
+    assert.equal(result.reason, expectedReason, label)
+  }
+
+  assertUnclassified('missing reconnect bracket', (fx) => fx.entries.filter((e) => ['requested', 'completed', 'close'].includes(e.key)))
+  assertUnclassified('missing gateway_drain_requested', (fx) => fx.entries.filter((e) => e.key !== 'requested'))
+  assertUnclassified('missing gateway_drain_completed', (fx) => fx.entries.filter((e) => e.key !== 'completed'))
+  assertUnclassified('duplicate gateway_drain_completed', (fx) => [
+    fx.entries[0],
+    fx.entries[1],
+    { key: 'completedDup', atMs: fx.baseMs + 571, input: { ...fx.entries[1].input } },
+    ...fx.entries.slice(2),
+  ])
+  assertUnclassified('close before reconnect_started', (fx) => [
+    fx.entries[0],
+    fx.entries[1],
+    { ...fx.entries[3], atMs: fx.baseMs + 572 },
+    { ...fx.entries[2], atMs: fx.baseMs + 573 },
+    fx.entries[4],
+  ])
+  assertUnclassified('close after reconnect_completed', (fx) => [
+    fx.entries[0],
+    fx.entries[1],
+    fx.entries[2],
+    { ...fx.entries[4], atMs: fx.baseMs + 573 },
+    { ...fx.entries[3], atMs: fx.baseMs + 580 },
+  ])
+  assertUnclassified('gateway_drain_completed after reconnect_started', (fx) => [
+    fx.entries[0],
+    { ...fx.entries[2], atMs: fx.baseMs + 570 },
+    { ...fx.entries[1], atMs: fx.baseMs + 571 },
+    fx.entries[3],
+    fx.entries[4],
+  ])
+  assertUnclassified('close initiator is controller instead of harness', (fx) => fx.entries.map((e) =>
+    e.key === 'close' ? { ...e, input: { ...e.input, initiator: 'controller' } } : e))
+  assertUnclassified('completed initiator is controller instead of harness', (fx) => fx.entries.map((e) =>
+    e.key === 'completed' ? { ...e, input: { ...e.input, initiator: 'controller' } } : e))
+  assertUnclassified('completed mismatched instanceId', (fx) => fx.entries.map((e) =>
+    e.key === 'completed' ? { ...e, input: { ...e.input, instanceId: 'gateway-0:other' } } : e))
+  assertUnclassified('completed mismatched role', (fx) => fx.entries.map((e) =>
+    e.key === 'completed' ? { ...e, input: { ...e.input, role: 'room-worker' } } : e))
+  assertUnclassified('reconnect_completed returns to drained gateway instanceId', (fx) => fx.entries.map((e) =>
+    e.key === 'rcEnd' ? { ...e, input: { ...e.input, replicaId: fx.drainIdentity.replicaId, instanceId: fx.drainIdentity.instanceId } } : e))
+  assertUnclassified('reconnect_completed reuses closed connectionId', (fx) => fx.entries.map((e) =>
+    e.key === 'rcEnd' ? { ...e, input: { ...e.input, connectionId: 'conn-13' } } : e))
+  assertUnclassified('reconnect_completed missing gateway identity', (fx) => fx.entries.map((e) => {
+    if (e.key !== 'rcEnd') return e
+    const { replicaId: _r, instanceId: _i, ...rest } = e.input
+    return { ...e, input: rest }
+  }))
+  assertUnclassified('competing unrelated close on same connection', (fx) => [
+    ...fx.entries,
+    {
+      key: 'competing', atMs: fx.baseMs + 585,
+      input: {
+        phase: 'paced', event: 'client_closed', initiator: 'network', intent: 'unexpected',
+        ...fx.drainIdentity, connectionId: 'conn-13', clientId: 13,
+      },
+    },
+  ], 'ambiguous')
+  assertUnclassified('reconnect exceeds 60s window after gateway_drain_completed', (fx) => fx.entries.map((e) =>
+    e.key === 'rcEnd' ? { ...e, atMs: fx.baseMs + 571 + 60_001 } : e))
 })
