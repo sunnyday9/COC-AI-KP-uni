@@ -11,7 +11,8 @@ export const TIMELINE_EVENTS = Object.freeze([
   'fixture_seeded', 'client_joined', 'join_failed', 'socket_opened', 'socket_error', 'client_closed',
   'reconnect_started', 'reconnect_completed', 'reconnect_failed', 'fault_armed', 'fault_barrier_reached',
   'action_acknowledged', 'action_completed', 'action_replayed', 'gateway_drain_requested',
-  'gateway_drain_completed', 'worker_stop_requested', 'worker_stop_completed', 'replacement_ready',
+  'gateway_drain_notice', 'gateway_drain_completed', 'worker_stop_requested', 'worker_stop_completed',
+  'replacement_ready',
   'timeout', 'setup_failure', 'teardown_started', 'cleanup_started', 'cleanup_completed', 'provider_mock_event',
 ])
 export const TIMELINE_INITIATORS = Object.freeze([
@@ -33,9 +34,14 @@ const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const SHA_PATTERN = /^[0-9a-f]{40}$/
 const UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const TIMELINE_ID_PATTERN = /^tl-[1-9]\d*$/
+const GATEWAY_DRAIN_CLOSE_REASON = 'gateway_drain'
+const GATEWAY_DRAIN_NOTICE_REQUIRED_FIELDS = Object.freeze([
+  'actionId', 'replicaId', 'instanceId', 'revision', 'clientId', 'connectionId', 'controllerEpoch',
+])
 const OPTIONAL_FIELDS = Object.freeze([
   'replicaId', 'instanceId', 'revision', 'actionId', 'requestId', 'connectionId', 'clientId', 'roomId',
   'code', 'role', 'durationMs', 'causeTimelineId', 'stage', 'name', 'causeCode', 'cleanup',
+  'controllerEpoch', 'closeCode', 'closeReason',
 ])
 const RESERVED_INPUT_FIELDS = new Set([
   'seq', 'timelineId', 'at', 'sinceStartMs', 'runId', 'deploymentSha',
@@ -100,7 +106,24 @@ function checkRecord(record, { expectedSeq = null, runId = null, deploymentSha =
   if (!EVENTS.has(record.event)) fail('TIMELINE_INVALID_FIELD', 'event')
   if (!INITIATORS.has(record.initiator)) fail('TIMELINE_INVALID_FIELD', 'initiator')
   if (!INTENTS.has(record.intent)) fail('TIMELINE_INVALID_FIELD', 'intent')
-  for (const field of ['replicaId', 'instanceId', 'actionId', 'requestId', 'connectionId', 'roomId']) {
+  if (record.controllerEpoch !== undefined && record.event !== 'gateway_drain_notice') {
+    fail('TIMELINE_INVALID_FIELD', 'controllerEpoch')
+  }
+  if (record.event !== 'client_closed') {
+    if (record.closeCode !== undefined) fail('TIMELINE_INVALID_FIELD', 'closeCode')
+    if (record.closeReason !== undefined) fail('TIMELINE_INVALID_FIELD', 'closeReason')
+  }
+  if (record.event === 'gateway_drain_notice') {
+    if (record.initiator !== 'gateway') fail('TIMELINE_INVALID_FIELD', 'initiator')
+    if (record.intent !== 'gateway_drain') fail('TIMELINE_INVALID_FIELD', 'intent')
+    if (record.role !== undefined && record.role !== 'gateway') fail('TIMELINE_INVALID_FIELD', 'role')
+    for (const field of GATEWAY_DRAIN_NOTICE_REQUIRED_FIELDS) {
+      if (!Object.hasOwn(record, field) || record[field] === undefined) fail('TIMELINE_MISSING_FIELD', field)
+    }
+  }
+  for (const field of [
+    'replicaId', 'instanceId', 'actionId', 'requestId', 'connectionId', 'roomId', 'controllerEpoch',
+  ]) {
     checkOptionalId(record, field)
   }
   if (record.revision !== undefined) {
@@ -113,6 +136,13 @@ function checkRecord(record, { expectedSeq = null, runId = null, deploymentSha =
   }
   if (record.code !== undefined && !isSafeDiagnosticCode(record.code)) {
     fail('TIMELINE_INVALID_FIELD', 'code')
+  }
+  if (record.closeCode !== undefined &&
+      (!Number.isSafeInteger(record.closeCode) || record.closeCode < 1000 || record.closeCode > 4999)) {
+    fail('TIMELINE_INVALID_FIELD', 'closeCode')
+  }
+  if (record.closeReason !== undefined && record.closeReason !== GATEWAY_DRAIN_CLOSE_REASON) {
+    fail('TIMELINE_INVALID_FIELD', 'closeReason')
   }
   if (record.stage !== undefined && !isSafeStage(record.stage)) {
     fail('TIMELINE_INVALID_FIELD', 'stage')

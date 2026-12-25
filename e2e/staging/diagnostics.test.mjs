@@ -1763,7 +1763,7 @@ test('target worker failover uses the local completion observation when the remo
   assert.equal(classify(makeTimeline(), stopRecord(50, false)).classification, 'unclassified')
 })
 
-test('target v2 exit proof attributes worker_stop by local bracket and leaves gateway_drain unclassified', () => {
+test('target v2 exit proof attributes worker_stop by local bracket and leaves an unwitnessed gateway_drain unclassified', () => {
   const baseMs = Date.parse('2026-12-21T10:00:00.000Z')
   const at = (ms) => new Date(baseMs + ms).toISOString()
   const request = {
@@ -2082,7 +2082,7 @@ test('v2 worker_stop causal proof fails closed on invalid identity, unrelated cl
     (error) => error.code === 'LIFECYCLE_EVENTS_INVALID',
   )
 
-  // gateway_drain with valid v2 causalProof must stay fail-closed even with a reconnect bracket.
+  // A reconnect bracket without a notice is insufficient for a v2 gateway drain.
   const baseMs = Date.parse('2026-12-21T10:00:00.000Z')
   const at = (ms) => new Date(baseMs + ms).toISOString()
   const drainRequest = {
@@ -2109,7 +2109,7 @@ test('v2 worker_stop causal proof fails closed on invalid identity, unrelated cl
     { key: 'request', atMs: baseMs + 1, input: { phase: 'paced', event: 'gateway_drain_requested', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, role: 'gateway' } },
     { key: 'complete', atMs: baseMs + 245, input: { phase: 'paced', event: 'gateway_drain_completed', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, role: 'gateway' } },
     { key: 'rcStart', atMs: baseMs + 246, input: { phase: 'paced', event: 'reconnect_started', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, requestId: 'rc-drain', connectionId: 'conn-d1', clientId: 3 } },
-    { key: 'close', atMs: baseMs + 247, input: { phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, connectionId: 'conn-d1', clientId: 3 } },
+    { key: 'close', atMs: baseMs + 247, input: { phase: 'paced', event: 'client_closed', initiator: 'harness', intent: 'gateway_drain', ...drainIdentity, connectionId: 'conn-d1', clientId: 3, closeCode: 1001, closeReason: 'gateway_drain' } },
     { key: 'rcEnd', atMs: baseMs + 248, input: { phase: 'paced', event: 'reconnect_completed', initiator: 'harness', intent: 'gateway_drain', actionId: drainRequest.actionId, replicaId: 'gateway-1', instanceId: 'gateway-1-live', revision: SHA, requestId: 'rc-drain', connectionId: 'conn-d2', clientId: 3 } },
   ], drainRecord)
   assert.equal(drainResult.classification, 'unclassified')
@@ -2334,4 +2334,171 @@ test('non-causalProof gateway_drain post-exit bracket fails closed on invalid br
     }).classification,
     'gateway_drain',
   )
+})
+
+function v2GatewayDrainFixture({ skewMs = -500, closeMs = 80, observed = true } = {}) {
+  const request = {
+    schemaVersion: 1, operation: 'drainGateway', role: 'gateway', runId: RUN, deploymentSha: SHA,
+    actionId: 'drain-v2-notice', replicaId: 'gateway-0', instanceId: 'gateway-0:old',
+  }
+  const exitedAt = new Date(CAUSAL_BASE_MS + 100 + skewMs).toISOString()
+  const controllerEpoch = 'drain-epoch-1'
+  const causalProof = {
+    schemaVersion: 1, kind: 'child-ipc-ack', controllerEpoch, challengeId: 'drain-challenge', request,
+    acceptedSeq: 1, exitObservedSeq: 3, exitedAt,
+    acknowledgement: {
+      seq: 2, controllerEpoch, challengeId: 'drain-challenge', runId: RUN,
+      actionId: request.actionId, replicaId: request.replicaId, instanceId: request.instanceId,
+    },
+  }
+  const record = operation({
+    actionId: request.actionId, operation: request.operation, role: request.role, replicaId: request.replicaId,
+    previousInstanceId: request.instanceId, previousRevision: SHA, requestedAt: causalIso(0.01), exitedAt,
+    outcome: 'exited', evidence: {
+      targetController: true, causalProof, ...(observed ? { observedCompletedAt: causalIso(0.2) } : {}),
+    },
+  })
+  const action = {
+    phase: 'paced', intent: 'gateway_drain', actionId: request.actionId,
+    replicaId: request.replicaId, instanceId: request.instanceId, revision: SHA,
+  }
+  const connection = { connectionId: 'conn-drain', clientId: 13, roomId: 'fixture-room-13' }
+  const entry = (key, offsetMs, event, initiator, fields) => ({
+    key, atMs: CAUSAL_BASE_MS + offsetMs, input: { ...action, event, initiator, ...fields },
+  })
+  const entries = [
+    entry('request', 10, 'gateway_drain_requested', 'harness', { role: 'gateway' }),
+    entry('notice', 40, 'gateway_drain_notice', 'gateway', { ...connection, controllerEpoch }),
+    entry('close', closeMs, 'client_closed', 'harness', { ...connection, closeCode: 1001, closeReason: 'gateway_drain' }),
+    entry('complete', 190, 'gateway_drain_completed', 'harness', { role: 'gateway' }),
+  ]
+  return { entries, record, exitedAt }
+}
+
+test('v2 gateway drain attributes a witnessed 1001 close with either sign of controller clock skew', () => {
+  for (const options of [
+    { skewMs: -500 },
+    { skewMs: 500 },
+    { skewMs: -500, closeMs: 195 },
+    { skewMs: 500, observed: false },
+    { skewMs: -500, closeMs: 40 },
+  ]) {
+    const { entries, record, exitedAt } = v2GatewayDrainFixture(options)
+    const { timeline, byKey } = causalTimeline(entries)
+    const report = collectDiagnosticsReport({
+      timeline, lifecycleEvents: [record], clientClosed: [{ timelineId: byKey.close.timelineId }],
+      runId: RUN, deploymentSha: SHA,
+    })
+    assert.equal(report.attribution.status, 'passed', JSON.stringify(options))
+    assert.equal(report.diagnostics.clientClosed.rows[0].classification, 'gateway_drain')
+    assert.equal(report.diagnostics.clientClosed.rows[0].matchedTimelineId, byKey.close.timelineId)
+    assert.equal(record.exitedAt, exitedAt)
+    assert.equal(record.evidence.causalProof.exitedAt, exitedAt)
+  }
+})
+
+test('v2 gateway drain requires a matching notice and the observed 1001 gateway_drain close', () => {
+  const cases = [
+    ['missing notice', 'notice', null],
+    ['wrong action', 'notice', { actionId: 'another-action' }],
+    ['wrong replica', 'notice', { replicaId: 'gateway-1' }],
+    ['wrong instance', 'notice', { instanceId: 'gateway-0:other' }],
+    ['wrong controller epoch', 'notice', { controllerEpoch: 'another-epoch' }],
+    ['wrong connection', 'notice', { connectionId: 'conn-other' }],
+    ['wrong client', 'notice', { clientId: 14 }],
+    ['wrong room', 'notice', { roomId: 'fixture-room-14' }],
+    ['missing room', 'notice', { roomId: undefined }],
+    ['abnormal close', 'close', { closeCode: 1006 }],
+    ['missing close code', 'close', { closeCode: undefined }],
+    ['missing close reason', 'close', { closeReason: undefined }],
+    ['missing request', 'request', null],
+    ['missing completion', 'complete', null],
+    ['wrong completion instance', 'complete', { instanceId: 'gateway-0:other' }],
+  ]
+  for (const [label, key, replacement] of cases) {
+    const { entries, record } = v2GatewayDrainFixture()
+    const scenario = entries.flatMap((entry) => {
+      if (entry.key !== key) return [entry]
+      return replacement === null ? [] : [{ ...entry, input: { ...entry.input, ...replacement } }]
+    })
+    const { timeline, byKey } = causalTimeline(scenario)
+    const result = classifyClientClosed({ timelineId: byKey.close.timelineId }, { timeline, lifecycleEvents: [record] })
+    assert.equal(result.classification, 'unclassified', label)
+    assert.equal(result.reason, 'causal_time_order_mismatch', label)
+  }
+})
+
+test('v2 gateway drain refuses wrong order, duplicate notices, and a competing close', () => {
+  const { entries, record } = v2GatewayDrainFixture()
+  const [request, notice, close, complete] = entries
+  const scenarios = [
+    ['notice before request', [request, { ...notice, atMs: request.atMs - 1 }, close, complete]],
+    ['notice after close in the same millisecond', [request, close, { ...notice, atMs: close.atMs }, complete]],
+    ['completion before request', [request, notice, close, { ...complete, atMs: request.atMs - 1 }]],
+    ['completion timestamp after local observation', [request, notice, close, { ...complete, atMs: CAUSAL_BASE_MS + 201 }]],
+    ['duplicate notice for the connection', [...entries, { ...notice, key: 'duplicate' }]],
+    ['competing close on the same connection', [...entries, {
+      ...close, key: 'competing', atMs: close.atMs + 1, input: {
+        ...close.input, initiator: 'network', intent: 'unexpected', actionId: undefined,
+        closeCode: 1006, closeReason: undefined,
+      },
+    }], 'ambiguous'],
+  ]
+  for (const [label, scenario, reason = 'causal_time_order_mismatch'] of scenarios) {
+    const { timeline, byKey } = causalTimeline(scenario)
+    const result = classifyClientClosed({ timelineId: byKey.close.timelineId }, { timeline, lifecycleEvents: [record] })
+    assert.equal(result.classification, 'unclassified', label)
+    assert.equal(result.reason, reason, label)
+  }
+  const ordered = causalTimeline(entries)
+  const contradictory = ordered.timeline.list().map((row) =>
+    row.event === 'gateway_drain_notice' ? { ...row, at: causalIso(0.081) } : row)
+  const outcome = classifyClientClosed({ timelineId: ordered.byKey.close.timelineId }, {
+    timeline: contradictory, lifecycleEvents: [record],
+  })
+  assert.equal(outcome.classification, 'unclassified')
+  assert.equal(outcome.reason, 'causal_time_order_mismatch')
+
+  const laterRequest = operation({ ...record, requestedAt: causalIso(0.17) })
+  const beforeRequest = classifyClientClosed({ timelineId: ordered.byKey.close.timelineId }, {
+    timeline: ordered.timeline, lifecycleEvents: [laterRequest],
+  })
+  assert.equal(beforeRequest.classification, 'unclassified')
+  assert.equal(beforeRequest.reason, 'causal_time_order_mismatch')
+})
+
+test('v2 gateway drain keeps evidence separate for clients of the same drain', () => {
+  const { entries, record } = v2GatewayDrainFixture()
+  const second = { connectionId: 'conn-drain-2', clientId: 14 }
+  const other = entries.filter(({ key }) => key === 'notice' || key === 'close')
+    .map((entry) => ({ ...entry, key: entry.key + '2', input: { ...entry.input, ...second } }))
+  const classify = (input) => {
+    const { timeline, byKey } = causalTimeline(input)
+    return collectDiagnosticsReport({
+      timeline, lifecycleEvents: [record],
+      clientClosed: [byKey.close, byKey.close2].map(({ connectionId }) => ({ connectionId })),
+    })
+  }
+  const report = classify([...entries, ...other])
+  assert.equal(report.attribution.status, 'passed')
+  assert.equal(report.diagnostics.clientClosed.classifiedCounts.gateway_drain, 2)
+  const incomplete = classify([...entries, other[1]])
+  assert.equal(incomplete.attribution.status, 'missed')
+  assert.equal(incomplete.diagnostics.clientClosed.rows[1].classification, 'unclassified')
+})
+
+test('v2 gateway drain rejects foreign bindings and an invalid operation proof', () => {
+  const { entries, record } = v2GatewayDrainFixture()
+  const { timeline, byKey } = causalTimeline(entries)
+  const classify = (records, lifecycle = record) => classifyClientClosed({ timelineId: byKey.close.timelineId }, {
+    timeline: records, lifecycleEvents: [lifecycle], runId: RUN, deploymentSha: SHA,
+  })
+  for (const changed of [{ runId: 'another-run' }, { deploymentSha: 'a'.repeat(40) }]) {
+    const records = timeline.list().map((event) =>
+      event.event === 'gateway_drain_notice' ? { ...event, ...changed } : event)
+    assert.throws(() => classify(records), { code: 'TIMELINE_BINDING_MISMATCH' })
+  }
+  const forgedProof = { ...record.evidence.causalProof, exitObservedSeq: 1 }
+  const forged = { ...record, evidence: { ...record.evidence, causalProof: forgedProof } }
+  assert.throws(() => classify(timeline.list(), forged), { code: 'LIFECYCLE_EVENTS_INVALID' })
 })
