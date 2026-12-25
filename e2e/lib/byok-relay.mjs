@@ -94,12 +94,26 @@ function estimateChargeMicros(inputTokens, outputTokens) {
   return estimate <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(estimate) : null
 }
 
+const OPENCODE_SESSION_PATTERN = /^ses_[A-Za-z0-9._-]{4,120}$/
+
+export function isOpencodeGoUrl(rawUrl) {
+  let parsed
+  try { parsed = new URL(rawUrl) } catch { return false }
+  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'opencode.ai' || parsed.port) return false
+  const pathname = parsed.pathname.replace(/\/+$/, '')
+  return pathname === '/inference/go' || pathname.startsWith('/inference/go/') ||
+    pathname === '/zen/go' || pathname.startsWith('/zen/go/')
+}
+
 export async function startByokRelay({ token, guard, liveUrl, apiKey, model, timeoutMs = 30_000,
   maxBodyBytes = 262_144, maxRequestBodyBytes = maxBodyBytes,
   maxOutputTokens = 128, maxResponseBodyBytes = maxOutputTokens > 128 ? 2 * 1024 * 1024 : maxBodyBytes,
-  usageEnabled = false, port = 0, fetchImpl = fetch }) {
+  usageEnabled = false, port = 0, opencodeSession = null, fetchImpl = fetch }) {
   if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 2560) throw new Error('invalid output token bound')
   if (!Number.isSafeInteger(port) || port < 0 || port > 65_535) throw new Error('invalid relay port')
+  if (opencodeSession !== null && (typeof opencodeSession !== 'string' || !OPENCODE_SESSION_PATTERN.test(opencodeSession))) {
+    throw new Error('invalid opencode session header')
+  }
   if (usageEnabled) {
     let base
     try { base = new URL(liveUrl) } catch { throw new Error('usage accounting requires the fixed Gemini Developer API base URL') }
@@ -229,7 +243,11 @@ export async function startByokRelay({ token, guard, liveUrl, apiKey, model, tim
       try {
         const upstream = await fetchImpl(target, {
           method: 'POST', redirect: 'manual', signal: controller.signal,
-          headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+          headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${apiKey}`,
+            ...(opencodeSession ? { 'x-opencode-session': opencodeSession } : {}),
+          },
           body: upstreamRequestBody,
         })
         if (usageEnabled && upstream.status >= 400 && upstream.status <= 599) guard.releaseRequest(row.requestId)

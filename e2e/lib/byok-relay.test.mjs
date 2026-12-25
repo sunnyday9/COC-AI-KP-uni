@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import test from 'node:test'
 import { createByokGuard } from './byok-guard.mjs'
-import { startByokRelay } from './byok-relay.mjs'
+import { isOpencodeGoUrl, startByokRelay } from './byok-relay.mjs'
 
 test('relay reports bounded provider error kinds without endpoint, key, or message data', async t => {
   const endpointMarker = 'endpoint-secret-marker'
@@ -83,4 +83,61 @@ test('mock 429 contributes to the rate-limit kind count', async t => {
     invalid_key: 0, project_or_model_denied: 0, invalid_tool_or_signature: 0,
     invalid_request: 0, rate_limited: 1, other: 0,
   })
+})
+
+test('relay forwards x-opencode-session when configured and validates OpenCode Go URLs', async t => {
+  assert.equal(isOpencodeGoUrl('https://opencode.ai/inference/go/openai/v1'), true)
+  assert.equal(isOpencodeGoUrl('https://opencode.ai/zen/go/v1'), true)
+  assert.equal(isOpencodeGoUrl('https://opencode.ai/inference/openai/v1'), false)
+  assert.equal(isOpencodeGoUrl('http://opencode.ai/inference/go/openai/v1'), false)
+  assert.equal(isOpencodeGoUrl('https://opencode.ai:8443/inference/go/openai/v1'), false)
+  assert.equal(isOpencodeGoUrl('https://example.test/inference/go/openai/v1'), false)
+
+  const seenHeaders = []
+  const upstream = createServer((req, res) => {
+    seenHeaders.push(req.headers['x-opencode-session'])
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+      id: 'chatcmpl-test', object: 'chat.completion', created: 0, model: 'hy4-flash',
+      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+    }))
+  })
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve))
+  const address = upstream.address()
+  const guard = createByokGuard({ durationMs: 30_000, requestLimit: 2, turnLimit: 2, spendCapMicros: 2, requestCostMicros: 1 })
+  t.after(() => new Promise(resolve => upstream.close(resolve)))
+
+  for (const bad of ['bad', 'ses_bad space', 'ses_', '']) {
+    await assert.rejects(
+      startByokRelay({ token: 'relay-token', guard, liveUrl: null, model: 'hy4-flash', opencodeSession: bad }),
+      /invalid opencode session header/,
+    )
+  }
+
+  const sessionId = 'ses_test_opencode_go_01'
+  const relayWithHeader = await startByokRelay({
+    token: 'relay-token', guard, liveUrl: `http://127.0.0.1:${address.port}/v1`,
+    apiKey: 'secret-key', model: 'hy4-flash', opencodeSession: sessionId,
+  })
+  const r1 = await fetch(`${relayWithHeader.url}/v1/chat/completions`, {
+    method: 'POST', headers: { authorization: 'Bearer relay-token', 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'hy4-flash', max_tokens: 8, stream: false }),
+  })
+  assert.equal(r1.status, 200)
+  await r1.arrayBuffer()
+  assert.equal(JSON.stringify(relayWithHeader.summary()).includes(sessionId), false)
+  await relayWithHeader.close()
+
+  const relayWithoutHeader = await startByokRelay({
+    token: 'relay-token', guard, liveUrl: `http://127.0.0.1:${address.port}/v1`,
+    apiKey: 'secret-key', model: 'hy4-flash',
+  })
+  const r2 = await fetch(`${relayWithoutHeader.url}/v1/chat/completions`, {
+    method: 'POST', headers: { authorization: 'Bearer relay-token', 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'hy4-flash', max_tokens: 8, stream: false }),
+  })
+  assert.equal(r2.status, 200)
+  await r2.arrayBuffer()
+  await relayWithoutHeader.close()
+
+  assert.deepEqual(seenHeaders, [sessionId, undefined])
 })
