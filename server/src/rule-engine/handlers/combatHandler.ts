@@ -156,8 +156,7 @@ function handleRangedAttack(args: Record<string, unknown>, ctx: ToolHandlerConte
   const isImpaling = !!args.isImpaling
 
   const roll = bonusDice || penaltyDice ? ctx.rollD100WithModifiers(bonusDice, penaltyDice) : ctx.rollD(100)
-  const { threshold, result: checkResult } = ctx.resolveSkillCheck(roll, skillValue, difficulty)
-  const hit = ['critical_success', 'extreme_success', 'hard_success', 'regular_success'].includes(checkResult)
+  const { threshold, result: checkResult, passed: hit } = ctx.resolveSkillCheck(roll, skillValue, difficulty)
   const maxed = checkResult === 'extreme_success' || checkResult === 'critical_success'
   let damageDealt = 0
   if (hit) {

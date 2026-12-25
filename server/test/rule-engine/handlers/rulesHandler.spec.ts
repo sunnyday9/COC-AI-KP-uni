@@ -8,6 +8,14 @@ import { rulesHandler } from '../../../src/rule-engine/handlers/rulesHandler.js'
 import { createMockContext } from '../mockContext.js'
 
 describe('rulesHandler inspiration_check', () => {
+  it('未达到困难难度仍提供线索，但附带挫折', () => {
+    const r = rulesHandler.handle('inspiration_check', {
+      skillValue: 58, difficulty: 'hard', clueDescription: '找到钥匙', setback: '错过末班车',
+    }, createMockContext({ rollSequence: [55] }))
+    expect(JSON.parse(r.content)).toMatchObject({ threshold: 29, passed: false, clueGiven: '找到钥匙', setback: '错过末班车' })
+    expect(r.displayMessages[0].content).toContain('目标≤29 → 失败')
+  })
+
   it('成功：无论成败都给出线索，成功无 setback', () => {
     const ctx = createMockContext({ rollSequence: [20] }) // INT 50 常规成功
     const r = rulesHandler.handle('inspiration_check', {
@@ -164,6 +172,20 @@ describe('rulesHandler read_tome', () => {
 })
 
 describe('rulesHandler chase_turn', () => {
+  it('未达到极难险境难度，造成伤害并消耗额外行动点', () => {
+    const r = rulesHandler.handle('chase_turn', {
+      participants: [{ name: '调查员', mov: 8, dex: 60, actionPoints: 3, location: 1 }],
+      map: [{ id: 2, hazard: { skill: '敏捷', damageExpr: '1d6', difficulty: 'extreme' } }],
+      actions: [
+        { name: '调查员', action: 'move', targetLocation: 2, skillValue: 58 },
+        { name: '调查员', action: 'move', targetLocation: 3 },
+      ],
+    }, createMockContext({ rollSequence: [12, 2] }))
+    const { results } = JSON.parse(r.content)
+    expect(results[0]).toMatchObject({ damageTaken: 3, actionPointsLost: 2, newLocation: 2 })
+    expect(results[1].outcome).toContain('行动点不足')
+  })
+
   it('移动消耗行动点，险境失败扣行动点', () => {
     const ctx = createMockContext({ rollSequence: [90] }) // 险境检定失败
     const r = rulesHandler.handle('chase_turn', {

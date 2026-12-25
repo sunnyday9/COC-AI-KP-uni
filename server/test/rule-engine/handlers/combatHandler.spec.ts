@@ -153,6 +153,19 @@ describe('combatHandler unknown tool', () => {
 })
 
 describe('combatHandler ranged_attack', () => {
+  it('极难检定只掷出困难成功：未中、不掷伤害、不扣 HP', () => {
+    const onUpdateHP = vi.fn()
+    const ctx = createMockContext({ rollSequence: [29], onUpdateHP })
+    const damageRoll = vi.spyOn(ctx, 'parseDiceExpr')
+    const r = combatHandler.handle('ranged_attack', {
+      skillValue: 58, difficulty: 'extreme', damageExpr: '1d6', targetIsInvestigator: true,
+    }, ctx)
+    expect(JSON.parse(r.content)).toMatchObject({ threshold: 11, result: 'hard_success', hit: false, damageDealt: 0 })
+    expect(r.displayMessages[0].content).toContain('未中')
+    expect(damageRoll).not.toHaveBeenCalled()
+    expect(onUpdateHP).not.toHaveBeenCalled()
+  })
+
   it('命中、调查员受伤且重伤时 CON 检定失败则昏迷', () => {
     let dying = false
     const ctx = createMockContext({

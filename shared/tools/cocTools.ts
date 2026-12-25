@@ -26,7 +26,7 @@ export const COC_KP_TOOLS: KpToolDef[] = [
     type: 'function',
     function: {
       name: 'skill_check',
-      description: 'Perform a COC 7th skill check. Rolls d100 against the skill value at the given difficulty. Returns the roll, threshold, and result (critical_success/extreme_success/hard_success/regular_success/failure/fumble). Use for perception, social, non-combat checks. For combat attack vs dodge/fight back use opposed_check instead. Optional: bonusDice/penaltyDice (0-2), isPush for 孤注一掷 (one retry after failure, cannot use for Luck/SAN/combat).',
+      description: 'Perform a COC 7th skill check. Rolls d100 against the skill value at the given difficulty. Returns roll, threshold, success (whether the requested difficulty was met), and result (actual roll level: critical_success/extreme_success/hard_success/regular_success/failure/fumble). Use success, not result, to decide whether the action succeeds. Use for perception, social, non-combat checks. For combat attack vs dodge/fight back use opposed_check instead. Optional: bonusDice/penaltyDice (0-2), isPush for 孤注一掷 (one retry after failure, cannot use for Luck/SAN/combat).',
       parameters: {
         type: 'object',
         properties: {

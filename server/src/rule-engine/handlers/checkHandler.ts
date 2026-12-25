@@ -13,16 +13,16 @@ function handleSkillCheck(args: Record<string, unknown>, ctx: ToolHandlerContext
     bonusDice || penaltyDice
       ? ctx.rollD100WithModifiers(bonusDice, penaltyDice)
       : ctx.rollD(100)
-  const { threshold, result: checkResult } = ctx.resolveSkillCheck(roll, skillValue, difficulty)
-  const isSuccess = ['critical_success', 'extreme_success', 'hard_success', 'regular_success'].includes(checkResult)
+  const { threshold, result: checkResult, passed } = ctx.resolveSkillCheck(roll, skillValue, difficulty)
+  const outcome = passed || checkResult === 'fumble' ? checkResult : 'failure'
   const content = JSON.stringify({
     roll,
     threshold,
     skillName,
     skillValue,
     difficulty,
+    success: passed,
     result: checkResult,
-    success: isSuccess,
     isPush,
   })
   const diffLabel = difficulty === 'extreme' ? '极难' : difficulty === 'hard' ? '困难' : '常规'
@@ -37,7 +37,7 @@ function handleSkillCheck(args: Record<string, unknown>, ctx: ToolHandlerContext
       timestamp: Date.now(),
       role: 'system' as const,
       type: 'dice' as const,
-      content: `${skillName}检定(${diffLabel})${modLabel}${pushLabel} d100: ${roll} / 目标≤${threshold} → ${ctx.SKILL_CHECK_RESULT_TEXT[checkResult] ?? checkResult}`,
+      content: `${skillName}检定(${diffLabel})${modLabel}${pushLabel} d100: ${roll} / 目标≤${threshold} → ${ctx.SKILL_CHECK_RESULT_TEXT[outcome] ?? outcome}`,
       result: { roll, target: threshold },
     },
   ]

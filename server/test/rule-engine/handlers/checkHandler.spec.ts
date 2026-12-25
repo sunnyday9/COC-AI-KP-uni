@@ -7,6 +7,14 @@ import { checkHandler } from '../../../src/rule-engine/handlers/checkHandler.js'
 import { createMockContext } from '../mockContext.js'
 
 describe('checkHandler skill_check', () => {
+  it('困难检定只掷出常规成功：保留骰点等级，但工具和玩家看到的都是失败', () => {
+    const r = checkHandler.handle('skill_check', {
+      skillName: '侦查', skillValue: 58, difficulty: 'hard',
+    }, createMockContext({ rollSequence: [55] }))
+    expect(JSON.parse(r.content)).toMatchObject({ roll: 55, threshold: 29, result: 'regular_success', success: false })
+    expect(r.displayMessages[0].content).toContain('55 / 目标≤29 → 失败')
+  })
+
   it('常规难度 roll<=skill 为成功，返回 JSON 含 success、isPush', () => {
     const ctx = createMockContext({ rollSequence: [30] })
     const r = checkHandler.handle('skill_check', {

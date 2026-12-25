@@ -4,6 +4,7 @@
  * 服务端规则引擎（server/src/rule-engine）与客户端视图层共用此契约；
  * 类型来源统一为 shared 包（Message / COCCharacterSheet）。
  */
+import type { resolveSkillCheck } from '../../../shared/coc/coc7Rules.js'
 import type { Message } from '../../../shared/types/game.js'
 import type { COCCharacterSheet } from '../../../shared/types/character.js'
 
@@ -80,11 +81,7 @@ export interface InsanityResult {
 }
 
 /** Resolve skill check result and threshold for a single roll. */
-export type ResolveSkillCheckFn = (
-  roll: number,
-  skillValue: number,
-  difficulty: string
-) => { threshold: number; result: string }
+export type ResolveSkillCheckFn = typeof resolveSkillCheck
 
 /** Context passed to every handler: read refs, dice helpers, character updaters, session, UI. */
 export interface ToolHandlerContext {
