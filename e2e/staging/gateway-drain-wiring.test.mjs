@@ -20,6 +20,8 @@ import {
 import { requestChildCausalAck } from './target-causal-ack.mjs'
 import { TARGET_LIFECYCLE_VERSION, createTargetLifecycleController } from './target-lifecycle.mjs'
 import {
+  DEFAULT_DRAIN_CLOSE_WAIT_MS,
+  closeSocketForReconnect,
   createTimeline,
   normalizeObservedWsClose,
   parseRoomDrainFrame,
@@ -335,7 +337,8 @@ async function openTrackedWsClient(t, { port, timeline, connection, phase = 'pac
     const frame = JSON.parse(String(raw))
     frames.push(frame)
     if (frame?.type === 'room:drain') {
-      recordGatewayDrainNotice(timeline, { phase, frame, connection })
+      const notice = recordGatewayDrainNotice(timeline, { phase, frame, connection })
+      if (notice) socket.drainNotice = socket.drainNotice === undefined ? notice : null
     }
   })
   t.after(() => {
@@ -1067,6 +1070,8 @@ test('negative attribution cases over real loopback WebSocket stay fail-closed a
 
   const stagingLoadSource = await readFile(stagingLoadPath, 'utf8')
   assert.match(stagingLoadSource, /recordGatewayDrainNotice\(timeline,\s*\{\s*phase:\s*timelinePhaseName,\s*frame,\s*connection\s*\}\)/)
+  assert.match(stagingLoadSource, /socket\.drainNotice\s*=\s*socket\.drainNotice\s*===\s*undefined\s*\?\s*notice\s*:\s*null/)
+  assert.match(stagingLoadSource, /await closeSocketForReconnect\(person\.socket,/)
   assert.match(stagingLoadSource, /socket\.on\('close',\s*\(code,\s*reason\)\s*=>\s*\{\s*finishConnection\(socket,\s*code,\s*\{\s*reason,\s*observedClose:\s*true\s*\}\)/)
   const manualCalls = [...stagingLoadSource.matchAll(/finishConnection\([^)]+\)/g)].map(([call]) => call)
   assert.equal(manualCalls.filter((call) => call.includes('observedClose: true')).length, 1)
@@ -1127,4 +1132,293 @@ test('parseRoomDrainFrame and normalizeObservedWsClose enforce strict boundary v
   assert.deepEqual(normalizeObservedWsClose(5000, Buffer.from('other_reason')), {})
   assert.deepEqual(normalizeObservedWsClose(1001, Buffer.from('other_reason')), { closeCode: 1001 })
   assert.deepEqual(normalizeObservedWsClose(NaN, 'gateway_drain'), { closeReason: 'gateway_drain' })
+})
+
+test('closeSocketForReconnect waits boundedly for real drain close without fabricating 1001', async (t) => {
+  const { WebSocketServer } = require('ws')
+  assert.equal(DEFAULT_DRAIN_CLOSE_WAIT_MS, 2_000)
+
+  async function runReconnectScenario({
+    actionId = 'drain-race-1',
+    intent = 'gateway_drain',
+    sendFn,
+    timeoutMs = 300,
+    abortAfterMs = null,
+    completeBeforeReconnect = true,
+    roomId = 'room-race',
+  }) {
+    const clock = makeClock()
+    const timeline = createTimeline({ runId: RUN_ID, deploymentSha: SHA, clock })
+    const requestedAt = clock.isoNow()
+    timeline.append({
+      phase: 'paced',
+      event: 'gateway_drain_requested',
+      initiator: 'harness',
+      intent: 'gateway_drain',
+      actionId,
+      replicaId: REPLICA_ID,
+      instanceId: INSTANCE_ID,
+      revision: SHA,
+      role: 'gateway',
+    })
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    await new Promise((resolve) => wss.once('listening', resolve))
+    t.after(() => new Promise((resolve) => wss.close(() => resolve())))
+    const serverReady = new Promise((resolve) => wss.once('connection', resolve))
+    const connection = {
+      id: 'conn-31',
+      clientId: 31,
+      ...(roomId !== undefined ? { roomId } : {}),
+      replicaId: REPLICA_ID,
+      instanceId: INSTANCE_ID,
+      revision: SHA,
+    }
+    const client = await openTrackedWsClient(t, { port: wss.address().port, timeline, connection, actionId })
+    const serverSocket = await serverReady
+    await sendFn(serverSocket, client, timeline, connection, actionId)
+    if (completeBeforeReconnect) {
+      timeline.append({
+        phase: 'paced',
+        event: 'gateway_drain_completed',
+        initiator: 'harness',
+        intent: 'gateway_drain',
+        actionId,
+        replicaId: REPLICA_ID,
+        instanceId: INSTANCE_ID,
+        revision: SHA,
+        role: 'gateway',
+      })
+    }
+    const completedAt = completeBeforeReconnect ? clock.isoNow() : null
+    let terminateCalls = 0
+    let manualFinishCalls = 0
+    const origTerminate = client.socket.terminate.bind(client.socket)
+    client.socket.terminate = () => {
+      terminateCalls++
+      origTerminate()
+    }
+    const abortController = new AbortController()
+    const abortTimer = abortAfterMs !== null ? setTimeout(() => abortController.abort(), abortAfterMs) : null
+    const startedMs = performance.now()
+    let closedByPeer
+    try {
+      closedByPeer = await closeSocketForReconnect(client.socket, {
+        notice: client.socket.drainNotice,
+        connection,
+        intent,
+        actionId,
+        timeoutMs,
+        signal: abortController.signal,
+        finishManual: () => {
+          manualFinishCalls++
+          if (connection.closedRecorded) return
+          connection.closedRecorded = true
+          timeline.append({
+            phase: 'paced',
+            event: 'client_closed',
+            initiator: 'harness',
+            intent,
+            connectionId: connection.id,
+            clientId: connection.clientId,
+            ...(connection.roomId !== undefined ? { roomId: connection.roomId } : {}),
+            replicaId: connection.replicaId,
+            instanceId: connection.instanceId,
+            revision: connection.revision,
+            actionId,
+          })
+        },
+      })
+    } finally {
+      if (abortTimer !== null) clearTimeout(abortTimer)
+    }
+    const elapsedMs = performance.now() - startedMs
+    await client.closed
+    if (!completeBeforeReconnect) {
+      timeline.append({
+        phase: 'paced',
+        event: 'gateway_drain_completed',
+        initiator: 'harness',
+        intent: 'gateway_drain',
+        actionId,
+        replicaId: REPLICA_ID,
+        instanceId: INSTANCE_ID,
+        revision: SHA,
+        role: 'gateway',
+      })
+    }
+    const observedCompletedAt = completedAt ?? clock.isoNow()
+    const exitedAt = new Date(Date.parse(observedCompletedAt) + 100).toISOString()
+    const record = {
+      schemaVersion: 1,
+      actionId,
+      runId: RUN_ID,
+      deploymentSha: SHA,
+      operation: 'drainGateway',
+      role: 'gateway',
+      replicaId: REPLICA_ID,
+      previousInstanceId: INSTANCE_ID,
+      previousRevision: SHA,
+      requestedAt,
+      exitedAt,
+      outcome: 'exited',
+      evidence: {
+        targetController: true,
+        observedCompletedAt,
+        causalProof: {
+          schemaVersion: 1,
+          kind: 'child-ipc-ack',
+          controllerEpoch: CONTROLLER_EPOCH,
+          request: {
+            schemaVersion: 1,
+            runId: RUN_ID,
+            deploymentSha: SHA,
+            actionId,
+            operation: 'drainGateway',
+            replicaId: REPLICA_ID,
+            role: 'gateway',
+            instanceId: INSTANCE_ID,
+          },
+          challengeId: 'race-chal-' + actionId,
+          acceptedSeq: 1,
+          acknowledgement: {
+            seq: 2,
+            challengeId: 'race-chal-' + actionId,
+            controllerEpoch: CONTROLLER_EPOCH,
+            runId: RUN_ID,
+            actionId,
+            replicaId: REPLICA_ID,
+            instanceId: INSTANCE_ID,
+          },
+          exitObservedSeq: 3,
+          exitedAt,
+        },
+      },
+    }
+    const report = collectDiagnosticsReport({
+      timeline,
+      lifecycleEvents: [record],
+      clientClosed: [{ connectionId: connection.id, clientId: connection.clientId, actionId }],
+      runId: RUN_ID,
+      deploymentSha: SHA,
+    })
+    const closeEvent = timeline.list().find((entry) => entry.event === 'client_closed')
+    return { closedByPeer, terminateCalls, manualFinishCalls, elapsedMs, closeEvent, report }
+  }
+
+  const sendNoticeAndWaitForArrival = async (serverSocket, client, _timeline, _connection, actionId, overrides = {}) => {
+    serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId, ...overrides })))
+    await delay(20)
+    assert.ok(client.frames.some((frame) => frame.type === 'room:drain'))
+  }
+
+  const lateDrain = await runReconnectScenario({
+    actionId: 'drain-late-1001',
+    sendFn: async (serverSocket, client, timeline, connection, actionId) => {
+      await sendNoticeAndWaitForArrival(serverSocket, client, timeline, connection, actionId)
+      const closeTimer = setTimeout(() => {
+        if (serverSocket.readyState === WebSocket.OPEN) serverSocket.close(1001, 'gateway_drain')
+      }, 40)
+      t.after(() => clearTimeout(closeTimer))
+    },
+  })
+  assert.equal(lateDrain.closedByPeer, true, 'late close(1001) should complete before terminate')
+  assert.equal(lateDrain.terminateCalls, 0)
+  assert.equal(lateDrain.manualFinishCalls, 0)
+  assert.equal(lateDrain.closeEvent.closeCode, 1001)
+  assert.equal(lateDrain.closeEvent.closeReason, 'gateway_drain')
+  assert.equal(lateDrain.report.attribution.status, 'passed')
+  assert.equal(lateDrain.report.diagnostics.clientClosed.rows[0].classification, 'gateway_drain')
+
+  const alreadyClosed = await runReconnectScenario({
+    actionId: 'drain-already-closed',
+    sendFn: async (serverSocket, client, timeline, connection, actionId) => {
+      await sendNoticeAndWaitForArrival(serverSocket, client, timeline, connection, actionId)
+      serverSocket.close(1001, 'gateway_drain')
+      await client.closed
+    },
+  })
+  assert.equal(alreadyClosed.closedByPeer, true)
+  assert.equal(alreadyClosed.terminateCalls, 0)
+  assert.equal(alreadyClosed.manualFinishCalls, 0)
+  assert.equal(alreadyClosed.report.attribution.status, 'passed')
+
+  const timedOut = await runReconnectScenario({
+    actionId: 'drain-timeout',
+    timeoutMs: 80,
+    sendFn: sendNoticeAndWaitForArrival,
+  })
+  assert.equal(timedOut.closedByPeer, false)
+  assert.equal(timedOut.terminateCalls, 1)
+  assert.equal(timedOut.manualFinishCalls, 1)
+  assert.ok(timedOut.elapsedMs >= 65, `expected bounded wait near 80ms, got ${timedOut.elapsedMs}`)
+  assert.equal(timedOut.closeEvent.closeCode, undefined)
+  assert.equal(timedOut.closeEvent.closeReason, undefined)
+  assert.equal(timedOut.report.attribution.status, 'missed')
+  assert.equal(timedOut.report.diagnostics.clientClosed.rows[0].classification, 'unclassified')
+  assert.equal(timedOut.report.diagnostics.clientClosed.rows[0].reason, 'causal_time_order_mismatch')
+
+  const wrongCloses = [
+    ['late 1000 normal close', (s) => s.close(1000, 'gateway_drain'), 1000, 'gateway_drain'],
+    ['late 1001 wrong reason', (s) => s.close(1001, 'other_reason'), 1001, undefined],
+    ['late 1006 abrupt drop', (s) => s.terminate(), 1006, undefined],
+  ]
+  for (const [label, closeFn, expectedCode, expectedReason] of wrongCloses) {
+    const result = await runReconnectScenario({
+      actionId: 'drain-wrong-' + expectedCode + '-' + (expectedReason ?? 'none'),
+      sendFn: async (serverSocket, client, timeline, connection, actionId) => {
+        await sendNoticeAndWaitForArrival(serverSocket, client, timeline, connection, actionId)
+        const closeTimer = setTimeout(() => closeFn(serverSocket), 30)
+        t.after(() => clearTimeout(closeTimer))
+      },
+    })
+    assert.equal(result.closedByPeer, true, label)
+    assert.equal(result.terminateCalls, 0, label)
+    assert.equal(result.manualFinishCalls, 0, label)
+    assert.equal(result.closeEvent.closeCode, expectedCode, label)
+    assert.equal(result.closeEvent.closeReason, expectedReason, label)
+    assert.equal(result.report.attribution.status, 'missed', label)
+    assert.equal(result.report.diagnostics.clientClosed.rows[0].classification, 'unclassified', label)
+  }
+
+  const immediateCases = [
+    ['wrong actionId', { actionId: 'drain-expected', overrides: { actionId: 'drain-other' } }],
+    ['wrong replicaId', { actionId: 'drain-bad-replica', overrides: { replicaId: 'gateway-9' } }],
+    ['wrong instanceId', { actionId: 'drain-bad-instance', overrides: { instanceId: 'gateway-0:other' } }],
+    ['duplicate notice', { actionId: 'drain-dup-notice', duplicate: true }],
+    ['planned_reconnect intent', { actionId: 'drain-planned', intent: 'planned_reconnect' }],
+    ['worker_stop intent', { actionId: 'drain-worker', intent: 'worker_stop' }],
+  ]
+  for (const [label, opts] of immediateCases) {
+    const result = await runReconnectScenario({
+      actionId: opts.actionId,
+      intent: opts.intent ?? 'gateway_drain',
+      timeoutMs: 300,
+      sendFn: async (serverSocket, client, timeline, connection, actionId) => {
+        await sendNoticeAndWaitForArrival(serverSocket, client, timeline, connection, actionId, opts.overrides)
+        if (opts.duplicate) {
+          serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId })))
+          await delay(20)
+        }
+      },
+    })
+    assert.equal(result.closedByPeer, false, label)
+    assert.equal(result.terminateCalls, 1, label)
+    assert.equal(result.manualFinishCalls, 1, label)
+    assert.ok(result.elapsedMs < 150, `${label}: expected immediate terminate, got ${result.elapsedMs}ms`)
+    assert.equal(result.closeEvent.closeCode, undefined, label)
+    assert.equal(result.closeEvent.closeReason, undefined, label)
+  }
+
+  const aborted = await runReconnectScenario({
+    actionId: 'drain-abort',
+    timeoutMs: 300,
+    abortAfterMs: 30,
+    sendFn: sendNoticeAndWaitForArrival,
+  })
+  assert.equal(aborted.closedByPeer, false)
+  assert.equal(aborted.terminateCalls, 1)
+  assert.equal(aborted.manualFinishCalls, 1)
+  assert.ok(aborted.elapsedMs < 150, `expected prompt abort, got ${aborted.elapsedMs}ms`)
+  assert.equal(aborted.closeEvent.closeCode, undefined)
+  assert.equal(aborted.closeEvent.closeReason, undefined)
 })
