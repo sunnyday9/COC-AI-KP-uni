@@ -97,8 +97,9 @@ function estimateChargeMicros(inputTokens, outputTokens) {
 export async function startByokRelay({ token, guard, liveUrl, apiKey, model, timeoutMs = 30_000,
   maxBodyBytes = 262_144, maxRequestBodyBytes = maxBodyBytes,
   maxOutputTokens = 128, maxResponseBodyBytes = maxOutputTokens > 128 ? 2 * 1024 * 1024 : maxBodyBytes,
-  usageEnabled = false, fetchImpl = fetch }) {
+  usageEnabled = false, port = 0, fetchImpl = fetch }) {
   if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 2560) throw new Error('invalid output token bound')
+  if (!Number.isSafeInteger(port) || port < 0 || port > 65_535) throw new Error('invalid relay port')
   if (usageEnabled) {
     let base
     try { base = new URL(liveUrl) } catch { throw new Error('usage accounting requires the fixed Gemini Developer API base URL') }
@@ -324,7 +325,7 @@ export async function startByokRelay({ token, guard, liveUrl, apiKey, model, tim
   })
   await new Promise((resolve, reject) => {
     server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
+    server.listen(port, '127.0.0.1', resolve)
   })
   const address = server.address()
   let closePromise
