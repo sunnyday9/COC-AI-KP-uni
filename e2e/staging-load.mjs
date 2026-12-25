@@ -28,7 +28,7 @@ import {
   summarizeClientWave, summarizeOccupancy, telemetryScorecard,
 } from './staging/workload.mjs'
 import { createLocalLifecycleController } from './staging/lifecycle.mjs'
-import { createTimeline } from './staging/timeline.mjs'
+import { createTimeline, normalizeObservedWsClose, recordGatewayDrainNotice } from './staging/timeline.mjs'
 import { classifyErrorKind, collectDiagnosticsReport, sanitizeSetupFailure } from './staging/diagnostics.mjs'
 import { errorTag } from './staging/safe-diagnostics.mjs'
 
@@ -241,7 +241,7 @@ const placement = target ? createGatewayPlacementPlanner({
   gatewayIds: report.scope.gatewayReplicaIds, policy: report.scope.placementPolicy,
 }) : null
 
-function finishConnection(socket, closeCode) {
+function finishConnection(socket, closeCode, { reason, observedClose = false } = {}) {
   const connection = socket?.timelineConnection
   if (!connection || connection.closedRecorded) return
   connection.closedRecorded = true
@@ -249,6 +249,7 @@ function finishConnection(socket, closeCode) {
   const initiator = cause.initiator ?? 'unknown'
   const intent = cause.intent ?? 'unexpected'
   const code = cause.code ?? (cause.initiator || cause.intent ? undefined : 'close_' + closeCode)
+  const observed = observedClose ? normalizeObservedWsClose(closeCode, reason) : {}
   const identity = {
     ...(connection.replicaId ? { replicaId: connection.replicaId } : {}),
     ...(connection.instanceId ? { instanceId: connection.instanceId } : {}),
@@ -265,6 +266,7 @@ function finishConnection(socket, closeCode) {
     ...(cause.actionId ? { actionId: cause.actionId } : {}),
     ...(cause.requestId ? { requestId: cause.requestId } : {}),
     ...(code ? { code } : {}),
+    ...observed,
   })
   clientClosed.push({
     timelineId: event.timelineId,
@@ -633,6 +635,10 @@ async function connect(person, destination = person.gateway, cursor) {
   })
   socket.on('message', (raw) => {
     const frame = JSON.parse(String(raw))
+    if (frame?.type === 'room:drain') {
+      recordGatewayDrainNotice(timeline, { phase: timelinePhaseName, frame, connection })
+      return
+    }
     applyFrame(person, frame, destination)
     if (frame.roomId !== person.room) return
     if (frame.type === 'room:event' && frame.eventType === 'room_meta') socket.roomPhase = frame.payload?.phase
@@ -658,8 +664,8 @@ async function connect(person, destination = person.gateway, cursor) {
     })
     socket.terminate()
   })
-  socket.on('close', (code) => {
-    finishConnection(socket, code)
+  socket.on('close', (code, reason) => {
+    finishConnection(socket, code, { reason, observedClose: true })
     if (socket.intentional || socket.gatewayFailure) return
     person.transportDrops++
     if (opened && duringPacedTraffic()) pacedTransports.unexpectedDrops++

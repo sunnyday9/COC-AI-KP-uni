@@ -35,6 +35,9 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/
 const UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const TIMELINE_ID_PATTERN = /^tl-[1-9]\d*$/
 const GATEWAY_DRAIN_CLOSE_REASON = 'gateway_drain'
+const ROOM_DRAIN_FRAME_KEYS = Object.freeze([
+  'type', 'runId', 'deploymentSha', 'actionId', 'replicaId', 'instanceId', 'controllerEpoch',
+])
 const GATEWAY_DRAIN_NOTICE_REQUIRED_FIELDS = Object.freeze([
   'actionId', 'replicaId', 'instanceId', 'revision', 'clientId', 'connectionId', 'controllerEpoch',
 ])
@@ -70,6 +73,77 @@ function fail(code, field = null) {
 export function isUtcIso(value) {
   return typeof value === 'string' && UTC_PATTERN.test(value) &&
     Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value
+}
+
+export function parseRoomDrainFrame(frame, { runId = null, deploymentSha = null } = {}) {
+  try {
+    if (typeof frame !== 'object' || frame === null) return null
+    const proto = Object.getPrototypeOf(frame)
+    if (proto !== Object.prototype && proto !== null) return null
+    const keys = Reflect.ownKeys(frame)
+    if (keys.length !== ROOM_DRAIN_FRAME_KEYS.length) return null
+    if (!ROOM_DRAIN_FRAME_KEYS.every((key) => keys.includes(key))) return null
+    const values = {}
+    for (const key of ROOM_DRAIN_FRAME_KEYS) {
+      const desc = Object.getOwnPropertyDescriptor(frame, key)
+      if (!desc || !desc.enumerable || !('value' in desc) || typeof desc.value !== 'string') return null
+      values[key] = desc.value
+    }
+    if (values.type !== 'room:drain') return null
+    if (!ID_PATTERN.test(values.runId)) return null
+    if (!SHA_PATTERN.test(values.deploymentSha) || /^0{40}$/.test(values.deploymentSha)) return null
+    for (const field of ['actionId', 'replicaId', 'instanceId', 'controllerEpoch']) {
+      if (!ID_PATTERN.test(values[field])) return null
+    }
+    if (runId !== null && values.runId !== runId) return null
+    if (deploymentSha !== null && values.deploymentSha !== deploymentSha) return null
+    return Object.freeze({
+      runId: values.runId,
+      deploymentSha: values.deploymentSha,
+      actionId: values.actionId,
+      replicaId: values.replicaId,
+      instanceId: values.instanceId,
+      controllerEpoch: values.controllerEpoch,
+    })
+  } catch {
+    return null
+  }
+}
+
+export function recordGatewayDrainNotice(timeline, { phase, frame, connection }) {
+  if (!timeline || !connection || connection.closedRecorded) return null
+  const notice = parseRoomDrainFrame(frame, { runId: timeline.runId, deploymentSha: timeline.deploymentSha })
+  if (!notice) return null
+  return timeline.append({
+    phase,
+    event: 'gateway_drain_notice',
+    initiator: 'gateway',
+    intent: 'gateway_drain',
+    actionId: notice.actionId,
+    replicaId: notice.replicaId,
+    instanceId: notice.instanceId,
+    revision: notice.deploymentSha,
+    controllerEpoch: notice.controllerEpoch,
+    connectionId: connection.id,
+    clientId: connection.clientId,
+    ...(connection.roomId !== undefined ? { roomId: connection.roomId } : {}),
+    role: 'gateway',
+  })
+}
+
+export function normalizeObservedWsClose(code, reason) {
+  const normalized = {}
+  if (Number.isSafeInteger(code) && code >= 1000 && code <= 4999) {
+    normalized.closeCode = code
+  }
+  let decoded = null
+  if (Buffer.isBuffer(reason)) decoded = reason.toString('utf8')
+  else if (reason instanceof Uint8Array) decoded = Buffer.from(reason).toString('utf8')
+  else if (typeof reason === 'string') decoded = reason
+  if (decoded === GATEWAY_DRAIN_CLOSE_REASON) {
+    normalized.closeReason = GATEWAY_DRAIN_CLOSE_REASON
+  }
+  return normalized
 }
 
 function checkId(value, field) {

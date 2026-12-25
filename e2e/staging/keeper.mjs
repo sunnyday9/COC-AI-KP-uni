@@ -5,6 +5,7 @@ import { monitorEventLoopDelay } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { keeperPressureMetrics, requestKeeper } from '../../server/src/services/kpAdmission.ts'
 import { roomWorkerId } from '../../server/src/services/roomStorage.ts'
+import { parseDrainNotice, requestGatewayDrain } from '../../server/src/ws/gatewayDrain.ts'
 import {
   connectKeeperRelayFromEnv, keeperTransportMode, sendKeeperSignal, setKeeperSignalSink,
 } from './fault-transport.mjs'
@@ -18,6 +19,9 @@ let relayTransport = null
 const CAUSAL_ACK_FIELDS = ['runId', 'actionId', 'replicaId', 'instanceId', 'challengeId', 'controllerEpoch']
 
 const isRoomWorker = () => relayRole ? relayRole === 'room-worker' : process.env.ROOM_RUNTIME === 'worker'
+const isGateway = () => relayRole ? relayRole === 'gateway' : process.env.ROOM_RUNTIME === 'gateway'
+const isPlainObject = (value) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
 
 function correlationOf(message) {
   const correlation = {}
@@ -43,13 +47,43 @@ function handleCausalChallenge(message) {
   return true
 }
 
+function matchesRelayIdentity(notice) {
+  if (!relayTransport) return true
+  const { identity } = relayTransport
+  return notice.runId === identity.runId &&
+    notice.deploymentSha === identity.revision &&
+    notice.replicaId === identity.replicaId &&
+    notice.instanceId === identity.instanceId
+}
+
+function handleDirectDrainNotice(message) {
+  try {
+    if (typeof message !== 'object' || message === null || message.type !== 'drain' || !('notice' in message)) {
+      return false
+    }
+    if (!isPlainObject(message) || !isGateway() || !directIpcAvailable()) return true
+    const keys = Reflect.ownKeys(message)
+    if (keys.length !== 2 || !keys.includes('type') || !keys.includes('notice')) return true
+    const noticeDesc = Object.getOwnPropertyDescriptor(message, 'notice')
+    if (!noticeDesc || !noticeDesc.enumerable || !('value' in noticeDesc)) return true
+    const parsed = parseDrainNotice(noticeDesc.value)
+    if (!parsed || !matchesRelayIdentity(parsed)) return true
+    requestGatewayDrain(parsed)
+    return true
+  } catch {
+    return true
+  }
+}
+
 function handleDirectMessage(message) {
   if (handleCausalChallenge(message)) return
+  if (handleDirectDrainNotice(message)) return
   handleControlMessage(message)
 }
 
 function handleControlMessage(message) {
   if (message === 'drain' || message?.type === 'drain') {
+    if (typeof message === 'object' && message !== null && 'notice' in message) return
     process.emit('SIGTERM')
     return
   }
@@ -84,7 +118,10 @@ if (isMainThread) {
     setKeeperSignalSink((message) => relayTransport.send(message))
     relayTransport.onMessage((message) => handleControlMessage(message))
     if (process.env.AIKP_TARGET_CAUSAL_ACK === '1' && directIpcAvailable()) {
-      process.on('message', (message) => { handleCausalChallenge(message) })
+      process.on('message', (message) => {
+        if (handleCausalChallenge(message)) return
+        handleDirectDrainNotice(message)
+      })
     }
     void relayTransport.closed.then(() => {
       if (!process.exitCode) process.emit('SIGTERM')

@@ -242,7 +242,7 @@ function sendJson(res, body, status = 200) {
   res.end(payload)
 }
 
-async function spawnGatewayChild(t, extraEnv = {}) {
+async function spawnGatewayChild(t, extraEnv = {}, { serialization = 'json' } = {}) {
   const child = spawn(process.execPath, [
     '--import', tsxLoader,
     '--import', keeperFixtureUrl,
@@ -251,6 +251,7 @@ async function spawnGatewayChild(t, extraEnv = {}) {
   ], {
     env: makeChildEnv(extraEnv),
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    serialization,
     windowsHide: true,
   })
   let stderr = ''
@@ -346,12 +347,11 @@ async function openTrackedWsClient(t, { port, timeline, connection, phase = 'pac
   return { socket, frames, closed, getCloseInfo: () => closeInfo }
 }
 
-async function startMockV2Controller(t, { child, closed, port, skewMs, mode = 'notice', useCausalAck = true }) {
+async function startMockV2Controller(t, { child, closed, port, skewMs, mode = 'notice', useCausalAck = true, startedAt }) {
   let seq = 0
   let drained = false
   let lastExitedAt = null
   const origin = `https://127.0.0.1:${port}`
-  const startedAt = new Date().toISOString()
   const server = https.createServer({
     cert: tls.serverCert,
     key: tls.serverKey,
@@ -492,8 +492,8 @@ async function startMockV2Controller(t, { child, closed, port, skewMs, mode = 'n
   return { endpoint, getLastExitedAt: () => lastExitedAt }
 }
 
-function makeController({ endpoint, clock, timeline }) {
-  const runContext = { runId: RUN_ID, deploymentSha: SHA, startedAt: clock.isoNow() }
+function makeController({ endpoint, clock, timeline, startedAt }) {
+  const runContext = { runId: RUN_ID, deploymentSha: SHA, startedAt }
   return createTargetLifecycleController({
     manifest: { runId: RUN_ID, deploymentSha: SHA, controller: { endpoint } },
     secrets: { controller: { token: CONTROLLER_TOKEN, caPem: tls.caPem } },
@@ -551,6 +551,7 @@ async function runSingleGatewayDrainCase(t, { skewMs, mode = 'notice', relay = f
   }
   const gw = await spawnGatewayChild(t, extraEnv)
   const clock = makeClock()
+  const startedAt = new Date(Date.parse(clock.isoNow()) - 1000).toISOString()
   const timeline = createTimeline({ runId: RUN_ID, deploymentSha: SHA, clock })
   const actionId = 'drain-gw-0-' + (relay ? 'relay' : mode) + '-' + (skewMs < 0 ? 'neg' : 'pos')
   const playingConn = {
@@ -577,8 +578,9 @@ async function runSingleGatewayDrainCase(t, { skewMs, mode = 'notice', relay = f
     skewMs,
     mode,
     useCausalAck: true,
+    startedAt,
   })
-  const controller = makeController({ endpoint: mock.endpoint, clock, timeline })
+  const controller = makeController({ endpoint: mock.endpoint, clock, timeline, startedAt })
   const record = await controller.drainGateway({
     replicaId: REPLICA_ID,
     actionId,
@@ -759,7 +761,6 @@ test('invalid direct IPC drain notices and non-gateway children fail closed with
   nullProtoEnvelope.type = 'drain'
   nullProtoEnvelope.notice = makeValidNotice({ controllerEpoch: 'bad epoch' })
   const invalidMessages = [
-    { type: 'drain', notice: undefined },
     { type: 'drain', notice: null },
     { type: 'drain', notice: makeValidNotice(), extra: 1 },
     { type: 'drain', notice: { ...makeValidNotice(), extra: 1 } },
@@ -776,6 +777,21 @@ test('invalid direct IPC drain notices and non-gateway children fail closed with
   assert.equal(client.frames.length, 0)
   assert.equal(gw.child.exitCode, null)
   assert.equal(gw.all.filter((message) => message?.type === 'test_sigterm').length, 0)
+
+  // Node JSON IPC strips keys with value undefined; structured clone preserves the property.
+  const gwAdvanced = await spawnGatewayChild(t, {}, { serialization: 'advanced' })
+  const advancedClient = await openTrackedWsClient(t, {
+    port: gwAdvanced.port,
+    timeline,
+    connection: { id: 'conn-invalid-undef', clientId: 33, replicaId: REPLICA_ID, instanceId: INSTANCE_ID, revision: SHA },
+  })
+  gwAdvanced.child.send({ type: 'drain', notice: undefined })
+  await gwAdvanced.sync()
+  await delay(50)
+  assert.equal(advancedClient.socket.readyState, WebSocket.OPEN)
+  assert.equal(advancedClient.frames.length, 0)
+  assert.equal(gwAdvanced.child.exitCode, null)
+  assert.equal(gwAdvanced.all.filter((message) => message?.type === 'test_sigterm').length, 0)
 
   const worker = await spawnGatewayChild(t, { ROOM_RUNTIME: 'worker' })
   const workerClient = await openTrackedWsClient(t, {
