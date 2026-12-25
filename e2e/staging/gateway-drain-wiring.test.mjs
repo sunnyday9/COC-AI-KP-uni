@@ -810,7 +810,7 @@ test('invalid direct IPC drain notices and non-gateway children fail closed with
 
 test('negative attribution cases over real loopback WebSocket stay fail-closed as unclassified', async (t) => {
   const { WebSocketServer } = require('ws')
-  async function runScenario(sendFn, { actionId = 'drain-neg-1', roomId = 'room-neg', manualClose = false } = {}) {
+  async function runScenario(sendFn, { actionId = 'drain-neg-1', roomId = 'room-neg' } = {}) {
     const clock = makeClock()
     const timeline = createTimeline({ runId: RUN_ID, deploymentSha: SHA, clock })
     const requestedAt = clock.isoNow()
@@ -839,7 +839,7 @@ test('negative attribution cases over real loopback WebSocket stay fail-closed a
     }
     const client = await openTrackedWsClient(t, { port: wss.address().port, timeline, connection, actionId })
     const serverSocket = await serverReady
-    await sendFn(serverSocket, client, timeline, connection)
+    await sendFn(serverSocket, client, timeline, connection, actionId)
     await client.closed
     const completedAt = clock.isoNow()
     timeline.append({
@@ -903,74 +903,81 @@ test('negative attribution cases over real loopback WebSocket stay fail-closed a
     const report = collectDiagnosticsReport({
       timeline,
       lifecycleEvents: [record],
-      clientClosed: manualClose ? [] : [{ connectionId: connection.id, clientId: connection.clientId, actionId }],
+      clientClosed: [{ connectionId: connection.id, clientId: connection.clientId, actionId }],
       runId: RUN_ID,
       deploymentSha: SHA,
     })
     return { timeline, report }
   }
 
+  const control = await runScenario(async (serverSocket, _client, _timeline, _connection, actionId) => {
+    serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId })))
+    serverSocket.close(1001, 'gateway_drain')
+  })
+  assert.equal(control.report.attribution.status, 'passed', 'positive control')
+  assert.equal(control.report.diagnostics.clientClosed.rows[0].classification, 'gateway_drain', 'positive control')
+
   const cases = [
     ['missing room:drain frame', async (serverSocket) => {
       serverSocket.close(1001, 'gateway_drain')
     }],
-    ['malformed extra key', async (serverSocket) => {
-      serverSocket.send(JSON.stringify({ ...makeRoomDrainFrame(), extra: true }))
+    ['malformed extra key', async (serverSocket, _client, _timeline, _connection, actionId) => {
+      serverSocket.send(JSON.stringify({ ...makeRoomDrainFrame({ actionId }), extra: true }))
       serverSocket.close(1001, 'gateway_drain')
     }],
-    ['malformed controllerEpoch', async (serverSocket) => {
-      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ controllerEpoch: 'bad epoch' })))
+    ['malformed controllerEpoch', async (serverSocket, _client, _timeline, _connection, actionId) => {
+      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId, controllerEpoch: 'bad epoch' })))
       serverSocket.close(1001, 'gateway_drain')
     }],
-    ['foreign runId', async (serverSocket) => {
-      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ runId: 'foreign-run' })))
+    ['foreign runId', async (serverSocket, _client, _timeline, _connection, actionId) => {
+      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId, runId: 'foreign-run' })))
       serverSocket.close(1001, 'gateway_drain')
     }],
-    ['foreign deploymentSha', async (serverSocket) => {
-      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ deploymentSha: OTHER_SHA })))
+    ['foreign deploymentSha', async (serverSocket, _client, _timeline, _connection, actionId) => {
+      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId, deploymentSha: OTHER_SHA })))
       serverSocket.close(1001, 'gateway_drain')
     }],
     ['wrong actionId', async (serverSocket) => {
       serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId: 'other-action' })))
       serverSocket.close(1001, 'gateway_drain')
     }, { actionId: 'other-action' }],
-    ['wrong replicaId', async (serverSocket) => {
-      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ replicaId: 'gateway-9' })))
+    ['wrong replicaId', async (serverSocket, _client, _timeline, _connection, actionId) => {
+      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId, replicaId: 'gateway-9' })))
       serverSocket.close(1001, 'gateway_drain')
     }, { replicaId: 'gateway-9' }],
-    ['wrong instanceId', async (serverSocket) => {
-      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ instanceId: 'gateway-0:other' })))
+    ['wrong instanceId', async (serverSocket, _client, _timeline, _connection, actionId) => {
+      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId, instanceId: 'gateway-0:other' })))
       serverSocket.close(1001, 'gateway_drain')
     }, { instanceId: 'gateway-0:other' }],
-    ['wrong controllerEpoch', async (serverSocket) => {
-      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ controllerEpoch: 'wrong-epoch' })))
+    ['wrong controllerEpoch', async (serverSocket, _client, _timeline, _connection, actionId) => {
+      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId, controllerEpoch: 'wrong-epoch' })))
       serverSocket.close(1001, 'gateway_drain')
     }, { controllerEpoch: 'wrong-epoch' }],
-    ['duplicate room:drain', async (serverSocket) => {
-      serverSocket.send(JSON.stringify(makeRoomDrainFrame()))
-      serverSocket.send(JSON.stringify(makeRoomDrainFrame()))
+    ['duplicate room:drain', async (serverSocket, _client, _timeline, _connection, actionId) => {
+      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId })))
+      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId })))
       serverSocket.close(1001, 'gateway_drain')
     }],
-    ['out-of-order notice after client_closed', async (serverSocket, client, timeline, connection) => {
+    ['out-of-order notice after client_closed', async (serverSocket, client, timeline, connection, actionId) => {
       serverSocket.close(1001, 'gateway_drain')
       await client.closed
       assert.equal(recordGatewayDrainNotice(timeline, {
         phase: 'paced',
-        frame: makeRoomDrainFrame(),
+        frame: makeRoomDrainFrame({ actionId }),
         connection,
       }), null)
     }],
-    ['abnormal 1006 close after valid notice', async (serverSocket) => {
-      serverSocket.send(JSON.stringify(makeRoomDrainFrame()))
+    ['abnormal 1006 close after valid notice', async (serverSocket, _client, _timeline, _connection, actionId) => {
+      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId })))
       await delay(20)
       serverSocket.terminate()
     }],
-    ['1001 close with wrong reason', async (serverSocket) => {
-      serverSocket.send(JSON.stringify(makeRoomDrainFrame()))
+    ['1001 close with wrong reason', async (serverSocket, _client, _timeline, _connection, actionId) => {
+      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId })))
       serverSocket.close(1001, 'other_reason')
     }],
-    ['1000 normal close after valid notice', async (serverSocket) => {
-      serverSocket.send(JSON.stringify(makeRoomDrainFrame()))
+    ['1000 normal close after valid notice', async (serverSocket, _client, _timeline, _connection, actionId) => {
+      serverSocket.send(JSON.stringify(makeRoomDrainFrame({ actionId })))
       serverSocket.close(1000, 'gateway_drain')
     }],
   ]
