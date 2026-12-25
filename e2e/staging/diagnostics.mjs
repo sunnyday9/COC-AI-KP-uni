@@ -665,7 +665,8 @@ function verifyGatewayDrainCausalProof(record, evidence) {
   }
   const requestedAtMs = Date.parse(requested.at)
   const completedAtMs = Date.parse(completed.at)
-  if (!timelineMonotonicAround(timelineRecords, requested, requestedAtMs) ||
+  if (requestedAtMs < Date.parse(record.requestedAt) ||
+      !timelineMonotonicAround(timelineRecords, requested, requestedAtMs) ||
       !timelineMonotonicAround(timelineRecords, completed, completedAtMs)) {
     return mismatch
   }

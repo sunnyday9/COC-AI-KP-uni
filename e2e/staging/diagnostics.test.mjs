@@ -2458,6 +2458,13 @@ test('v2 gateway drain refuses wrong order, duplicate notices, and a competing c
   })
   assert.equal(outcome.classification, 'unclassified')
   assert.equal(outcome.reason, 'causal_time_order_mismatch')
+
+  const laterRequest = operation({ ...record, requestedAt: causalIso(0.17) })
+  const beforeRequest = classifyClientClosed({ timelineId: ordered.byKey.close.timelineId }, {
+    timeline: ordered.timeline, lifecycleEvents: [laterRequest],
+  })
+  assert.equal(beforeRequest.classification, 'unclassified')
+  assert.equal(beforeRequest.reason, 'causal_time_order_mismatch')
 })
 
 test('v2 gateway drain keeps evidence separate for clients of the same drain', () => {
