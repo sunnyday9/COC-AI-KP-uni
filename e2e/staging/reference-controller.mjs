@@ -17,6 +17,7 @@ const UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const SIGNAL_PATTERN = /^[A-Z0-9]{1,16}$/
 const CODE_PATTERN = /^[A-Z0-9_]{1,64}$/
 const BASE_PATH_PATTERN = /^\/(?:[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*)?$/
+const TOKEN_PATTERN = /^[\x21-\x7e]{16,}$/
 const ALL_ROLES = new Set(['gateway', 'room-worker', 'preparation-worker'])
 const WORKER_ROLES = new Set(['room-worker', 'preparation-worker'])
 const KILL_SIGNALS = new Set(['SIGTERM', 'SIGKILL'])
@@ -64,7 +65,11 @@ function sameKeys(value, expected) {
 
 function normalizeBasePath(value) {
   if (value === '' || value === undefined) return ''
-  if (typeof value !== 'string' || !BASE_PATH_PATTERN.test(value) || value.includes('..')) {
+  if (
+    typeof value !== 'string' ||
+    !BASE_PATH_PATTERN.test(value) ||
+    value.split('/').some((segment) => segment === '.' || segment === '..')
+  ) {
     throw new ReferenceControllerError('INVALID_BASE_PATH')
   }
   return value === '/' ? '' : value
@@ -243,7 +248,7 @@ export async function createReferenceTargetController({
 } = {}) {
   if (!isValidId(runId)) throw new ReferenceControllerError('INVALID_RUN_ID')
   if (!isValidSha(deploymentSha)) throw new ReferenceControllerError('INVALID_DEPLOYMENT_SHA')
-  if (typeof token !== 'string' || token.length < 16 || /[\r\n]/.test(token)) {
+  if (typeof token !== 'string' || !TOKEN_PATTERN.test(token)) {
     throw new ReferenceControllerError('INVALID_TOKEN')
   }
   if (!isValidId(controllerEpoch)) throw new ReferenceControllerError('INVALID_CONTROLLER_EPOCH')
@@ -292,7 +297,13 @@ export async function createReferenceTargetController({
     sendJson(res, { code, ...extra }, status)
   }
 
-  function createRecord(input, { allowReplaceInactive = false } = {}) {
+  function cleanupRejectedChild(child) {
+    if (child && typeof child.kill === 'function' && child.exitCode == null && child.signalCode == null) {
+      try { child.kill('SIGKILL') } catch {}
+    }
+  }
+
+  function buildRecord(input, { allowReplaceInactive = false, requireReady = false, expectedRevision = null } = {}) {
     if (!isPlainObject(input)) throw new ReferenceControllerError('INVALID_REPLICA')
     const {
       replicaId,
@@ -309,6 +320,12 @@ export async function createReferenceTargetController({
     } = input
     if (!isValidId(replicaId) || !isValidId(instanceId) || !ALL_ROLES.has(role) || !isValidSha(revision)) {
       throw new ReferenceControllerError('INVALID_REPLICA')
+    }
+    if (expectedRevision !== null && revision !== expectedRevision) {
+      throw new ReferenceControllerError('REVISION_MISMATCH', 409)
+    }
+    if (typeof ready !== 'boolean') {
+      throw new ReferenceControllerError('INVALID_READY')
     }
     if (seenInstanceIds.has(instanceId)) {
       throw new ReferenceControllerError('DUPLICATE_INSTANCE', 409)
@@ -333,17 +350,25 @@ export async function createReferenceTargetController({
     const normalizedResources = validateResources(resources)
     const alreadyExited = child.exitCode != null || child.signalCode != null
     const nowIso = new Date().toISOString()
-    const record = {
+    const resolvedStartedAt = startedAt ?? nowIso
+    const resolvedReadyAt = alreadyExited ? readyAt : (ready ? (readyAt ?? resolvedStartedAt) : readyAt)
+    if (resolvedReadyAt !== undefined && Date.parse(resolvedReadyAt) < Date.parse(resolvedStartedAt)) {
+      throw new ReferenceControllerError('INVALID_TIMESTAMP')
+    }
+    if (requireReady && (alreadyExited || !ready || !resolvedReadyAt)) {
+      throw new ReferenceControllerError('REPLACE_NOT_READY', 409)
+    }
+    return {
       replicaId,
       instanceId,
       role,
       revision,
-      ready: alreadyExited ? false : Boolean(ready),
+      ready: alreadyExited ? false : ready,
       active: !alreadyExited,
       origin: role === 'gateway' ? normalizedOrigin : undefined,
       host: role === 'gateway' ? undefined : replicaHost,
-      startedAt: startedAt ?? nowIso,
-      readyAt: alreadyExited ? readyAt : (ready ? (readyAt ?? nowIso) : readyAt),
+      startedAt: resolvedStartedAt,
+      readyAt: resolvedReadyAt,
       exitedAt: alreadyExited ? nowIso : undefined,
       exitCode: alreadyExited && Number.isSafeInteger(child.exitCode) && child.exitCode >= 0 ? child.exitCode : undefined,
       signal: alreadyExited && typeof child.signalCode === 'string' && SIGNAL_PATTERN.test(child.signalCode)
@@ -354,6 +379,10 @@ export async function createReferenceTargetController({
       child,
       exitPromise: null,
     }
+  }
+
+  function commitRecord(record) {
+    const alreadyExited = !record.active
     record.exitPromise = alreadyExited
       ? Promise.resolve({
         exitedAt: record.exitedAt,
@@ -361,7 +390,7 @@ export async function createReferenceTargetController({
         signal: record.signal,
       })
       : new Promise((resolve) => {
-        child.once('exit', (code, signal) => {
+        record.child.once('exit', (code, signal) => {
           const exitedAt = new Date().toISOString()
           record.active = false
           record.ready = false
@@ -375,13 +404,13 @@ export async function createReferenceTargetController({
           })
         })
       })
-    seenInstanceIds.add(instanceId)
-    replicas.set(replicaId, record)
+    seenInstanceIds.add(record.instanceId)
+    replicas.set(record.replicaId, record)
     return record
   }
 
   function registerReplica(input, options) {
-    return publicReplica(createRecord(input, options))
+    return publicReplica(commitRecord(buildRecord(input, options)))
   }
 
   async function waitForRecordExit(record) {
@@ -543,25 +572,23 @@ export async function createReferenceTargetController({
       return
     }
     if (!isPlainObject(spawned) || spawned.instanceId === previousInstanceId) {
+      cleanupRejectedChild(spawned?.child)
       rejectAction(res, request, 'REPLACE_INVALID_INSTANCE')
       return
     }
     let replacement
     try {
-      replacement = createRecord({
+      replacement = commitRecord(buildRecord({
         ...spawned,
         replicaId,
         role,
-        revision: spawned.revision ?? deploymentSha,
-        ready: spawned.ready ?? true,
-      }, { allowReplaceInactive: true })
+        revision: spawned.revision === undefined ? deploymentSha : spawned.revision,
+        ready: spawned.ready === undefined ? true : spawned.ready,
+      }, { allowReplaceInactive: true, requireReady: true, expectedRevision: deploymentSha }))
     } catch (error) {
+      cleanupRejectedChild(spawned.child)
       const code = error instanceof ReferenceControllerError ? error.code : 'REPLACE_INVALID_INSTANCE'
       rejectAction(res, request, code)
-      return
-    }
-    if (!replacement.active || !replacement.ready || !replacement.readyAt) {
-      rejectAction(res, request, 'REPLACE_NOT_READY')
       return
     }
     emit('replace_ready', {
@@ -756,6 +783,9 @@ export async function createReferenceTargetController({
     controllerEpoch,
     registerReplica,
     listReplicas: () => [...replicas.values()].map(publicReplica),
-    close: () => new Promise((resolve) => server.close(() => resolve())),
+    close: () => new Promise((resolve) => {
+      server.close(() => resolve())
+      server.closeAllConnections?.()
+    }),
   }
 }

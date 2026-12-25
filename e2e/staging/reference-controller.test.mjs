@@ -189,6 +189,7 @@ function httpsJson(url, { method = 'GET', token = TOKEN, body = undefined } = {}
       path: parsed.pathname + parsed.search,
       method,
       ca: tls.caPem,
+      agent: false,
       headers: {
         ...(token === null ? {} : { authorization: `Bearer ${token}` }),
         ...(payload === null ? {} : {
@@ -539,7 +540,11 @@ test('reference controller handles replace lifecycle, idempotency, confirm hook,
   ])
   const statuses = [firstDrain.status, concurrentDrain.status].sort()
   assert.deepEqual(statuses, [200, 409])
-  assert.equal([firstDrain, concurrentDrain].find((r) => r.status === 409).json.code, 'ACTION_IN_PROGRESS')
+  assert.ok(
+    ['ACTION_IN_PROGRESS', 'ALREADY_EXITED'].includes(
+      [firstDrain, concurrentDrain].find((r) => r.status === 409).json.code,
+    ),
+  )
 
   const replaceReq = {
     schemaVersion: 1,
@@ -640,4 +645,223 @@ test('reference controller leaves confirmFixture and replace unavailable when no
   })
   assert.equal(replaceRes.status, 409)
   assert.equal(replaceRes.json.code, 'REPLACE_UNAVAILABLE')
+})
+
+test('reference controller validates basePath, token, ready, timestamps, and confirmFixture errors', async (t) => {
+  const expectCreateRejected = async (opts, code) => {
+    let created = null
+    try {
+      created = await createReferenceTargetController(opts)
+    } catch (error) {
+      assert.ok(error instanceof ReferenceControllerError && error.code === code, `expected ${code}, got ${error?.code ?? error}`)
+      return
+    }
+    await created.close()
+    assert.fail(`expected ${code} rejection`)
+  }
+  for (const badBasePath of ['/./control', '/a/./b', '/a/../b']) {
+    await expectCreateRejected({
+      runId: RUN_ID, deploymentSha: SHA, token: TOKEN, tls: { cert: tls.cert, key: tls.key }, basePath: badBasePath,
+    }, 'INVALID_BASE_PATH')
+  }
+  for (const badToken of [' ' + TOKEN, TOKEN + ' ', 'tok with space 1234', TOKEN + '\u00e9', TOKEN + '\x00x']) {
+    await expectCreateRejected({
+      runId: RUN_ID, deploymentSha: SHA, token: badToken, tls: { cert: tls.cert, key: tls.key },
+    }, 'INVALID_TOKEN')
+  }
+
+  let confirmBehavior = null
+  const secretToken = 'super-secret-fixture-value-xyz'
+  const controller = await createReferenceTargetController({
+    runId: RUN_ID,
+    deploymentSha: SHA,
+    token: TOKEN,
+    tls: { cert: tls.cert, key: tls.key },
+    basePath: '/control',
+    confirmFixture: async () => confirmBehavior(),
+  })
+  t.after(() => controller.close())
+
+  const initial = await spawnChild(t, { role: 'room-worker', script: gatewayScript })
+  assert.throws(() => controller.registerReplica({
+    replicaId: 'bad-ready', instanceId: 'bad-ready-1', role: 'room-worker', host: '127.0.0.1',
+    child: initial.child, ready: 'yes',
+  }), (error) => error instanceof ReferenceControllerError && error.code === 'INVALID_READY')
+  assert.throws(() => controller.registerReplica({
+    replicaId: 'bad-time', instanceId: 'bad-time-1', role: 'room-worker', host: '127.0.0.1',
+    child: initial.child, startedAt: '2026-12-25T10:00:05.000Z', readyAt: '2026-12-25T10:00:04.000Z',
+  }), (error) => error instanceof ReferenceControllerError && error.code === 'INVALID_TIMESTAMP')
+
+  confirmBehavior = () => { throw new Error('leaked ' + secretToken) }
+  const confirmSecretErr = await httpsJson(controller.endpoint + '/v1/staging-fixture/confirm', {
+    method: 'POST', body: { fixtureId: 'fx-1' },
+  })
+  assert.equal(confirmSecretErr.status, 409)
+  assert.equal(confirmSecretErr.json.code, 'CONFIRM_FAILED')
+  assert.equal(confirmSecretErr.text.includes(secretToken), false)
+
+  confirmBehavior = () => { throw Object.assign(new Error('nope ' + secretToken), { code: 'FIXTURE_BUSY' }) }
+  const confirmCodedErr = await httpsJson(controller.endpoint + '/v1/staging-fixture/confirm', {
+    method: 'POST', body: { fixtureId: 'fx-1' },
+  })
+  assert.equal(confirmCodedErr.status, 409)
+  assert.equal(confirmCodedErr.json.code, 'FIXTURE_BUSY')
+  assert.equal(confirmCodedErr.text.includes(secretToken), false)
+
+  for (const invalidReturn of ['ok', [], null]) {
+    confirmBehavior = () => invalidReturn
+    const badConfirm = await httpsJson(controller.endpoint + '/v1/staging-fixture/confirm', {
+      method: 'POST', body: { fixtureId: 'fx-1' },
+    })
+    assert.equal(badConfirm.status, 500)
+    assert.equal(badConfirm.json.code, 'CONFIRM_INVALID')
+  }
+})
+
+test('reference controller keeps replacement atomic and cleans up rejected children', async (t) => {
+  let nextSpawn = null
+  const controller = await createReferenceTargetController({
+    runId: RUN_ID,
+    deploymentSha: SHA,
+    token: TOKEN,
+    tls: { cert: tls.cert, key: tls.key },
+    basePath: '/control',
+    spawnReplica: async () => nextSpawn(),
+  })
+  t.after(() => controller.close())
+
+  const initial = await spawnChild(t, { role: 'room-worker', script: gatewayScript })
+  controller.registerReplica({
+    replicaId: 'room-worker-0',
+    instanceId: 'room-worker-0-orig-1',
+    role: 'room-worker',
+    host: '127.0.0.1',
+    child: initial.child,
+  })
+
+  const stopRes = await httpsJson(controller.endpoint + '/v1/actions', {
+    method: 'POST',
+    body: {
+      schemaVersion: 1, runId: RUN_ID, deploymentSha: SHA, actionId: 'stop-atomic-1',
+      operation: 'stopWorker', replicaId: 'room-worker-0', role: 'room-worker',
+      instanceId: 'room-worker-0-orig-1', killSignal: 'SIGKILL',
+    },
+  })
+  assert.equal(stopRes.status, 200)
+
+  const replaceBase = {
+    schemaVersion: 1, runId: RUN_ID, deploymentSha: SHA, operation: 'replaceWorker',
+    replicaId: 'room-worker-0', role: 'room-worker', previousInstanceId: 'room-worker-0-orig-1',
+  }
+
+  nextSpawn = () => { throw Object.assign(new Error('spawn boom'), { code: 'SPAWN_DENIED' }) }
+  const spawnThrow = await httpsJson(controller.endpoint + '/v1/actions', {
+    method: 'POST', body: { ...replaceBase, actionId: 'replace-throw-1' },
+  })
+  assert.equal(spawnThrow.status, 409)
+  assert.equal(spawnThrow.json.code, 'REPLACE_FAILED')
+  assert.equal(spawnThrow.json.reason, 'SPAWN_DENIED')
+
+  const exitedReplacement = await spawnChild(t, { role: 'room-worker', script: gatewayScript })
+  const exitedDone = new Promise((resolve) => exitedReplacement.child.once('exit', resolve))
+  exitedReplacement.child.kill('SIGKILL')
+  await exitedDone
+  nextSpawn = () => ({ instanceId: 'room-worker-0-exited-2', host: '127.0.0.1', child: exitedReplacement.child })
+  const exitedRes = await httpsJson(controller.endpoint + '/v1/actions', {
+    method: 'POST', body: { ...replaceBase, actionId: 'replace-exited-1' },
+  })
+  assert.equal(exitedRes.status, 409)
+  assert.equal(exitedRes.json.code, 'REPLACE_NOT_READY')
+  assert.equal(controller.listReplicas().find((r) => r.replicaId === 'room-worker-0').instanceId, 'room-worker-0-orig-1')
+
+  const unreadyChild = await spawnChild(t, { role: 'room-worker', script: gatewayScript })
+  const unreadyExited = new Promise((resolve) => unreadyChild.child.once('exit', resolve))
+  nextSpawn = () => ({ instanceId: 'room-worker-0-unready-3', host: '127.0.0.1', child: unreadyChild.child, ready: false })
+  const unreadyRes = await httpsJson(controller.endpoint + '/v1/actions', {
+    method: 'POST', body: { ...replaceBase, actionId: 'replace-unready-1' },
+  })
+  assert.equal(unreadyRes.status, 409)
+  assert.equal(unreadyRes.json.code, 'REPLACE_NOT_READY')
+  assert.equal(controller.listReplicas().find((r) => r.replicaId === 'room-worker-0').instanceId, 'room-worker-0-orig-1')
+  await unreadyExited
+
+  const badRevChild = await spawnChild(t, { role: 'room-worker', script: gatewayScript })
+  const badRevExited = new Promise((resolve) => badRevChild.child.once('exit', resolve))
+  nextSpawn = () => ({ instanceId: 'room-worker-0-badrev-4', host: '127.0.0.1', child: badRevChild.child, revision: OTHER_SHA })
+  const badRevRes = await httpsJson(controller.endpoint + '/v1/actions', {
+    method: 'POST', body: { ...replaceBase, actionId: 'replace-badrev-1' },
+  })
+  assert.equal(badRevRes.status, 409)
+  assert.equal(badRevRes.json.code, 'REVISION_MISMATCH')
+  assert.equal(controller.listReplicas().find((r) => r.replicaId === 'room-worker-0').instanceId, 'room-worker-0-orig-1')
+  await badRevExited
+
+  const retryChild = await spawnChild(t, { role: 'room-worker', script: gatewayScript })
+  nextSpawn = () => ({ instanceId: 'room-worker-0-retry-5', host: '127.0.0.1', child: retryChild.child })
+  const retryRes = await httpsJson(controller.endpoint + '/v1/actions', {
+    method: 'POST', body: { ...replaceBase, actionId: 'replace-retry-1' },
+  })
+  assert.equal(retryRes.status, 200)
+  assert.equal(retryRes.json.replica.instanceId, 'room-worker-0-retry-5')
+
+  const badDupChild = await spawnChild(t, { role: 'room-worker', script: gatewayScript })
+  t.after(() => { if (badDupChild.child.exitCode === null) badDupChild.child.kill('SIGKILL') })
+  const badStop = await httpsJson(controller.endpoint + '/v1/actions', {
+    method: 'POST',
+    body: {
+      schemaVersion: 1, runId: RUN_ID, deploymentSha: SHA, actionId: 'stop-atomic-2',
+      operation: 'stopWorker', replicaId: 'room-worker-0', role: 'room-worker',
+      instanceId: 'room-worker-0-retry-5', killSignal: 'SIGKILL',
+    },
+  })
+  assert.equal(badStop.status, 200)
+  const dupExited = new Promise((resolve) => badDupChild.child.once('exit', resolve))
+  nextSpawn = () => ({ instanceId: 'room-worker-0-orig-1', host: '127.0.0.1', child: badDupChild.child })
+  const dupRes = await httpsJson(controller.endpoint + '/v1/actions', {
+    method: 'POST',
+    body: { ...replaceBase, previousInstanceId: 'room-worker-0-retry-5', actionId: 'replace-dup-1' },
+  })
+  assert.equal(dupRes.status, 409)
+  assert.equal(dupRes.json.code, 'DUPLICATE_INSTANCE')
+  await dupExited
+})
+
+test('reference controller rejects concurrent second action on same replica deterministically', async (t) => {
+  let secondPromise = null
+  const controller = await createReferenceTargetController({
+    runId: RUN_ID,
+    deploymentSha: SHA,
+    token: TOKEN,
+    tls: { cert: tls.cert, key: tls.key },
+    onEvent: (event) => {
+      if (event.kind === 'accept' && event.actionId === 'drain-lock-1' && secondPromise === null) {
+        secondPromise = httpsJson(controller.endpoint + '/v1/actions', {
+          method: 'POST',
+          body: {
+            schemaVersion: 1, runId: RUN_ID, deploymentSha: SHA, actionId: 'drain-lock-2',
+            operation: 'drainGateway', replicaId: 'gateway-lock', role: 'gateway',
+            instanceId: 'gateway-lock-1',
+          },
+        })
+      }
+    },
+  })
+  t.after(() => controller.close())
+  const gw = await spawnChild(t, { role: 'gateway', script: gatewayScript })
+  controller.registerReplica({
+    replicaId: 'gateway-lock', instanceId: 'gateway-lock-1', role: 'gateway',
+    origin: `https://127.0.0.1:${gw.port}`, child: gw.child,
+  })
+  const firstRes = await httpsJson(controller.endpoint + '/v1/actions', {
+    method: 'POST',
+    body: {
+      schemaVersion: 1, runId: RUN_ID, deploymentSha: SHA, actionId: 'drain-lock-1',
+      operation: 'drainGateway', replicaId: 'gateway-lock', role: 'gateway',
+      instanceId: 'gateway-lock-1',
+    },
+  })
+  const secondRes = await secondPromise
+  assert.equal(firstRes.status, 200)
+  assert.equal(secondRes.status, 409)
+  assert.equal(secondRes.json.code, 'ACTION_IN_PROGRESS')
 })
