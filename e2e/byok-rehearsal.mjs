@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createByokGuard, DOCUMENTED_LIMITS } from './lib/byok-guard.mjs'
-import { startByokRelay } from './lib/byok-relay.mjs'
+import { isOpencodeGoUrl, startByokRelay } from './lib/byok-relay.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const { values } = parseArgs({ options: {
@@ -294,9 +294,11 @@ async function rehearsal() {
 
 try {
   const liveUrl = live?.url ?? null
+  const explicitSession = process.env.STAGING_BYOK_OPENCODE_SESSION?.trim()
+  const opencodeSession = explicitSession || (liveUrl && isOpencodeGoUrl(liveUrl) ? `ses_${randomBytes(12).toString('hex')}` : null)
   relay = await startByokRelay({
     token: relayToken, guard, liveUrl, apiKey: live?.apiKey, model: live?.model ?? 'rehearsal-model',
-    maxOutputTokens, usageEnabled: live?.usageEnabled ?? false,
+    maxOutputTokens, usageEnabled: live?.usageEnabled ?? false, opencodeSession,
   })
   if (values.scenario === 'guard-deadline') {
     await delay(1)
