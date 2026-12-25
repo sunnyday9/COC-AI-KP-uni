@@ -137,6 +137,17 @@ export interface RoomActionQueuedFrame {
   expiresAt: number
 }
 
+/** Graceful gateway drain notification frame; kept outside RoomServerFrame. */
+export interface RoomDrainFrame {
+  type: 'room:drain'
+  runId: string
+  deploymentSha: string
+  actionId: string
+  replicaId: string
+  instanceId: string
+  controllerEpoch: string
+}
+
 /** REST /api/rooms 响应（roomService 客户端契约）。 */
 export interface RoomListItem {
   roomId: string

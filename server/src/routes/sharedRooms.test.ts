@@ -1065,10 +1065,13 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
             AND query LIKE '%AS current_owner%' AND $1 = ANY(pg_blocking_pids(pid))
         `, [held.rows[0].pid])).rowCount).toBe(1)
 
-        // The idle socket closes as soon as drain starts, while the room lock still blocks cleanup.
+        // The idle socket closes gracefully as soon as drain starts, while the room lock still blocks cleanup.
         const witnessClosed = drainWitness.closed()
         departureGateway.send('drain')
-        expect((await witnessClosed)[0]).toBe(1006)
+        const [witnessCode, witnessReason] = await witnessClosed
+        expect(witnessCode).toBe(1001)
+        expect(witnessReason.toString()).toBe('gateway_drain')
+        expect(drainWitness.frames).toEqual([])
       } finally {
         try {
           await blocker.query('ROLLBACK')
