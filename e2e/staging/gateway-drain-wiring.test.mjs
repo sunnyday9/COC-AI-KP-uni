@@ -757,16 +757,12 @@ test('invalid direct IPC drain notices and non-gateway children fail closed with
     timeline,
     connection: { id: 'conn-invalid', clientId: 31, replicaId: REPLICA_ID, instanceId: INSTANCE_ID, revision: SHA },
   })
-  const nullProtoEnvelope = Object.create(null)
-  nullProtoEnvelope.type = 'drain'
-  nullProtoEnvelope.notice = makeValidNotice({ controllerEpoch: 'bad epoch' })
   const invalidMessages = [
     { type: 'drain', notice: null },
     { type: 'drain', notice: makeValidNotice(), extra: 1 },
     { type: 'drain', notice: { ...makeValidNotice(), extra: 1 } },
     { type: 'drain', notice: makeValidNotice({ deploymentSha: '0'.repeat(40) }) },
     { type: 'drain', notice: makeValidNotice({ controllerEpoch: 'bad epoch' }) },
-    nullProtoEnvelope,
   ]
   for (const message of invalidMessages) {
     gw.child.send(message)
@@ -777,6 +773,79 @@ test('invalid direct IPC drain notices and non-gateway children fail closed with
   assert.equal(client.frames.length, 0)
   assert.equal(gw.child.exitCode, null)
   assert.equal(gw.all.filter((message) => message?.type === 'test_sigterm').length, 0)
+
+  // IPC normalizes prototypes and strips accessors; emit in-process to exercise keeper envelope checks.
+  const envelopeProbe = await new Promise((resolve, reject) => {
+    const script = `
+      const { registerGatewayDrainHandler } = await import(${JSON.stringify(gatewayDrainUrl)})
+      const notice = ${JSON.stringify(makeValidNotice())}
+      const calls = []
+      let sigterms = 0
+      let typeGetterCalls = 0
+      registerGatewayDrainHandler((received) => {
+        calls.push(received)
+        return true
+      })
+      process.on('SIGTERM', () => { sigterms++ })
+      const nullProto = Object.assign(Object.create(null), { type: 'drain', notice })
+      const accessorType = { notice }
+      Object.defineProperty(accessorType, 'type', {
+        enumerable: true,
+        get() { typeGetterCalls++; return 'drain' },
+      })
+      const nonEnumType = { notice }
+      Object.defineProperty(nonEnumType, 'type', {
+        enumerable: false,
+        value: 'drain',
+      })
+      const inheritedType = Object.assign(Object.create({ type: 'drain' }), { notice })
+      const results = []
+      for (const [label, envelope] of [
+        ['nullProto', nullProto],
+        ['accessorType', accessorType],
+        ['nonEnumType', nonEnumType],
+        ['inheritedType', inheritedType],
+      ]) {
+        const before = calls.length
+        process.emit('message', envelope)
+        results.push({ label, drained: calls.length > before, sigterms, typeGetterCalls })
+      }
+      const beforeValid = calls.length
+      process.emit('message', { type: 'drain', notice })
+      results.push({ label: 'valid', drained: calls.length === beforeValid + 1, sigterms, typeGetterCalls })
+      process.send({ type: 'probe_result', results })
+      process.exit(0)
+    `
+    const child = spawn(process.execPath, [
+      '--import', tsxLoader,
+      '--import', keeperFixtureUrl,
+      '--input-type=module',
+      '--eval', script,
+    ], {
+      env: makeChildEnv(),
+      stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+      windowsHide: true,
+    })
+    let stderr = ''
+    let result = null
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', (chunk) => { stderr += chunk })
+    child.on('message', (message) => {
+      if (message?.type === 'probe_result') result = message.results
+    })
+    child.once('error', reject)
+    child.once('close', (code) => {
+      if (code !== 0 || !result) reject(new Error(`envelope probe failed (code=${code}): ${stderr}`))
+      else resolve(result)
+    })
+  })
+  assert.deepEqual(envelopeProbe, [
+    { label: 'nullProto', drained: false, sigterms: 0, typeGetterCalls: 0 },
+    { label: 'accessorType', drained: false, sigterms: 0, typeGetterCalls: 0 },
+    { label: 'nonEnumType', drained: false, sigterms: 0, typeGetterCalls: 0 },
+    { label: 'inheritedType', drained: false, sigterms: 0, typeGetterCalls: 0 },
+    { label: 'valid', drained: true, sigterms: 0, typeGetterCalls: 0 },
+  ])
 
   // Node JSON IPC strips keys with value undefined; structured clone preserves the property.
   const gwAdvanced = await spawnGatewayChild(t, {}, { serialization: 'advanced' })
@@ -841,7 +910,6 @@ test('negative attribution cases over real loopback WebSocket stay fail-closed a
     const serverSocket = await serverReady
     await sendFn(serverSocket, client, timeline, connection, actionId)
     await client.closed
-    const completedAt = clock.isoNow()
     timeline.append({
       phase: 'paced',
       event: 'gateway_drain_completed',
@@ -853,6 +921,7 @@ test('negative attribution cases over real loopback WebSocket stay fail-closed a
       revision: SHA,
       role: 'gateway',
     })
+    const completedAt = clock.isoNow()
     const exitedAt = new Date(Date.parse(completedAt) + 100).toISOString()
     const record = {
       schemaVersion: 1,

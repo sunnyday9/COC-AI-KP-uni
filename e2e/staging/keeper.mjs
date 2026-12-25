@@ -58,7 +58,13 @@ function matchesRelayIdentity(notice) {
 
 function handleDirectDrainNotice(message) {
   try {
-    if (typeof message !== 'object' || message === null || message.type !== 'drain' || !('notice' in message)) {
+    if (typeof message !== 'object' || message === null || !('notice' in message)) {
+      return false
+    }
+    const typeDesc = Object.getOwnPropertyDescriptor(message, 'type')
+    if (!typeDesc || !typeDesc.enumerable || !('value' in typeDesc) || typeDesc.value !== 'drain') {
+      if (typeDesc && !('value' in typeDesc)) return true
+      if (message.type === 'drain') return true
       return false
     }
     if (!isPlainObject(message) || !isGateway() || !directIpcAvailable()) return true
@@ -76,8 +82,8 @@ function handleDirectDrainNotice(message) {
 }
 
 function handleDirectMessage(message) {
-  if (handleCausalChallenge(message)) return
   if (handleDirectDrainNotice(message)) return
+  if (handleCausalChallenge(message)) return
   handleControlMessage(message)
 }
 
@@ -119,8 +125,8 @@ if (isMainThread) {
     relayTransport.onMessage((message) => handleControlMessage(message))
     if (process.env.AIKP_TARGET_CAUSAL_ACK === '1' && directIpcAvailable()) {
       process.on('message', (message) => {
-        if (handleCausalChallenge(message)) return
-        handleDirectDrainNotice(message)
+        if (handleDirectDrainNotice(message)) return
+        handleCausalChallenge(message)
       })
     }
     void relayTransport.closed.then(() => {
