@@ -52,9 +52,20 @@ class FakeSocket extends EventEmitter implements DrainableSocket {
     this.closeImmediately = closeImmediately
   }
 
-  send(data: string, cb?: (error?: Error) => void): void {
+  send(data: unknown, cb?: (err?: Error) => void): void
+  send(
+    data: unknown,
+    options: { mask?: boolean; binary?: boolean; compress?: boolean; fin?: boolean },
+    cb?: (err?: Error) => void,
+  ): void
+  send(
+    data: unknown,
+    optionsOrCb?: { mask?: boolean; binary?: boolean; compress?: boolean; fin?: boolean } | ((err?: Error) => void),
+    maybeCb?: (err?: Error) => void,
+  ): void {
+    const cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb
     this.events.push('send')
-    this.sent.push(data)
+    this.sent.push(String(data))
     if (this.sendBehavior === 'throw') throw new Error('send failed')
     if (this.sendBehavior === 'callback') {
       queueMicrotask(() => {
@@ -191,13 +202,12 @@ describe('gatewayDrain', () => {
       cleanupPresence: async () => { steps.push('cleanupPresence') },
       exit: (code) => { exits.push(code) },
     })
-    const unregister = registerGatewayDrainHandler((notice) => { void controller.drain(notice) })
+    const unregister = registerGatewayDrainHandler((notice) => controller.drain(notice))
     try {
       expect(requestGatewayDrain(VALID_NOTICE)).toBe(true)
       expect(controller.drain()).toBe(false)
       expect(requestGatewayDrain()).toBe(false)
-      await Promise.resolve()
-      await Promise.resolve()
+      await new Promise<void>((resolve) => setImmediate(resolve))
       expect(receivedNotices).toEqual([VALID_NOTICE])
       expect(steps).toEqual(['markDraining', 'abortLifetime', 'closeSockets', 'closeServer', 'cleanupPresence'])
       expect(exits).toEqual([0])
@@ -216,7 +226,7 @@ describe('gatewayDrain', () => {
       cleanupPresence: async () => { started() },
       exit: started,
     })
-    const unregister = registerGatewayDrainHandler((notice) => { void controller.drain(notice) })
+    const unregister = registerGatewayDrainHandler((notice) => controller.drain(notice))
     try {
       expect(requestGatewayDrain({ ...VALID_NOTICE, deploymentSha: '0'.repeat(40) })).toBe(false)
       expect(requestGatewayDrain({ ...VALID_NOTICE, extra: 'nope' } as GatewayDrainNotice)).toBe(false)

@@ -17,6 +17,7 @@ import { roomWorkerId } from './services/roomStorage.js'
 import { executeRoomCommand } from './services/roomCommands.js'
 import { initializeRoomMailbox, runRoomMailbox } from './services/roomMailbox.js'
 import { initializeRoomPresence } from './db/postgresRoomPresenceSchema.js'
+import { closeSocketsGracefully, createGatewayDrainController, registerGatewayDrainHandler } from './ws/gatewayDrain.js'
 import { markGatewayDraining, runGatewayPresence, waitForGatewayPresenceCleanup } from './ws/gatewayPresence.js'
 import { markTransportReset } from './ws/sendFrame.js'
 import { runGatewayRoomFanout } from './ws/gatewayRooms.js'
@@ -212,22 +213,28 @@ async function startServer(): Promise<void> {
   const sockets = createWsServer(httpServer)
   if (ROOM_RUNTIME === 'gateway') {
     const lifetime = new AbortController()
-    const drain = () => {
-      markGatewayDraining()
-      lifetime.abort()
-      for (const socket of sockets.clients) markTransportReset(socket)
-      const closed = Promise.all([
+    const controller = createGatewayDrainController({
+      markDraining: markGatewayDraining,
+      abortLifetime: () => lifetime.abort(),
+      closeSockets: async (notice) => {
+        const activeSockets = [...sockets.clients]
+        for (const socket of activeSockets) markTransportReset(socket)
+        await closeSocketsGracefully(activeSockets, notice)
+      },
+      closeServer: () => Promise.all([
         new Promise<void>((resolve) => sockets.close(() => resolve())),
         new Promise<void>((resolve) => httpServer.close(() => resolve())),
-      ])
-      for (const socket of sockets.clients) socket.terminate()
-      void closed.then(waitForGatewayPresenceCleanup).then(() => process.exit(0))
-      setTimeout(() => process.exit(0), 5_000).unref()
-    }
+      ]).then(() => {}),
+      cleanupPresence: waitForGatewayPresenceCleanup,
+      exit: (code) => process.exit(code),
+    })
+    const drain = () => { void controller.drain() }
+    const unregisterDrain = registerGatewayDrainHandler((notice) => controller.drain(notice))
     process.once('SIGTERM', drain)
     process.once('SIGINT', drain)
     httpServer.once('close', () => {
       lifetime.abort()
+      unregisterDrain()
       process.off('SIGTERM', drain)
       process.off('SIGINT', drain)
     })
