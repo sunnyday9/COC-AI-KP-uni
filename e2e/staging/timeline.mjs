@@ -147,8 +147,63 @@ export function normalizeObservedWsClose(code, reason) {
   return normalized
 }
 
-export async function closeSocketForReconnect(socket, { finishManual } = {}) {
+function matchesPendingDrainNotice(notice, connection, { intent, actionId } = {}) {
+  return Boolean(
+    notice &&
+    connection &&
+    !connection.closedRecorded &&
+    intent === 'gateway_drain' &&
+    typeof actionId === 'string' &&
+    actionId.length > 0 &&
+    notice.actionId === actionId &&
+    notice.replicaId === connection.replicaId &&
+    notice.instanceId === connection.instanceId &&
+    notice.revision === connection.revision &&
+    notice.clientId === connection.clientId &&
+    notice.roomId === connection.roomId
+  )
+}
+
+export async function closeSocketForReconnect(
+  socket,
+  {
+    notice = null,
+    connection = null,
+    intent = null,
+    actionId = null,
+    timeoutMs = DEFAULT_DRAIN_CLOSE_WAIT_MS,
+    signal = null,
+    finishManual = null,
+  } = {},
+) {
   if (!socket) return false
+  if (connection?.closedRecorded) return true
+  const waitMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0
+  if (
+    waitMs > 0 &&
+    !signal?.aborted &&
+    socket.readyState !== 3 &&
+    matchesPendingDrainNotice(notice, connection, { intent, actionId })
+  ) {
+    const closedByPeer = await new Promise((resolve) => {
+      let settled = false
+      const settle = (value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        socket.off('close', onClose)
+        signal?.removeEventListener('abort', onAbort)
+        resolve(value)
+      }
+      const onClose = () => settle(Boolean(connection.closedRecorded))
+      const onAbort = () => settle(Boolean(connection.closedRecorded))
+      const timer = setTimeout(() => settle(Boolean(connection.closedRecorded)), waitMs)
+      timer.unref?.()
+      socket.once('close', onClose)
+      signal?.addEventListener('abort', onAbort, { once: true })
+    })
+    if (closedByPeer) return true
+  }
   socket.terminate()
   finishManual?.()
   return false
