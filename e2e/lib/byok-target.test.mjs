@@ -397,7 +397,7 @@ for (const [scenario, expectedStop] of [
       ...config,
       onRelayReady(info) { shared.relayUrl = info.url },
     })
-    assert.equal(ok, true)
+    assert.equal(ok, true, JSON.stringify(report))
     assert.equal(report.status, 'completed')
     assert.equal(report.stopReason, expectedStop)
     assert.equal(report.metrics.spending.pendingRequests, 0)
@@ -480,6 +480,7 @@ test('HTTPS gateways succeed with matching gatewayCaPem and fail closed without 
 })
 
 test('parseTargetByokConfig accepts valid live configuration and Gemini usage opt-in', () => {
+  const geminiUrl = 'https://generativelanguage.googleapis.com/v1beta/openai'
   const config = parseTargetByokConfig({
     options: {
       live: true,
@@ -488,7 +489,10 @@ test('parseTargetByokConfig accepts valid live configuration and Gemini usage op
       relayBaseUrl: LIVE_RELAY_URL,
       relayBindPort: 8443,
     },
-    env: validLiveEnv({ STAGING_BYOK_GEMINI_USAGE: '1' }),
+    env: validLiveEnv({
+      STAGING_BYOK_PROVIDER_URL: geminiUrl,
+      STAGING_BYOK_GEMINI_USAGE: '1',
+    }),
   })
   assert.equal(config.mode, 'live')
   assert.equal(config.usageEnabled, true)
@@ -499,7 +503,7 @@ test('parseTargetByokConfig accepts valid live configuration and Gemini usage op
   assert.equal(config.spendCapMicros, 500)
   assert.equal(config.requestCostMicros, 10)
   assert.equal(config.live.apiKey, REAL_PROVIDER_KEY)
-  assert.equal(config.live.url, REAL_PROVIDER_URL)
+  assert.equal(config.live.url, geminiUrl)
 })
 
 test('parseTargetByokConfig enforces live approval, protocol, host safety, and bounds', async () => {
@@ -684,6 +688,38 @@ test('parseTargetByokConfig enforces live approval, protocol, host safety, and b
     options: { live: true, gatewayOrigins: LIVE_GATEWAYS, storyIds: ['s1'], relayBaseUrl: LIVE_RELAY_URL },
     env: validLiveEnv({ STAGING_BYOK_API_KEY: '  ' }),
   }), 'INVALID_LIVE_CONFIG')
+
+  assertTargetError(() => parseTargetByokConfig({
+    options: { live: true, gatewayOrigins: LIVE_GATEWAYS, storyIds: ['s1'], relayBaseUrl: LIVE_RELAY_URL },
+    env: validLiveEnv({ STAGING_BYOK_GEMINI_USAGE: '1' }),
+  }), 'INVALID_LIVE_CONFIG')
+
+  assertTargetError(() => parseTargetByokConfig({
+    options: { live: true, gatewayOrigins: LIVE_GATEWAYS, storyIds: ['s1'], relayBaseUrl: LIVE_RELAY_URL },
+    env: validLiveEnv({
+      STAGING_BYOK_PROVIDER_URL: 'https://generativelanguage.googleapis.com/v1beta/openai',
+      STAGING_BYOK_MODEL: 'other-model',
+      STAGING_BYOK_GEMINI_USAGE: '1',
+    }),
+  }), 'INVALID_LIVE_CONFIG')
+
+  assertTargetError(() => parseTargetByokConfig({
+    options: { live: true, gatewayOrigins: LIVE_GATEWAYS, storyIds: ['s1'], relayBaseUrl: LIVE_RELAY_URL },
+    env: validLiveEnv({
+      STAGING_BYOK_PROVIDER_URL: 'https://generativelanguage.googleapis.com:8443/v1beta/openai',
+      STAGING_BYOK_GEMINI_USAGE: '1',
+    }),
+  }), 'INVALID_LIVE_CONFIG')
+
+  for (const field of ['actionTimeoutMs', 'connectTimeoutMs']) {
+    assertTargetError(() => parseTargetByokConfig({
+      options: { gatewayOrigins: LIVE_GATEWAYS, storyIds: ['s1'], [field]: 2_147_483_648 },
+      env: { STAGING_BYOK_AUTH_TOKEN: TEST_AUTH_TOKEN },
+    }), 'INVALID_TIMEOUT')
+  }
+
+  assert.ok(TARGET_BYOK_FAILURE_CODES.includes('INVALID_REPORT_PATH'))
+  assert.ok(TARGET_BYOK_FAILURE_CODES.includes('REPORT_FILE_UNAVAILABLE'))
 })
 
 for (const [label, overrides, expectedStage, expectedCode] of [
@@ -726,21 +762,32 @@ for (const [label, overrides, expectedStage, expectedCode] of [
 }
 
 test('runtime fails closed with SECRET_LEAK_DETECTED when redaction replaces a value', async () => {
-  const config = parseTargetByokConfig({
-    options: {
-      scenario: 'guard-deadline',
-      gatewayOrigins: ['http://127.0.0.1:1', 'http://127.0.0.1:2'],
-      storyIds: ['completed'],
-    },
-    env: { STAGING_BYOK_AUTH_TOKEN: TEST_AUTH_TOKEN },
-  })
-  const { report, ok } = await runTargetByokRehearsal(config)
-  assert.equal(ok, false)
-  assert.equal(report.status, 'failed')
-  assert.equal(report.failureStage, 'redaction')
-  assert.equal(report.failureCode, 'SECRET_LEAK_DETECTED')
-  assert.equal(report.reportRedaction.verified, true)
-  assert.ok(report.reportRedaction.replacements >= 1)
+  const cases = [
+    { storyIds: ['completed'], maxOutputTokens: 128, scenario: 'guard-deadline' },
+    { storyIds: ['true'], maxOutputTokens: 128, scenario: 'guard-deadline' },
+    { storyIds: ['null'], maxOutputTokens: 128, scenario: 'guard-deadline' },
+    { storyIds: ['2560'], maxOutputTokens: 2560, scenario: 'guard-deadline' },
+    { storyIds: ['false'], maxOutputTokens: 128, scenario: 'guard-turns' },
+  ]
+  for (const entry of cases) {
+    const config = parseTargetByokConfig({
+      options: {
+        scenario: entry.scenario,
+        gatewayOrigins: ['http://127.0.0.1:1', 'http://127.0.0.1:2'],
+        storyIds: entry.storyIds,
+        maxOutputTokens: entry.maxOutputTokens,
+        actionTimeoutMs: 1_000,
+      },
+      env: { STAGING_BYOK_AUTH_TOKEN: TEST_AUTH_TOKEN },
+    })
+    const { report, ok } = await runTargetByokRehearsal(config)
+    assert.equal(ok, false, `expected failure for ${entry.storyIds[0]}`)
+    assert.equal(report.status, 'failed')
+    assert.equal(report.failureStage, 'redaction')
+    assert.equal(report.failureCode, 'SECRET_LEAK_DETECTED')
+    assert.equal(report.reportRedaction.verified, true)
+    assert.ok(report.reportRedaction.replacements >= 1)
+  }
 })
 
 test('CLI refuses overwriting existing report, rejects secret argv flags, and runs mock guard-deadline', async t => {
@@ -799,6 +846,27 @@ test('CLI refuses overwriting existing report, rejects secret argv flags, and ru
   assert.equal(fromFile.stopReason, 'time_limit')
   assert.deepEqual(fromFile.reportRedaction, { verified: true, replacements: 0 })
   assert.equal(stdout.includes(TEST_AUTH_TOKEN), false)
+
+  const literalReportPath = path.join(tempDir, 'literal-collision.json')
+  await assert.rejects(
+    execFileAsync(process.execPath, [
+      cliPath,
+      '--report', literalReportPath,
+      '--gateways', 'http://127.0.0.1:1,http://127.0.0.1:2',
+      '--story-ids', 'true',
+      '--scenario', 'guard-deadline',
+    ], { env: { ...process.env, STAGING_BYOK_AUTH_TOKEN: TEST_AUTH_TOKEN } }),
+    error => {
+      assert.equal(error.code, 1)
+      return true
+    },
+  )
+  const literalReport = JSON.parse(await readFile(literalReportPath, 'utf8'))
+  assert.equal(literalReport.status, 'failed')
+  assert.equal(literalReport.failureStage, 'redaction')
+  assert.equal(literalReport.failureCode, 'SECRET_LEAK_DETECTED')
+  assert.equal(literalReport.reportRedaction.verified, true)
+  assert.ok(literalReport.reportRedaction.replacements >= 1)
 })
 
 test('startByokRelay validates optional port parameter and binds explicit loopback port', async t => {

@@ -21,6 +21,7 @@ const DEFAULT_MAX_OUTPUT_TOKENS = 128
 const MAX_OUTPUT_TOKENS_CEILING = 2560
 const DEFAULT_ACTION_TIMEOUT_MS = 35_000
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
+const MAX_TIMER_TIMEOUT_MS = 2_147_483_647
 const VALID_SMOKE_STOP_REASONS = new Set(['time_limit', 'turn_limit', 'request_limit', 'spending_cap'])
 const GUARD_EXPECTED_STOP_REASON = Object.freeze({
   'guard-deadline': 'time_limit',
@@ -63,6 +64,8 @@ export const TARGET_BYOK_FAILURE_CODES = Object.freeze([
   'ROOM_OPERATION_FAILED',
   'SMOKE_CHECKPOINTS_MISSING',
   'GUARD_STOP_MISMATCH',
+  'INVALID_REPORT_PATH',
+  'REPORT_FILE_UNAVAILABLE',
   'SECRET_LEAK_DETECTED',
   'TARGET_BYOK_FAILED',
 ])
@@ -183,7 +186,7 @@ function parseStrictInt(raw, fallback, code, { min, max }) {
 }
 
 function parsePositiveTimeout(raw, fallback) {
-  return parseStrictInt(raw, fallback, 'INVALID_TIMEOUT', { min: 1, max: Number.MAX_SAFE_INTEGER })
+  return parseStrictInt(raw, fallback, 'INVALID_TIMEOUT', { min: 1, max: MAX_TIMER_TIMEOUT_MS })
 }
 
 function parseGatewayOrigins(raw, mode) {
@@ -345,6 +348,15 @@ export function parseTargetByokConfig({ options = {}, env = {} } = {}) {
       unsafeHostCode: 'PROVIDER_URL_UNSAFE_HOST',
       requireHttps: true,
     })
+    if (usageEnabled) {
+      const parsedProvider = new URL(providerUrl)
+      if (parsedProvider.hostname !== 'generativelanguage.googleapis.com' ||
+          parsedProvider.port ||
+          parsedProvider.pathname.replace(/\/$/, '') !== '/v1beta/openai' ||
+          model !== 'gemini-3.5-flash-lite') {
+        fail('INVALID_LIVE_CONFIG')
+      }
+    }
     live = {
       apiKey,
       model,
@@ -448,6 +460,45 @@ async function closeSocket(socket) {
       resolve()
     }
   })
+}
+
+function buildRedactionVariants(secretValues) {
+  const variants = []
+  for (const secret of new Set(secretValues)) {
+    if (typeof secret !== 'string' || secret.length < 4) continue
+    for (const variant of [secret, encodeURIComponent(secret), JSON.stringify(secret).slice(1, -1)]) {
+      if (variant.length >= 4) variants.push(variant)
+    }
+  }
+  return variants.sort((a, b) => b.length - a.length)
+}
+
+function redactReportStrings(value, secretValues) {
+  const variants = buildRedactionVariants(secretValues)
+  let replacements = 0
+  const scrubString = text => {
+    let next = text
+    for (const variant of variants) {
+      if (next.includes(variant)) {
+        next = next.split(variant).join('[REDACTED]')
+        replacements += 1
+      }
+    }
+    return next
+  }
+  const visit = node => {
+    if (typeof node === 'string') return scrubString(node)
+    if (Array.isArray(node)) return node.map(visit)
+    if (node && typeof node === 'object') {
+      const out = {}
+      for (const [key, item] of Object.entries(node)) {
+        out[scrubString(key)] = visit(item)
+      }
+      return out
+    }
+    return node
+  }
+  return { value: visit(value), replacements }
 }
 
 export async function runTargetByokRehearsal(config) {
@@ -812,7 +863,13 @@ export async function runTargetByokRehearsal(config) {
     ...roomIds,
   ].filter(value => typeof value === 'string' && value.length >= 4)
 
-  const redacted = redactSecrets(report, secretsToRedact)
+  let redacted
+  try {
+    redacted = redactSecrets(report, secretsToRedact)
+  } catch {
+    const fallback = redactReportStrings(report, secretsToRedact)
+    redacted = { value: fallback.value, replacements: Math.max(1, fallback.replacements) }
+  }
   if (redacted.replacements > 0) {
     const safeReport = {
       ...redacted.value,
