@@ -28,7 +28,13 @@ import {
   summarizeClientWave, summarizeOccupancy, telemetryScorecard,
 } from './staging/workload.mjs'
 import { createLocalLifecycleController } from './staging/lifecycle.mjs'
-import { createTimeline, normalizeObservedWsClose, recordGatewayDrainNotice } from './staging/timeline.mjs'
+import {
+  DEFAULT_DRAIN_CLOSE_WAIT_MS,
+  closeSocketForReconnect,
+  createTimeline,
+  normalizeObservedWsClose,
+  recordGatewayDrainNotice,
+} from './staging/timeline.mjs'
 import { classifyErrorKind, collectDiagnosticsReport, sanitizeSetupFailure } from './staging/diagnostics.mjs'
 import { errorTag } from './staging/safe-diagnostics.mjs'
 
@@ -636,7 +642,8 @@ async function connect(person, destination = person.gateway, cursor) {
   socket.on('message', (raw) => {
     const frame = JSON.parse(String(raw))
     if (frame?.type === 'room:drain') {
-      recordGatewayDrainNotice(timeline, { phase: timelinePhaseName, frame, connection })
+      const notice = recordGatewayDrainNotice(timeline, { phase: timelinePhaseName, frame, connection })
+      if (notice) socket.drainNotice = socket.drainNotice === undefined ? notice : null
       return
     }
     applyFrame(person, frame, destination)
@@ -777,8 +784,15 @@ async function performReconnect(person, gateway, phase, started, cursor, causal)
           ...causalFields,
         }
       }
-      person.socket.terminate()
-      finishConnection(person.socket, 1000)
+      await closeSocketForReconnect(person.socket, {
+        notice: person.socket.drainNotice,
+        connection: person.socket.timelineConnection,
+        intent,
+        actionId: causal?.actionId,
+        timeoutMs: DEFAULT_DRAIN_CLOSE_WAIT_MS,
+        signal: runCancellation.signal,
+        finishManual: () => finishConnection(person.socket, 1000),
+      })
     }
     Object.assign(record, await connect(person, gateway, cursor))
     person.plannedReconnect = undefined

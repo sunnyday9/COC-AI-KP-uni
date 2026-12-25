@@ -35,6 +35,7 @@ const SHA_PATTERN = /^[0-9a-f]{40}$/
 const UTC_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const TIMELINE_ID_PATTERN = /^tl-[1-9]\d*$/
 const GATEWAY_DRAIN_CLOSE_REASON = 'gateway_drain'
+export const DEFAULT_DRAIN_CLOSE_WAIT_MS = 2_000
 const ROOM_DRAIN_FRAME_KEYS = Object.freeze([
   'type', 'runId', 'deploymentSha', 'actionId', 'replicaId', 'instanceId', 'controllerEpoch',
 ])
@@ -144,6 +145,13 @@ export function normalizeObservedWsClose(code, reason) {
     normalized.closeReason = GATEWAY_DRAIN_CLOSE_REASON
   }
   return normalized
+}
+
+export async function closeSocketForReconnect(socket, { finishManual } = {}) {
+  if (!socket) return false
+  socket.terminate()
+  finishManual?.()
+  return false
 }
 
 function checkId(value, field) {
