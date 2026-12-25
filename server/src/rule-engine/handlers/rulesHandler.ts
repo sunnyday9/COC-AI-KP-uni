@@ -21,8 +21,7 @@ function handleInspirationCheck(args: Record<string, unknown>, ctx: ToolHandlerC
   const clue = String(args.clueDescription ?? '')
   const setback = String(args.setback ?? '')
   const roll = ctx.rollD(100)
-  const { threshold, result: checkResult } = ctx.resolveSkillCheck(roll, skillValue, difficulty)
-  const passed = ['critical_success', 'extreme_success', 'hard_success', 'regular_success'].includes(checkResult)
+  const { threshold, passed } = ctx.resolveSkillCheck(roll, skillValue, difficulty)
   const displayMessages: ToolHandlerResult['displayMessages'] = [
     {
       id: ctx.generateId(),
@@ -237,8 +236,7 @@ function handleChaseTurn(args: Record<string, unknown>, ctx: ToolHandlerContext)
         let outcome = `移动到地点 ${target}`
         if (loc?.hazard) {
           const roll = ctx.rollD(100)
-          const { threshold, result: checkResult } = ctx.resolveSkillCheck(roll, a.skillValue ?? 50, loc.hazard.difficulty ?? 'regular')
-          const passed = ['critical_success', 'extreme_success', 'hard_success', 'regular_success'].includes(checkResult)
+          const { passed } = ctx.resolveSkillCheck(roll, a.skillValue ?? 50, loc.hazard.difficulty ?? 'regular')
           if (passed) {
             outcome = `越过险境，移动到地点 ${target}`
           } else {

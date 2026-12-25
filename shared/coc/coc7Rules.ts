@@ -5,7 +5,10 @@
 
 export interface ResolveSkillCheckResult {
   threshold: number
+  /** Actual roll level, independent of difficulty (used by opposed checks). */
   result: string
+  /** Whether this roll achieves the requested difficulty. */
+  passed: boolean
 }
 
 /** 技能检定：常规=技能值，困难=skill/2，极难=skill/5；大成功01，大失败 96+（skill<50）或 100（skill≥50） */
@@ -19,12 +22,13 @@ export function resolveSkillCheck(
   const extreme = Math.floor(skillValue / 5)
   const threshold = difficulty === 'extreme' ? extreme : difficulty === 'hard' ? hard : regular
   const isFumble = skillValue < 50 ? roll >= 96 : roll === 100
-  if (roll === 1) return { threshold, result: 'critical_success' }
-  if (isFumble) return { threshold, result: 'fumble' }
-  if (roll <= extreme) return { threshold, result: 'extreme_success' }
-  if (roll <= hard) return { threshold, result: 'hard_success' }
-  if (roll <= regular) return { threshold, result: 'regular_success' }
-  return { threshold, result: 'failure' }
+  if (roll === 1) return { threshold, result: 'critical_success', passed: true }
+  if (isFumble) return { threshold, result: 'fumble', passed: false }
+  const result = roll <= extreme ? 'extreme_success'
+    : roll <= hard ? 'hard_success'
+    : roll <= regular ? 'regular_success'
+    : 'failure'
+  return { threshold, result, passed: roll <= threshold }
 }
 
 /** COC 成功等级（用于对抗检定比较，数值越大越优） */

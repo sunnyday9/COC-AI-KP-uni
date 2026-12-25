@@ -10,6 +10,20 @@ import {
 } from '../../../shared/coc/coc7Rules'
 
 describe('第五章 游戏系统 - 技能检定 resolveSkillCheck', () => {
+  it.each([
+    [58, 'hard', 29, 29, 'hard_success', true],
+    [58, 'hard', 30, 29, 'regular_success', false],
+    [58, 'hard', 55, 29, 'regular_success', false],
+    [58, 'extreme', 11, 11, 'extreme_success', true],
+    [58, 'extreme', 12, 11, 'hard_success', false],
+    [58, 'extreme', 29, 11, 'hard_success', false],
+    [4, 'extreme', 1, 0, 'critical_success', true],
+    [49, 'hard', 96, 24, 'fumble', false],
+    [58, 'regular', 100, 58, 'fumble', false],
+  ] as const)('技能 %i、%s 难度、骰点 %i：分开判定阈值、骰点等级和成败', (skill, difficulty, roll, threshold, result, passed) => {
+    expect(resolveSkillCheck(roll, skill, difficulty)).toEqual({ threshold, result, passed })
+  })
+
   describe('阈值：常规=技能值，困难=skill/2，极难=skill/5', () => {
     const skill50 = 50
     it('常规难度 threshold = 50', () => {
