@@ -29,23 +29,43 @@ type GatewayDrainHandler = (notice?: GatewayDrainNotice) => boolean
 
 let activeDrainHandler: GatewayDrainHandler | null = null
 
-export function isValidDrainNotice(value: unknown): value is GatewayDrainNotice {
-  if (typeof value !== 'object' || value === null) return false
-  const proto = Object.getPrototypeOf(value)
-  if (proto !== Object.prototype && proto !== null) return false
-  const keys = Object.keys(value)
-  if (keys.length !== NOTICE_KEYS.length) return false
-  const record = new Map(Object.entries(value))
-  for (const key of NOTICE_KEYS) {
-    const field = record.get(key)
-    if (typeof field !== 'string') return false
-    if (key === 'deploymentSha') {
-      if (!SHA_PATTERN.test(field) || field === ALL_ZERO_SHA) return false
-    } else if (!ID_PATTERN.test(field)) {
-      return false
-    }
+function readValidNoticeField(value: object, key: (typeof NOTICE_KEYS)[number]): string | null {
+  const descriptor = Object.getOwnPropertyDescriptor(value, key)
+  if (!descriptor || !descriptor.enumerable || !('value' in descriptor)) return null
+  const field: unknown = descriptor.value
+  if (typeof field !== 'string') return null
+  if (key === 'deploymentSha') {
+    if (!SHA_PATTERN.test(field) || field === ALL_ZERO_SHA) return null
+  } else if (!ID_PATTERN.test(field)) {
+    return null
   }
-  return true
+  return field
+}
+
+export function parseDrainNotice(value: unknown): GatewayDrainNotice | null {
+  try {
+    if (typeof value !== 'object' || value === null) return null
+    const proto = Object.getPrototypeOf(value)
+    if (proto !== Object.prototype && proto !== null) return null
+    if (Reflect.ownKeys(value).length !== NOTICE_KEYS.length) return null
+    const runId = readValidNoticeField(value, 'runId')
+    const deploymentSha = readValidNoticeField(value, 'deploymentSha')
+    const actionId = readValidNoticeField(value, 'actionId')
+    const replicaId = readValidNoticeField(value, 'replicaId')
+    const instanceId = readValidNoticeField(value, 'instanceId')
+    const controllerEpoch = readValidNoticeField(value, 'controllerEpoch')
+    if (
+      runId === null ||
+      deploymentSha === null ||
+      actionId === null ||
+      replicaId === null ||
+      instanceId === null ||
+      controllerEpoch === null
+    ) return null
+    return Object.freeze({ runId, deploymentSha, actionId, replicaId, instanceId, controllerEpoch })
+  } catch {
+    return null
+  }
 }
 
 export function registerGatewayDrainHandler(handler: GatewayDrainHandler): () => void {
@@ -57,8 +77,10 @@ export function registerGatewayDrainHandler(handler: GatewayDrainHandler): () =>
 
 export function requestGatewayDrain(notice?: unknown): boolean {
   if (!activeDrainHandler) return false
-  if (notice !== undefined && !isValidDrainNotice(notice)) return false
-  return activeDrainHandler(notice)
+  if (notice === undefined) return activeDrainHandler()
+  const parsed = parseDrainNotice(notice)
+  if (!parsed) return false
+  return activeDrainHandler(parsed)
 }
 
 export function closeSocketsGracefully(
@@ -189,13 +211,18 @@ export function createGatewayDrainController({
     isDraining: () => started,
     drain: (notice?: unknown) => {
       if (started) return false
-      if (notice !== undefined && !isValidDrainNotice(notice)) return false
+      let parsed: GatewayDrainNotice | undefined
+      if (notice !== undefined) {
+        const next = parseDrainNotice(notice)
+        if (!next) return false
+        parsed = next
+      }
       started = true
       markDraining()
       abortLifetime()
       const hardExitTimer = setTimeout(() => exitOnce(0), hardExitMs)
       hardExitTimer.unref?.()
-      void Promise.all([closeSockets(notice), closeServer()])
+      void Promise.all([closeSockets(parsed), closeServer()])
         .then(cleanupPresence)
         .catch(() => {})
         .finally(() => {

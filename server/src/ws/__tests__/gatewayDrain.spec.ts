@@ -231,6 +231,21 @@ describe('gatewayDrain', () => {
       expect(requestGatewayDrain({ ...VALID_NOTICE, deploymentSha: '0'.repeat(40) })).toBe(false)
       expect(requestGatewayDrain({ ...VALID_NOTICE, extra: 'nope' } as GatewayDrainNotice)).toBe(false)
       expect(requestGatewayDrain({ ...VALID_NOTICE, actionId: 'bad id with spaces' })).toBe(false)
+      let reads = 0
+      const getterNotice = { ...VALID_NOTICE }
+      Object.defineProperty(getterNotice, 'deploymentSha', {
+        enumerable: true,
+        get: () => (reads++ === 0 ? VALID_NOTICE.deploymentSha : '0'.repeat(40)),
+      })
+      expect(controller.drain(getterNotice)).toBe(false)
+      expect(requestGatewayDrain(getterNotice)).toBe(false)
+      const throwingProxy = new Proxy({}, {
+        getOwnPropertyDescriptor: () => { throw new Error('boom') },
+      })
+      expect(controller.drain(throwingProxy)).toBe(false)
+      expect(requestGatewayDrain(throwingProxy)).toBe(false)
+      const symbolNotice = { ...VALID_NOTICE, [Symbol('extra')]: 'nope' }
+      expect(requestGatewayDrain(symbolNotice)).toBe(false)
       expect(controller.isDraining()).toBe(false)
       expect(started).not.toHaveBeenCalled()
     } finally {
