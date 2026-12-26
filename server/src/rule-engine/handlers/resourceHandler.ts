@@ -22,20 +22,54 @@ export const resourceHandler: ToolHandler = {
     }
 
     if (toolName === 'spend_luck') {
-      const amount = Math.max(1, Math.min(99, Math.floor(Number(args.amount ?? 0))))
       const c = context.characterSheet
       const currentLuck = c?.attributes?.luck ?? 0
-      const actual = Math.min(amount, currentLuck)
-      const newLuck = currentLuck - actual
-      if (actual > 0) context.updateCharacterLuck(-actual)
+      const rawAmount = typeof args.amount === 'boolean' ? Number.NaN : Number(args.amount)
+      if (!Number.isFinite(rawAmount) || Math.floor(rawAmount) < 1) {
+        displayMessages.push({
+          id,
+          timestamp: ts,
+          role: 'system',
+          content: `无效的幸运消耗值，当前幸运: ${currentLuck}`,
+        })
+        return {
+          content: JSON.stringify({
+            spent: 0,
+            previousLuck: currentLuck,
+            newLuck: currentLuck,
+            error: 'invalid_amount',
+          }),
+          displayMessages,
+        }
+      }
+      const amount = Math.floor(rawAmount)
+      if (amount > currentLuck) {
+        displayMessages.push({
+          id,
+          timestamp: ts,
+          role: 'system',
+          content: `幸运不足（需要 ${amount}，当前 ${currentLuck}），无法消耗`,
+        })
+        return {
+          content: JSON.stringify({
+            spent: 0,
+            previousLuck: currentLuck,
+            newLuck: currentLuck,
+            error: 'insufficient_luck',
+          }),
+          displayMessages,
+        }
+      }
+      const newLuck = currentLuck - amount
+      context.updateCharacterLuck(-amount)
       displayMessages.push({
         id,
         timestamp: ts,
         role: 'system',
-        content: `消耗幸运 ${actual}，当前幸运: ${newLuck}`,
+        content: `消耗幸运 ${amount}，当前幸运: ${newLuck}`,
       })
       return {
-        content: JSON.stringify({ spent: actual, previousLuck: currentLuck, newLuck }),
+        content: JSON.stringify({ spent: amount, previousLuck: currentLuck, newLuck }),
         displayMessages,
       }
     }

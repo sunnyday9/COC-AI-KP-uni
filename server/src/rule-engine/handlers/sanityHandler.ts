@@ -10,6 +10,18 @@ import { PHOBIA_TABLE, MANIA_TABLE, rollImmediateSymptom, rollSummarySymptom } f
 
 const TOOL_NAMES = ['san_check', 'trigger_insanity', 'adjust_san', 'reset_day'] as const
 
+type InsanityState = 'normal' | 'temporary' | 'indefinite' | 'permanent'
+
+const INSANITY_RANK: Record<InsanityState, number> = {
+  normal: 0,
+  temporary: 1,
+  indefinite: 2,
+  permanent: 3,
+}
+
+const isInsanityState = (value: unknown): value is InsanityState =>
+  value === 'normal' || value === 'temporary' || value === 'indefinite' || value === 'permanent'
+
 function handleSanCheck(args: Record<string, unknown>, ctx: ToolHandlerContext): ToolHandlerResult {
   const currentSan = Math.max(0, Math.min(99, Math.floor(Number(args.currentSan ?? 50))))
   const successLossExpr = String(args.successLoss ?? '0')
@@ -80,16 +92,19 @@ function handleSanCheck(args: Record<string, unknown>, ctx: ToolHandlerContext):
 }
 
 function handleTriggerInsanity(args: Record<string, unknown>, ctx: ToolHandlerContext): ToolHandlerResult {
-  const sanLost = Math.max(0, Math.floor(Number(args.sanLost ?? 0)))
-  const intValue = Math.max(0, Math.min(99, Math.floor(Number(args.intValue ?? 50))))
+  const rawSanLost = Number(args.sanLost ?? 0)
+  const sanLost = Number.isFinite(rawSanLost) ? Math.max(0, Math.floor(rawSanLost)) : 0
+  const rawInt = Number(args.intValue ?? 50)
+  const intValue = Number.isFinite(rawInt) ? Math.max(0, Math.min(99, Math.floor(rawInt))) : 50
   // boutStyle: 'immediate' (有他人在场/现场, 表Ⅶ) vs 'summary' (独处/事后, 表Ⅷ).
   // Omitted → summary (规则书默认: 发作结束后的总结症状).
   const boutStyle = args.boutStyle === 'immediate' ? 'immediate' : 'summary'
   const c = ctx.characterSheet
   const sanAfter = c?.derived?.san ?? 0
-  const currentSanBefore = sanAfter + sanLost
   const dailySanLoss = c?.dailySanLoss ?? 0
-  let state: 'normal' | 'temporary' | 'indefinite' | 'permanent' = 'normal'
+  const sanStartOfDay = sanAfter + Math.max(dailySanLoss, sanLost)
+  const previousState: InsanityState = isInsanityState(c?.insanityState) ? c.insanityState : 'normal'
+  let triggeredState: InsanityState = 'normal'
   let boutRoll: number | null = null
   let boutText = ''
   let symptom: { name: string; description: string } | null = null
@@ -113,25 +128,29 @@ function handleTriggerInsanity(args: Record<string, unknown>, ctx: ToolHandlerCo
   }
 
   if (sanAfter <= 0 && sanLost > 0) {
-    state = 'permanent'
+    triggeredState = 'permanent'
     boutText = '永久疯狂'
   } else {
-    const oneFifth = Math.floor(currentSanBefore / 5)
+    const oneFifth = Math.floor(sanStartOfDay / 5)
     if (dailySanLoss >= oneFifth && oneFifth > 0) {
-      state = 'indefinite'
+      triggeredState = 'indefinite'
       resolveBout()
     }
-    if (state === 'normal' && sanLost >= 5) {
+    if (triggeredState === 'normal' && sanLost >= 5) {
       const intRoll = ctx.rollD(100)
       const intSuccess = intRoll <= intValue
       if (intSuccess) {
-        state = 'temporary'
+        triggeredState = 'temporary'
         resolveBout()
       } else {
         boutText = '压抑（INT检定失败，未陷入临时疯狂）'
       }
     }
   }
+  const state: InsanityState =
+    INSANITY_RANK[triggeredState] >= INSANITY_RANK[previousState]
+      ? triggeredState
+      : previousState
   const phobias = [...(c?.phobias ?? [])]
   const manias = [...(c?.manias ?? [])]
   if (phobiaAdded && !phobias.includes(phobiaAdded)) phobias.push(phobiaAdded)
@@ -168,31 +187,36 @@ export const sanityHandler: ToolHandler = {
     const ts = Date.now()
 
     if (toolName === 'adjust_san') {
-      const delta = Number(args.delta ?? 0)
-      context.updateCharacterSAN(delta)
+      const rawDelta = Number(args.delta ?? 0)
+      const delta = Number.isFinite(rawDelta) ? rawDelta : 0
+      let appliedDelta = delta
       if (delta < 0) {
+        context.updateCharacterSAN(delta)
         context.addCharacterDailySanLoss(-delta)
       } else if (delta > 0) {
-        const c: any = context.characterSheet
-        const derived = c?.derived
-        if (derived) {
-          const mythos = typeof c?.cthulhuMythos === 'number' ? c.cthulhuMythos : 0
-          const baseMax = typeof derived.sanMax === 'number' ? derived.sanMax : 99
-          const maxByMythos = mythos >= 0 && mythos <= 99 ? 99 - mythos : baseMax
-          const currentSan = derived.san
-          if (typeof currentSan === 'number' && currentSan > maxByMythos) {
-            const clampDelta = maxByMythos - currentSan
-            if (clampDelta < 0) context.updateCharacterSAN(clampDelta)
-          }
+        const sheet = context.characterSheet
+        const derived = sheet?.derived
+        if (derived && typeof derived.san === 'number') {
+          const rawMythos =
+            typeof sheet?.cthulhuMythos === 'number' && Number.isFinite(sheet.cthulhuMythos)
+              ? sheet.cthulhuMythos
+              : 0
+          const clampedMythos = Math.max(0, Math.min(99, rawMythos))
+          const maxByMythos = 99 - clampedMythos
+          const targetSan = Math.max(0, Math.min(derived.san + delta, maxByMythos))
+          appliedDelta = targetSan - derived.san
         }
+        context.updateCharacterSAN(appliedDelta)
+      } else {
+        context.updateCharacterSAN(0)
       }
       displayMessages.push({
         id,
         timestamp: ts,
         role: 'system',
-        content: delta >= 0 ? `SAN +${delta}` : `SAN ${delta}`,
+        content: appliedDelta >= 0 ? `SAN +${appliedDelta}` : `SAN ${appliedDelta}`,
       })
-      return { content: `SAN adjusted by ${delta}`, displayMessages }
+      return { content: `SAN adjusted by ${appliedDelta}`, displayMessages }
     }
 
     if (toolName === 'reset_day') {

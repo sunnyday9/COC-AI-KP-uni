@@ -68,6 +68,32 @@ describe('resourceHandler spend_luck edge', () => {
     expect(parsed.newLuck).toBe(0)
     expect(luckDelta).toBeUndefined()
   })
+
+  it('所需幸运超过当前值时拒绝消耗，不把剩余幸运扣光', () => {
+    let luckDelta: number | undefined
+    const sheet = { attributes: { luck: 5 } }
+    const ctx = createMockContext({
+      characterSheet: sheet as any,
+      onUpdateLuck: (d) => { luckDelta = d },
+    })
+    const r = resourceHandler.handle('spend_luck', { amount: 10 }, ctx)
+    const parsed = JSON.parse(r.content)
+    expect(parsed).toMatchObject({ spent: 0, previousLuck: 5, newLuck: 5, error: 'insufficient_luck' })
+    expect(luckDelta).toBeUndefined()
+  })
+
+  it('amount < 1 时拒绝消耗，不钳制为 1 点', () => {
+    let luckDelta: number | undefined
+    const sheet = { attributes: { luck: 50 } }
+    const ctx = createMockContext({
+      characterSheet: sheet as any,
+      onUpdateLuck: (d) => { luckDelta = d },
+    })
+    const r = resourceHandler.handle('spend_luck', { amount: 0 }, ctx)
+    const parsed = JSON.parse(r.content)
+    expect(parsed).toMatchObject({ spent: 0, previousLuck: 50, newLuck: 50, error: 'invalid_amount' })
+    expect(luckDelta).toBeUndefined()
+  })
 })
 
 describe('resourceHandler unknown tool', () => {
