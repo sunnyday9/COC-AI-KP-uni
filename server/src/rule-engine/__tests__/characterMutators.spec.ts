@@ -62,6 +62,33 @@ describe('createCharacterMutatorFactory', () => {
     m.increaseCthulhuMythos(3)
     expect(sheet.skills!['侦查']).toBe(65)
     expect(sheet.cthulhuMythos).toBe(3)
+    expect(sheet.skills!['Cthulhu Mythos']).toBe(3)
+  })
+
+  it('HP/MP/SAN 与克苏鲁神话均强制执行上限钳制并同步下调当前 SAN', () => {
+    const sheet = makeSheet()
+    sheet.derived!.san = 80
+    sheet.cthulhuMythos = 15
+    const m = createCharacterMutatorFactory({ resolveSheet: () => sheet })(null)
+
+    m.updateCharacterHP(10)
+    expect(sheet.derived!.hp).toBe(12)
+
+    m.updateCharacterMP(10)
+    expect(sheet.derived!.mp).toBe(6)
+
+    m.updateCharacterSAN(50)
+    expect(sheet.derived!.san).toBe(84)
+
+    m.increaseCthulhuMythos(10)
+    expect(sheet.cthulhuMythos).toBe(25)
+    expect(sheet.skills!['Cthulhu Mythos']).toBe(25)
+    expect(sheet.derived!.san).toBe(74)
+
+    m.increaseCthulhuMythos(999)
+    expect(sheet.cthulhuMythos).toBe(99)
+    expect(sheet.skills!['Cthulhu Mythos']).toBe(99)
+    expect(sheet.derived!.san).toBe(0)
   })
 
   it('resolveSheet 无卡 → 变更跳过且不通知', () => {

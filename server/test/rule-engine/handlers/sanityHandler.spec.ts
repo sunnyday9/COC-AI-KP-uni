@@ -4,6 +4,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { PHOBIA_TABLE } from '../../../../shared/coc/insanityTables.js'
+import { COC_KP_TOOLS } from '../../../../shared/tools/cocTools.js'
 import { sanityHandler } from '../../../src/rule-engine/handlers/sanityHandler.js'
 import { createMockContext } from '../mockContext.js'
 
@@ -268,6 +269,88 @@ describe('sanityHandler trigger_insanity', () => {
     expect(parsed.insanityState).toBe('normal')
     expect(parsed.boutText).toContain('压抑')
   })
+
+  it('既有疯狂状态（indefinite / temporary / permanent）不会被后续低损或压抑降级', () => {
+    let persisted = ''
+    const indefiniteSheet: any = {
+      derived: { san: 45 },
+      dailySanLoss: 1,
+      insanityState: 'indefinite',
+      phobias: [],
+      manias: [],
+    }
+    const r1 = sanityHandler.handle('trigger_insanity', { sanLost: 1, intValue: 50 }, createMockContext({
+      characterSheet: indefiniteSheet,
+      onInsanityState: (s) => { persisted = s },
+    }))
+    expect(JSON.parse(r1.content).insanityState).toBe('indefinite')
+    expect(persisted).toBe('indefinite')
+
+    const tempSheet: any = {
+      derived: { san: 40 },
+      dailySanLoss: 5,
+      insanityState: 'temporary',
+      phobias: [],
+      manias: [],
+    }
+    const r2 = sanityHandler.handle('trigger_insanity', { sanLost: 5, intValue: 50 }, createMockContext({
+      characterSheet: tempSheet,
+      rollSequence: [90],
+      onInsanityState: (s) => { persisted = s },
+    }))
+    expect(JSON.parse(r2.content).insanityState).toBe('temporary')
+    expect(persisted).toBe('temporary')
+
+    const permSheet: any = {
+      derived: { san: 0 },
+      dailySanLoss: 0,
+      insanityState: 'permanent',
+      phobias: [],
+      manias: [],
+    }
+    const r3 = sanityHandler.handle('trigger_insanity', { sanLost: 0, intValue: 50 }, createMockContext({
+      characterSheet: permSheet,
+      onInsanityState: (s) => { persisted = s },
+    }))
+    expect(JSON.parse(r3.content).insanityState).toBe('permanent')
+    expect(persisted).toBe('permanent')
+  })
+
+  it('不定性疯狂 1/5 阈值按当日初始 SAN（sanAfter + dailySanLoss）计算', () => {
+    // 当日初始 SAN=50（1/5 线为 10）：先后失 4、4、1（累计 9，剩余 41）不应触发不定性疯狂
+    const sheet9: any = {
+      derived: { san: 41 },
+      dailySanLoss: 9,
+      insanityState: 'normal',
+      phobias: [],
+      manias: [],
+    }
+    const r9 = sanityHandler.handle('trigger_insanity', { sanLost: 1, intValue: 50 }, createMockContext({
+      characterSheet: sheet9,
+      rollSequence: [5],
+    }))
+    expect(JSON.parse(r9.content).insanityState).toBe('normal')
+
+    // 再失 1 点（累计 10，剩余 40）达到 10/50 时触发不定性疯狂
+    const sheet10: any = {
+      derived: { san: 40 },
+      dailySanLoss: 10,
+      insanityState: 'normal',
+      phobias: [],
+      manias: [],
+    }
+    const r10 = sanityHandler.handle('trigger_insanity', { sanLost: 1, intValue: 50 }, createMockContext({
+      characterSheet: sheet10,
+      rollSequence: [5],
+    }))
+    expect(JSON.parse(r10.content).insanityState).toBe('indefinite')
+  })
+
+  it('trigger_insanity 工具 schema 暴露 boutStyle 参数（immediate / summary）', () => {
+    const tool = COC_KP_TOOLS.find((t) => t.function.name === 'trigger_insanity')
+    const props = tool?.function.parameters.properties as Record<string, { enum?: string[] }> | undefined
+    expect(props?.boutStyle?.enum).toEqual(['immediate', 'summary'])
+  })
 })
 
 describe('sanityHandler adjust_san', () => {
@@ -379,6 +462,21 @@ describe('sanityHandler Max SAN clamp', () => {
     expect(sheet.derived.san).toBe(43)
     expect(sanDelta).toBe(-7)
     expect(daily).toBe(7)
+  })
+
+  it('cthulhuMythos 超过 99 时 Max SAN 钳制为 0，且展示文本反映钳制后的净变化', () => {
+    const sheet: any = {
+      derived: { san: 0, sanMax: 60 },
+      cthulhuMythos: 100,
+    }
+    const ctx = createMockContext({
+      characterSheet: sheet,
+      onUpdateSAN: (d) => { sheet.derived.san = Math.max(0, sheet.derived.san + d) },
+    })
+    const r = sanityHandler.handle('adjust_san', { delta: 50 }, ctx)
+    expect(sheet.derived.san).toBe(0)
+    expect(r.displayMessages[0]?.content).toBe('SAN +0')
+    expect(r.content).toBe('SAN adjusted by 0')
   })
 })
 
