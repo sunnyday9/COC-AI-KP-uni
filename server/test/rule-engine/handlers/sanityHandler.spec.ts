@@ -3,6 +3,7 @@
  * 迁自 client/src/toolCalling/handlers/__tests__/sanityHandler.spec.ts（Phase A1 规则引擎下沉）
  */
 import { describe, it, expect } from 'vitest'
+import { PHOBIA_TABLE } from '../../../../shared/coc/insanityTables.js'
 import { sanityHandler } from '../../../src/rule-engine/handlers/sanityHandler.js'
 import { createMockContext } from '../mockContext.js'
 
@@ -42,6 +43,26 @@ describe('sanityHandler san_check', () => {
     expect(parsed.isFumble).toBe(true)
     expect(parsed.sanLost).toBeGreaterThanOrEqual(1)
     expect(sanDelta).toBe(-parsed.sanLost)
+  })
+
+  it('大失败遇到大写或带常数修正的 failureLoss（1D6 / 1d4+1）时取最大值', () => {
+    const upper = sanityHandler.handle('san_check', {
+      currentSan: 50,
+      successLoss: '0',
+      failureLoss: '1D6',
+    }, createMockContext({ rollSequence: [100] }))
+    expect(JSON.parse(upper.content).sanLost).toBe(6)
+
+    const modded = sanityHandler.handle('san_check', {
+      currentSan: 50,
+      successLoss: '0',
+      failureLoss: ' 1d4+1 ',
+    }, createMockContext({ rollSequence: [100] }))
+    expect(JSON.parse(modded.content).sanLost).toBe(5)
+  })
+
+  it('PHOBIA_TABLE 不包含重复条目', () => {
+    expect(new Set(PHOBIA_TABLE).size).toBe(PHOBIA_TABLE.length)
   })
 })
 

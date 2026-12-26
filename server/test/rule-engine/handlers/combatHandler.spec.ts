@@ -27,6 +27,22 @@ describe('combatHandler apply_major_wound', () => {
     expect(dying).toBe(true)
   })
 
+  it('重伤 CON=0 掷出自然 01 时判定大成功不昏迷', () => {
+    const ctx = createMockContext({
+      rollSequence: [1],
+      characterSheet: {
+        derived: { hp: 5, hpMax: 10 },
+        attributes: { con: 0 },
+      } as any,
+    })
+    const r = combatHandler.handle('apply_major_wound', {
+      hpMax: 10,
+      damageDealt: 5,
+      hpAfter: 5,
+    }, ctx)
+    expect(JSON.parse(r.content)).toMatchObject({ hasMajorWound: true, unconscious: false })
+  })
+
   it('伤害 >= HP/2 且 hpAfter<=0 为重伤+濒死', () => {
     let dying = false
     const ctx = createMockContext({
@@ -288,5 +304,30 @@ describe('combatHandler ranged_attack', () => {
     expect(parsed.winner).toBe('A')
     // 极难/大成功：1d6 取满 6 + 贯穿额外 1d6(=3) + DB +1d4 取满 4 = 13
     expect(parsed.damageDealt).toBe(13)
+  })
+
+  it('远程大成功计算带常数修正的武器最大伤害（1d10+2 → 12）', () => {
+    const ctx = createMockContext({ rollSequence: [1] })
+    const r = combatHandler.handle('ranged_attack', {
+      skillName: '左轮',
+      skillValue: 50,
+      difficulty: 'regular',
+      damageExpr: '1d10+2',
+      targetArmor: 0,
+      targetIsInvestigator: false,
+    }, ctx)
+    expect(JSON.parse(r.content)).toMatchObject({ hit: true, damageDealt: 12 })
+  })
+
+  it('远程技能超过 100% 时不被钳制到 99', () => {
+    const ctx = createMockContext({ rollSequence: [52, 4] })
+    const r = combatHandler.handle('ranged_attack', {
+      skillName: '射击',
+      skillValue: 105,
+      difficulty: 'hard',
+      damageExpr: '1d6',
+      targetIsInvestigator: false,
+    }, ctx)
+    expect(JSON.parse(r.content)).toMatchObject({ threshold: 52, hit: true })
   })
 })
