@@ -14,6 +14,7 @@ import {
   bindRoomCharacter,
   createRoom,
   getRoom,
+  getRoomDetail,
   getOrCreateRoom,
   handleOwnerWsDisconnect,
   joinRoomByInviteCode,
@@ -151,6 +152,71 @@ describe('ready（就绪软信号，room_members.ready 列）', () => {
     const res = await setMemberReady(seedUser('ready_out'), roomId, true)
     expect(res.ok).toBe(false)
     if (!res.ok) expect(res.reason).toBe('not-found')
+  })
+})
+
+describe('大厅角色卡与成员绑定', () => {
+  async function lobby(tag: string) {
+    const owner = seedUser(tag + '_owner')
+    const member = seedUser(tag + '_member')
+    const { roomId, inviteCode } = await createRoom(owner, null)
+    await joinRoomByInviteCode(member, inviteCode)
+    const room = await getOrCreateRoom(roomId, owner, tag)
+    const first = seedChar(owner, tag + '_first')
+    const second = seedChar(member, tag + '_second')
+    expect((await bindRoomCharacter(owner, roomId, first)).ok).toBe(true)
+    expect((await bindRoomCharacter(member, roomId, second)).ok).toBe(true)
+    await room.persistSnapshot()
+    return { room, roomId, owner, member, first, second }
+  }
+
+  it.each(['active', 'cold'])('%s 换卡后快照、恢复的房间与开场名单只包含仍绑定的卡', async (mode) => {
+    const { roomId, owner, second, first } = await lobby('swap_' + mode)
+    if (mode === 'cold') _clearRoomRegistryForTests()
+    const next = seedChar(owner, 'next_' + mode)
+    expect((await bindRoomCharacter(owner, roomId, next)).ok).toBe(true)
+    const saved = await getRoomDetail(owner, roomId)
+    expect(saved).toMatchObject({ ok: true, detail: { state: { characters: { [next]: {}, [second]: {} } } } })
+    expect(saved).not.toHaveProperty(['detail', 'state', 'characters', first])
+    const room = await getOrCreateRoom(roomId, owner, 'owner')
+    expect([...room.getCharacters().keys()].sort()).toEqual([next, second].sort())
+    expect(room.characterOwnerOf(first)).toBeNull()
+    expect(room.characterOwnerOf(next)).toBe(owner)
+  })
+
+  it.each(['kick', 'leave', 'owner-leave'])('%s 只移除离房者在大厅的角色卡', async (action) => {
+    const { room, roomId, owner, member, first, second } = await lobby('remove_' + action)
+    const ownerLeaves = action === 'owner-leave'
+    const result = action === 'kick'
+      ? await kickRoomMember(owner, roomId, member)
+      : await leaveRoomAsMember(ownerLeaves ? owner : member, roomId)
+    expect(result.ok).toBe(true)
+    const removed = ownerLeaves ? first : second
+    expect([...room.getCharacters().keys()]).toEqual([ownerLeaves ? second : first])
+    expect(room.characterOwnerOf(removed)).toBeNull()
+    const saved = await getRoomDetail(ownerLeaves ? member : owner, roomId)
+    expect(saved.ok).toBe(true)
+    expect(saved).not.toHaveProperty(['detail', 'state', 'characters', removed])
+    expect(getDb().prepare('SELECT id FROM characters WHERE id = ?').get(removed)).toBeDefined()
+  })
+
+  it('旧数据中仍有成员绑定同一卡时保留该卡，并更新房内归属', async () => {
+    const { room, roomId, owner, member, second } = await lobby('shared')
+    getDb().prepare('UPDATE room_members SET character_id = ? WHERE room_id = ? AND user_id = ?')
+      .run(second, roomId, owner)
+    expect((await leaveRoomAsMember(member, roomId)).ok).toBe(true)
+    expect(room.getCharacter(second)).not.toBeNull()
+    expect(room.characterOwnerOf(second)).toBe(owner)
+    expect(await getRoomDetail(owner, roomId)).toHaveProperty(['detail', 'state', 'characters', second])
+  })
+
+  it('局中退房保留调查员和已写入的状态', async () => {
+    const { room, roomId, member, second } = await lobby('playing')
+    room.setPhase('playing')
+    room.patchCharacter(second, { hasMajorWound: true })
+    await room.persistSnapshot()
+    expect((await leaveRoomAsMember(member, roomId)).ok).toBe(true)
+    expect(room.getCharacter(second)).toMatchObject({ hasMajorWound: true })
   })
 })
 

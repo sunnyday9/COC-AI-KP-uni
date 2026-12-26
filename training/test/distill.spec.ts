@@ -568,6 +568,22 @@ describe('replaySkeleton（教师 mock + 真 rule-engine）', () => {
     expect(skeleton.characters['char_0']!.derived!.hp).toBe(10)
   })
 
+  it('不存在的显式角色不能在重放时改写行动者', async () => {
+    const skeleton = makeSkeleton({ characters: { a: makeSheet() }, activeCharacterId: 'a' })
+    const hp = skeleton.characters.a!.derived.hp
+    const usage = { promptTokens: 10, completionTokens: 5 }
+    callTurnMock
+      .mockResolvedValueOnce({
+        content: '', usage,
+        toolCalls: [{ id: 'bad', name: 'adjust_hp', arguments: '{"delta":-2,"characterId":"missing"}' }],
+      })
+      .mockResolvedValueOnce({ content: '没有可用角色。', toolCalls: [], usage })
+    const ep = { baseUrl: 'https://example.invalid', apiKey: 'test', model: 'm', temperature: 0.7, maxTokens: 100, timeoutMs: 1000 }
+    const turn = await replaySkeleton(ep, skeleton)
+    expect(skeleton.characters.a!.derived.hp).toBe(hp)
+    expect(turn.iterations[0]!.toolResults[0]!.content).toMatch(/^error: .*character/i)
+  })
+
   it('世界增量收集：grant_clue → worldDeltas', async () => {
     callTurnMock
       .mockResolvedValueOnce({

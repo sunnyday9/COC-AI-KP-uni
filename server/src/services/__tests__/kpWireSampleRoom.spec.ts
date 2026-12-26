@@ -92,11 +92,21 @@ vi.mock('../../rag/dossier/prefetch.js', () => ({
 }))
 
 import { invokeKPAgent } from '../../agent/kpGraph.js'
+import type { COCCharacterSheet } from '../../../../shared/types/character.js'
 import * as roomStorage from '../roomStorage.js'
 import { RoomService, type RoomSnapshot } from '../roomService.js'
 import { listWireSamplesForRoom } from '../wireSampleService.js'
 
 const invokeKPAgentMock = vi.mocked(invokeKPAgent)
+
+function investigator(playerName: string): COCCharacterSheet {
+  return {
+    playerName, occupationId: 'judge', occupationName: '法官', occupationSkillKeys: [], personalInterestKeys: [],
+    attributes: { str: 50, con: 50, siz: 50, dex: 50, app: 50, int: 50, pow: 60, edu: 60, luck: 50 },
+    derived: { hp: 10, hpMax: 10, mp: 12, mpMax: 12, san: 60, sanMax: 60 },
+    skills: {},
+  }
+}
 
 async function waitFor(cond: () => boolean, timeoutMs = 3000): Promise<void> {
   const start = Date.now()
@@ -134,6 +144,86 @@ describe('wire 采样房间链路（T1）', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs()
+  })
+
+  it('合批按指定卡写入，缺省和 CH-1 越界回退到最后一个有卡的行动者', async () => {
+    const roomId = 'room_target_batch'
+    await roomStorage.insertRoom(roomId, 7, 'INV-TARGET', null)
+    const room = new RoomService({ roomId, ownerId: 7, ownerName: 'alice', turnWindowMs: 5000 })
+    try {
+      room.bindCharacter(7, 'a', investigator('alice'))
+      room.bindCharacter(8, 'b', investigator('bob'))
+      room.bindCharacter(9, 'c', investigator('carol'))
+      room.startGame('story_batch')
+      const patches: string[] = []
+      room.subscribe((event) => {
+        if (event.type === 'state_patch') patches.push(event.payload.path)
+      })
+      invokeKPAgentMock.mockResolvedValueOnce({ content: '', toolCalls: [
+        { id: 'named', name: 'adjust_hp', arguments: '{"characterId":"b","delta":-2}' },
+        { id: 'default', name: 'adjust_hp', arguments: '{"delta":-3}' },
+        { id: 'outside', name: 'adjust_hp', arguments: '{"characterId":"c","delta":-1}' },
+      ] })
+      room.bufferPlayerChat('alice', '我开门。', 'a', 7)
+      room.bufferPlayerChat('bob', '我走进去。', 'b', 8)
+      room.bufferPlayerChat('alice', '我跟上。', 'a', 7)
+      room.bufferPlayerChat('guest', '等等。', null, 10)
+      await room.flushTurn()
+      expect(patches).toEqual(['characters.b', 'characters.a', 'characters.a'])
+      await room.persistSnapshot()
+      const state = JSON.parse((await roomStorage.getRoomRow(roomId))!.state!) as RoomSnapshot
+      expect(state.characters).toMatchObject({
+        a: { derived: { hp: 6 } }, b: { derived: { hp: 8 } }, c: { derived: { hp: 10 } },
+      })
+    } finally {
+      room.dispose()
+    }
+  })
+
+  it.each([null, 'missing', 'broken'])('无有效行动卡 %s 时工具回填错误，不显示扣血成功，仍可投骰', async (id) => {
+    const roomId = 'room_invalid_' + id
+    await roomStorage.insertRoom(roomId, 7, 'INV-' + id, null)
+    const room = new RoomService({ roomId, ownerId: 7, ownerName: 'alice' })
+    try {
+      if (id === 'broken') room.bindCharacter(7, id, JSON.parse('{}'))
+      invokeKPAgentMock.mockResolvedValueOnce({ content: '', toolCalls: [
+        { id: 'hurt', name: 'adjust_hp', arguments: '{"delta":-5}' },
+        { id: 'spell', name: 'cast_spell', arguments: '{"spellName":"雾","costMp":3}' },
+        { id: 'roll', name: 'roll_dice', arguments: '{"sides":6}' },
+        { id: 'npc', name: 'environment_damage', arguments: '{"kind":"fire","severity":"mild","targetIsInvestigator":false}' },
+      ] })
+      await room.runKpTurnForRoom(7, [{ role: 'user', content: '我尝试施法。' }], null, id, () => {})
+      const wire = JSON.parse(listWireSamplesForRoom(roomId)[0]!.wire_messages) as { role: string; content: string }[]
+      expect(wire.filter((m) => m.role === 'tool')).toMatchObject([
+        { tool_call_id: 'hurt', content: expect.stringMatching(/^error: .*character/i) },
+        { tool_call_id: 'spell', content: expect.stringMatching(/^error: .*character/i) },
+        { tool_call_id: 'roll', content: expect.stringContaining('"sides":6') },
+        { tool_call_id: 'npc', content: expect.stringContaining('"damageDealt"') },
+      ])
+      expect(room.getMessages().some((m) => m.content.includes('HP -5'))).toBe(false)
+    } finally {
+      room.dispose()
+    }
+  })
+
+  it('单人缺省工具仍可写卡，显式不存在的卡不能误扣行动者', async () => {
+    const roomId = 'room_target_single'
+    await roomStorage.insertRoom(roomId, 7, 'INV-SOLO', null)
+    const room = new RoomService({ roomId, ownerId: 7, ownerName: 'alice' })
+    try {
+      room.bindCharacter(7, 'a', investigator('alice'))
+      invokeKPAgentMock.mockResolvedValueOnce({ content: '', toolCalls: [
+        { id: 'bad', name: 'adjust_hp', arguments: '{"characterId":"missing","delta":-5}' },
+        { id: 'good', name: 'adjust_hp', arguments: '{"delta":-1}' },
+      ] })
+      await room.runKpTurnForRoom(7, [{ role: 'user', content: '我推门。' }], null, 'a', () => {})
+      expect(room.getCharacter('a')?.derived.hp).toBe(9)
+      expect(JSON.parse(listWireSamplesForRoom(roomId)[0]!.wire_messages)).toContainEqual(
+        expect.objectContaining({ tool_call_id: 'bad', content: expect.stringMatching(/^error: .*character/i) }),
+      )
+    } finally {
+      room.dispose()
+    }
   })
 
   it('flushTurn 链路：RAG 注入流到采样行且进入 wire system；快照零改动 + restore 往返一致', async () => {
