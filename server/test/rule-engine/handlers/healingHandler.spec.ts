@@ -177,4 +177,48 @@ describe('healing via combatHandler first_aid & medicine', () => {
     expect(r1.displayMessages[0]?.content).toContain('无需急救')
     expect(r2.displayMessages[0]?.content).toContain('无需医学治疗')
   })
+
+  it('医学未传 success 时与 first_aid 一致默认视为成功', () => {
+    let hpDelta = 0
+    const sheet: any = {
+      derived: { hp: 5, hpMax: 10 },
+      attributes: { con: 50 },
+      hasMajorWound: false,
+      isDying: false,
+    }
+    const ctx = createMockContext({
+      characterSheet: sheet,
+      onUpdateHP: (d) => {
+        hpDelta += d
+        sheet.derived.hp += d
+      },
+    })
+    const r = combatHandler.handle('medicine', {}, ctx)
+    expect(JSON.parse(r.content).healed).toBe(2)
+    expect(hpDelta).toBe(2)
+    expect(sheet.derived.hp).toBe(7)
+  })
+
+  it('医学拒绝直接治疗尚未急救稳定的濒死调查员', () => {
+    let hpDelta = 0
+    const sheet: any = {
+      derived: { hp: 0, hpMax: 10 },
+      attributes: { con: 50 },
+      hasMajorWound: true,
+      isDying: true,
+    }
+    const ctx = createMockContext({
+      characterSheet: sheet,
+      onUpdateHP: (d) => {
+        hpDelta += d
+        sheet.derived.hp += d
+      },
+    })
+    const r = combatHandler.handle('medicine', { success: true }, ctx)
+    expect(JSON.parse(r.content).healed).toBe(0)
+    expect(hpDelta).toBe(0)
+    expect(sheet.derived.hp).toBe(0)
+    expect(sheet.isDying).toBe(true)
+    expect(r.displayMessages[0]?.content).toContain('急救')
+  })
 })
