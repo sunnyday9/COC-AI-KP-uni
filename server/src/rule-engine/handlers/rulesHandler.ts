@@ -7,6 +7,21 @@ import type { ToolHandler, ToolHandlerContext, ToolHandlerResult } from '../type
 
 const TOOL_NAMES = ['inspiration_check', 'cast_spell', 'read_tome', 'chase_turn', 'environment_damage', 'development_phase'] as const
 
+const NON_GROWABLE_SKILLS = new Set([
+  'cthulhu mythos',
+  'cthulhu_mythos',
+  '克苏鲁神话',
+  'credit rating',
+  'credit_rating',
+  '信用评级',
+  '信誉',
+])
+
+function finiteNonNegInt(value: unknown, fallback = 0): number {
+  const n = Number(value)
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : fallback
+}
+
 /** 表Ⅲ 环境伤害（规则书 7220-7259）：kind × severity → dice expr。 */
 const ENV_DAMAGE: Record<string, Record<string, string>> = {
   fall: { mild: '1d3', moderate: '1d6', severe: '1d10', lethal: '2d10', terminal: '4d10', gory: '8d10' },
@@ -47,25 +62,28 @@ function handleInspirationCheck(args: Record<string, unknown>, ctx: ToolHandlerC
 
 function handleCastSpell(args: Record<string, unknown>, ctx: ToolHandlerContext): ToolHandlerResult {
   const spellName = String(args.spellName ?? '未知法术')
-  const costMp = Math.max(0, Math.floor(Number(args.costMp ?? 0)))
-  const costSan = Math.max(0, Math.floor(Number(args.costSan ?? 0)))
-  const costPow = Math.max(0, Math.floor(Number(args.costPow ?? 0)))
-  const powValue = Math.max(0, Math.floor(Number(args.powValue ?? 50)))
+  const costMp = finiteNonNegInt(args.costMp, 0)
+  const costSan = finiteNonNegInt(args.costSan, 0)
+  const costPow = finiteNonNegInt(args.costPow, 0)
+  const powValue = finiteNonNegInt(args.powValue, 50)
   const firstCast = !!args.firstCast
   const push = !!args.push
   const c = ctx.characterSheet
-  const mp = c?.derived?.mp ?? 0
-  const hp = c?.derived?.hp ?? 0
-  const hpMax = c?.derived?.hpMax ?? 1
+  const mp = Math.max(0, c?.derived?.mp ?? 0)
+  const hp = Math.max(0, c?.derived?.hp ?? 0)
+  const currentPow =
+    typeof c?.attributes?.pow === 'number' && Number.isFinite(c.attributes.pow)
+      ? Math.max(0, c.attributes.pow)
+      : null
 
   // 1) MP 扣除，不足部分 1:1 溢出到 HP（规则书 9.4）
-  const mpOverflow = Math.max(0, costMp - mp)
-  const mpPaid = Math.min(costMp, mp)
+  let mpOverflow = Math.max(0, costMp - mp)
+  let mpPaid = Math.min(costMp, mp)
   if (mpPaid > 0) ctx.updateCharacterMP(-mpPaid)
   let hpDamage = 0
   if (mpOverflow > 0) {
     hpDamage = Math.min(hp, mpOverflow)
-    ctx.updateCharacterHP(-hpDamage)
+    if (hpDamage > 0) ctx.updateCharacterHP(-hpDamage)
   }
   // 2) SAN 消耗
   let totalSanLost = 0
@@ -75,6 +93,11 @@ function handleCastSpell(args: Record<string, unknown>, ctx: ToolHandlerContext)
     ctx.addCharacterDailySanLoss(costSan)
   }
   // 3) POW 消耗（可选）
+  let powPaid = 0
+  if (costPow > 0) {
+    powPaid = currentPow === null ? costPow : Math.min(costPow, currentPow)
+    if (powPaid > 0) ctx.updateCharacterPOW(-powPaid)
+  }
   // 4) 首次施放：困难 POW 检定（规则书 9.3）
   let castResult = 'success'
   let checkDetail = ''
@@ -85,27 +108,47 @@ function handleCastSpell(args: Record<string, unknown>, ctx: ToolHandlerContext)
       castResult = 'success'
       checkDetail = `困难 POW 检定 d100:${roll} ≤ ${powThreshold} 成功`
     } else if (push) {
-      // 孤注一掷失败：法术必然生效但 1D6× 消耗反噬
+      // 孤注一掷失败：法术必然生效，总消耗为 1D6×（基础 1× 已扣，补扣额外 (N-1)×）
       const backlashMultiplier = ctx.rollD(6)
-      const extraSan = Math.max(0, Math.floor(costSan * backlashMultiplier))
-      const extraMp = Math.max(0, Math.floor(costMp * backlashMultiplier))
+      const extraMultiplier = Math.max(0, backlashMultiplier - 1)
+      const extraSan = costSan * extraMultiplier
+      const extraMp = costMp * extraMultiplier
+      const extraPow = costPow * extraMultiplier
       if (extraSan > 0) {
         totalSanLost += extraSan
         ctx.updateCharacterSAN(-extraSan)
         ctx.addCharacterDailySanLoss(extraSan)
       }
-      const mpNow = c?.derived?.mp ?? 0
-      const extraOverflow = Math.max(0, extraMp - mpNow)
-      if (extraMp > 0) {
-        ctx.updateCharacterMP(-Math.min(extraMp, mpNow))
-        if (extraOverflow > 0) {
-          const extraHpDamage = Math.min(hp - hpDamage, extraOverflow)
-          if (extraHpDamage > 0) ctx.updateCharacterHP(-extraHpDamage)
+      const remainingMpTracked = Math.max(0, mp - mpPaid)
+      const remainingMp =
+        typeof c?.derived?.mp === 'number' && Number.isFinite(c.derived.mp)
+          ? Math.min(remainingMpTracked, Math.max(0, c.derived.mp))
+          : remainingMpTracked
+      const extraMpPaid = Math.min(extraMp, remainingMp)
+      const extraOverflow = Math.max(0, extraMp - remainingMp)
+      if (extraMpPaid > 0) {
+        ctx.updateCharacterMP(-extraMpPaid)
+        mpPaid += extraMpPaid
+      }
+      if (extraOverflow > 0) {
+        mpOverflow += extraOverflow
+        const extraHpDamage = Math.min(Math.max(0, hp - hpDamage), extraOverflow)
+        if (extraHpDamage > 0) {
+          ctx.updateCharacterHP(-extraHpDamage)
           hpDamage += extraHpDamage
         }
       }
+      let extraPowPaid = 0
+      if (extraPow > 0) {
+        const remainingPow = currentPow === null ? extraPow : Math.max(0, currentPow - powPaid)
+        extraPowPaid = Math.min(extraPow, remainingPow)
+        if (extraPowPaid > 0) {
+          ctx.updateCharacterPOW(-extraPowPaid)
+          powPaid += extraPowPaid
+        }
+      }
       castResult = 'success_with_backlash'
-      checkDetail = `孤注一掷失败：法术仍生效，但反噬 ${backlashMultiplier}× 消耗（额外 SAN -${extraSan}，额外 MP -${extraMp}，HP 溢出 -${extraOverflow}）`
+      checkDetail = `孤注一掷失败：法术仍生效，但反噬 ${backlashMultiplier}× 消耗（额外 SAN -${extraSan}，额外 MP -${extraMpPaid}，HP 溢出 -${extraOverflow}${extraPowPaid > 0 ? `，额外 POW -${extraPowPaid}` : ''}）`
     } else {
       castResult = 'failed_first_cast'
       checkDetail = `困难 POW 检定 d100:${roll} > ${powThreshold} 失败（可孤注一掷：法术必然生效但 1D6× 反噬）`
@@ -116,7 +159,7 @@ function handleCastSpell(args: Record<string, unknown>, ctx: ToolHandlerContext)
       id: ctx.generateId(),
       timestamp: Date.now(),
       role: 'system',
-      content: `施法「${spellName}」: MP -${mpPaid}${hpDamage > 0 ? `，HP -${hpDamage}（MP 溢出）` : ''}${totalSanLost > 0 ? `，SAN -${totalSanLost}` : ''}${checkDetail ? `；${checkDetail}` : ''}`,
+      content: `施法「${spellName}」: MP -${mpPaid}${hpDamage > 0 ? `，HP -${hpDamage}（MP 溢出）` : ''}${totalSanLost > 0 ? `，SAN -${totalSanLost}` : ''}${powPaid > 0 ? `，POW -${powPaid}` : ''}${checkDetail ? `；${checkDetail}` : ''}`,
     },
   ]
   return {
@@ -126,6 +169,7 @@ function handleCastSpell(args: Record<string, unknown>, ctx: ToolHandlerContext)
       mpOverflow,
       hpDamage,
       sanLost: totalSanLost,
+      powPaid,
       castResult,
       checkDetail,
     }),
@@ -176,8 +220,9 @@ function handleReadTome(args: Record<string, unknown>, ctx: ToolHandlerContext):
   } else if (mode === 'study') {
     // 精读：比较 mythos 与 MR（此处 mythosGain 视为 CMF 全额；已达 MR 只得 CMI）
     const cmf = mythosGain
-    const cmi = Math.max(1, Math.floor(cmf / 2))
-    const belowMr = mythosCurrent < 50 // 简化：MR=50 时按 CMI/CMF 比较（KP 可传实际 MR）
+    const cmi = Math.floor(cmf / 2)
+    const mr = Math.min(99, finiteNonNegInt(args.mythosRating, 50))
+    const belowMr = mythosCurrent < mr
     mythosGained = belowMr ? cmf : cmi
     sanLost = ctx.parseDiceExpr(sanLossExpr)
     if (mythosGained > 0) ctx.increaseCthulhuMythos(mythosGained)
@@ -189,7 +234,7 @@ function handleReadTome(args: Record<string, unknown>, ctx: ToolHandlerContext):
       id: ctx.generateId(),
       timestamp: Date.now(),
       role: 'system',
-      content: `精读「${tomeId}」: ${belowMr ? '神话值 < MR，得 CMF 全额' : '神话值 ≥ MR，只得 CMI'} → 克苏鲁神话 +${mythosGained}，SAN -${sanLost}，所用语言技能获得成长标记`,
+      content: `精读「${tomeId}」: ${belowMr ? `神话值 < MR(${mr})，得 CMF 全额` : `神话值 ≥ MR(${mr})，只得 CMI`} → 克苏鲁神话 +${mythosGained}，SAN -${sanLost}，所用语言技能获得成长标记`,
     })
   } else {
     // 查资料：1D100 ≤ MR 找到目标神话知识
@@ -218,20 +263,38 @@ function handleChaseTurn(args: Record<string, unknown>, ctx: ToolHandlerContext)
 
   const displayMessages: ToolHandlerResult['displayMessages'] = []
   const results: { name: string; action: string; outcome: string; damageTaken?: number; actionPointsLost?: number; newLocation?: number }[] = []
+  const orderedParticipants = [...participants].sort((a, b) => (b.dex ?? 0) - (a.dex ?? 0))
 
-  for (const p of participants) {
+  for (const p of orderedParticipants) {
     const pActions = actions.filter((a) => a.name === p.name)
-    let ap = p.actionPoints
+    const initialAp = Number.isFinite(p.actionPoints) ? Math.max(0, Math.floor(p.actionPoints)) : 0
+    let ap = initialAp
+    let currentLoc = Number.isFinite(p.location) ? Math.floor(p.location) : 0
     for (const a of pActions) {
       if (ap <= 0) {
         results.push({ name: p.name, action: a.action, outcome: '行动点不足，无法行动' })
         continue
       }
       if (a.action === 'move') {
-        const target = a.targetLocation ?? p.location + 1
+        const rawTarget = a.targetLocation !== undefined ? Number(a.targetLocation) : currentLoc + 1
+        const target = Number.isFinite(rawTarget) ? Math.floor(rawTarget) : currentLoc + 1
+        const distance = Math.abs(target - currentLoc)
+        if (distance === 0) {
+          results.push({ name: p.name, action: a.action, outcome: `停留在地点 ${target}`, newLocation: currentLoc })
+          continue
+        }
+        if (distance > ap) {
+          results.push({
+            name: p.name,
+            action: a.action,
+            outcome: `行动点不足，无法移动 ${distance} 格（剩余 ${ap} 行动点）`,
+            newLocation: currentLoc,
+          })
+          continue
+        }
         // 险境/障碍判定
         const loc = map.find((l) => l.id === target)
-        ap -= 1
+        ap -= distance
         let outcome = `移动到地点 ${target}`
         if (loc?.hazard) {
           const roll = ctx.rollD(100)
@@ -241,9 +304,10 @@ function handleChaseTurn(args: Record<string, unknown>, ctx: ToolHandlerContext)
           } else {
             const dmg = ctx.parseDiceExpr(loc.hazard.damageExpr ?? '1d6')
             const apLoss = ctx.rollD(3)
-            ap -= apLoss
+            ap = Math.max(0, ap - apLoss)
+            currentLoc = target
             outcome = `险境失败：受到 ${dmg} 点伤害，行动点 -${apLoss}`
-            results.push({ name: p.name, action: a.action, outcome, damageTaken: dmg, actionPointsLost: apLoss, newLocation: target })
+            results.push({ name: p.name, action: a.action, outcome, damageTaken: dmg, actionPointsLost: apLoss, newLocation: currentLoc })
             continue
           }
         } else if (loc?.obstacle) {
@@ -251,12 +315,13 @@ function handleChaseTurn(args: Record<string, unknown>, ctx: ToolHandlerContext)
           const { passed } = ctx.resolveSkillCheck(roll, a.skillValue ?? 50, 'regular')
           if (!passed) {
             outcome = `障碍阻挡，无法通过地点 ${target}`
-            results.push({ name: p.name, action: a.action, outcome, newLocation: p.location })
+            results.push({ name: p.name, action: a.action, outcome, newLocation: currentLoc })
             continue
           }
           outcome = `破坏/绕过障碍（耐久 ${loc.obstacle.durability}），移动到地点 ${target}`
         }
-        results.push({ name: p.name, action: a.action, outcome, newLocation: target })
+        currentLoc = target
+        results.push({ name: p.name, action: a.action, outcome, newLocation: currentLoc })
       } else if (a.action === 'attack') {
         ap -= 1
         results.push({ name: p.name, action: a.action, outcome: '同地点攻击（使用战斗工具链结算）' })
@@ -265,12 +330,13 @@ function handleChaseTurn(args: Record<string, unknown>, ctx: ToolHandlerContext)
         results.push({ name: p.name, action: a.action, outcome: '其他行动（施法/撬锁等）' })
       }
     }
-    if (ap < p.actionPoints) {
+    const apSpent = initialAp - ap
+    if (apSpent > 0) {
       displayMessages.push({
         id: ctx.generateId(),
         timestamp: Date.now(),
         role: 'system',
-        content: `追逐: ${p.name} 本轮消耗 ${p.actionPoints - ap} 行动点，剩余 ${Math.max(0, ap)}`,
+        content: `追逐: ${p.name} 本轮消耗 ${apSpent} 行动点，剩余 ${ap}`,
       })
     }
   }
@@ -322,20 +388,20 @@ function handleEnvironmentDamage(args: Record<string, unknown>, ctx: ToolHandler
       })
     }
   } else if (kind === 'poison') {
-    // 毒药：CON 极难成功伤害减半，大成功豁免（规则书 7257-7260）
+    // 毒药：CON 极难成功伤害减半，大成功豁免，其余全额受伤（规则书 7257-7260）
+    requiresConCheck = true
     const conRoll = ctx.rollD(100)
-    const hardThreshold = Math.floor(conValue / 2)
-    const extremeThreshold = Math.floor(conValue / 5)
-    if (conRoll === 1) {
+    const { threshold: extremeThreshold, result, passed } = ctx.resolveSkillCheck(conRoll, conValue, 'extreme')
+    if (result === 'critical_success') {
       conPassed = true
       displayMessages.push({
         id: ctx.generateId(),
         timestamp: Date.now(),
         role: 'system',
         type: 'dice',
-        content: `毒药: CON 检定 d100:${conRoll} 大成功 → 完全豁免`,
+        content: `毒药: CON 极难检定 d100:${conRoll} 大成功 → 完全豁免`,
       })
-    } else if (conRoll <= extremeThreshold) {
+    } else if (passed) {
       conPassed = true
       damageDealt = Math.ceil(ctx.parseDiceExpr(expr) / 2)
       displayMessages.push({
@@ -343,16 +409,7 @@ function handleEnvironmentDamage(args: Record<string, unknown>, ctx: ToolHandler
         timestamp: Date.now(),
         role: 'system',
         type: 'dice',
-        content: `毒药: CON 极难成功 d100:${conRoll} ≤ ${extremeThreshold} → 伤害减半 ${damageDealt}`,
-      })
-    } else if (conRoll <= hardThreshold) {
-      conPassed = true
-      displayMessages.push({
-        id: ctx.generateId(),
-        timestamp: Date.now(),
-        role: 'system',
-        type: 'dice',
-        content: `毒药: CON 困难成功 d100:${conRoll} ≤ ${hardThreshold} → 中毒但无伤害（副作用由 KP 裁定）`,
+        content: `毒药: CON 极难检定 d100:${conRoll} ≤ ${extremeThreshold} 极难成功 → 伤害减半 ${damageDealt}`,
       })
     } else {
       conPassed = false
@@ -362,7 +419,7 @@ function handleEnvironmentDamage(args: Record<string, unknown>, ctx: ToolHandler
         timestamp: Date.now(),
         role: 'system',
         type: 'dice',
-        content: `毒药: CON 检定 d100:${conRoll} > ${conValue} 失败 → 受到 ${damageDealt} 点伤害`,
+        content: `毒药: CON 极难检定 d100:${conRoll} > ${extremeThreshold} 失败 → 受到 ${damageDealt} 点伤害`,
       })
     }
   } else {
@@ -389,27 +446,47 @@ function handleEnvironmentDamage(args: Record<string, unknown>, ctx: ToolHandler
 
 function handleDevelopmentPhase(args: Record<string, unknown>, ctx: ToolHandlerContext): ToolHandlerResult {
   const growthSkills = Array.isArray(args.growthSkills) ? (args.growthSkills as { name: string; value: number }[]) : []
-  const mythosGain = Math.max(0, Math.floor(Number(args.cthulhuMythosGain ?? 0)))
+  const mythosGain = finiteNonNegInt(args.cthulhuMythosGain, 0)
 
-  const growthResults: { name: string; roll: number; grew: boolean; gain: number; newValue: number }[] = []
-  let sanReward = 0
+  const growthResults: { name: string; roll: number; grew: boolean; gain: number; newValue: number; skipped?: boolean }[] = []
+  let rawSanReward = 0
   const displayMessages: ToolHandlerResult['displayMessages'] = []
 
   for (const s of growthSkills) {
+    const skillName = String(s.name ?? '')
+    const currentValue = finiteNonNegInt(s.value, 0)
+    if (NON_GROWABLE_SKILLS.has(skillName.trim().toLowerCase())) {
+      growthResults.push({ name: skillName, roll: 0, grew: false, gain: 0, newValue: currentValue, skipped: true })
+      displayMessages.push({
+        id: ctx.generateId(),
+        timestamp: Date.now(),
+        role: 'system',
+        content: `幕间成长「${skillName}」: 该技能不可通过幕间成长提升，已跳过`,
+      })
+      continue
+    }
     const roll = ctx.rollD(100)
-    const grew = roll > s.value || roll > 95
+    const grew = roll > currentValue || roll > 95
     const gain = grew ? ctx.rollD(10) : 0
-    const newValue = s.value + gain
-    if (grew) ctx.growCharacterSkill(s.name, newValue)
-    growthResults.push({ name: s.name, roll, grew, gain, newValue })
-    if (grew && newValue >= 90) sanReward += ctx.rollD(6) * 2
+    const newValue = currentValue + gain
+    if (grew) ctx.growCharacterSkill(skillName, newValue)
+    growthResults.push({ name: skillName, roll, grew, gain, newValue })
+    if (grew && currentValue < 90 && newValue >= 90) {
+      rawSanReward += ctx.rollD(6) + ctx.rollD(6)
+    }
     displayMessages.push({
       id: ctx.generateId(),
       timestamp: Date.now(),
       role: 'system',
-      content: `幕间成长「${s.name}」: d100:${roll} ${grew ? `> ${s.value} → +${gain}（现 ${newValue}%）` : '未成长'}`,
+      content: `幕间成长「${skillName}」: d100:${roll} ${grew ? `> ${currentValue} → +${gain}（现 ${newValue}%）` : '未成长'}`,
     })
   }
+
+  const sheet = ctx.characterSheet
+  const mythosBefore =
+    typeof sheet?.cthulhuMythos === 'number' && Number.isFinite(sheet.cthulhuMythos)
+      ? Math.max(0, sheet.cthulhuMythos)
+      : 0
 
   if (mythosGain > 0) {
     ctx.increaseCthulhuMythos(mythosGain)
@@ -421,13 +498,27 @@ function handleDevelopmentPhase(args: Record<string, unknown>, ctx: ToolHandlerC
     })
   }
 
-  if (sanReward > 0) {
-    ctx.updateCharacterSAN(sanReward)
+  let sanReward = 0
+  if (rawSanReward > 0) {
+    const mythosAfter =
+      typeof sheet?.cthulhuMythos === 'number' && Number.isFinite(sheet.cthulhuMythos)
+        ? Math.max(0, sheet.cthulhuMythos)
+        : mythosBefore
+    const effectiveMythos = Math.max(0, Math.min(99, Math.max(mythosAfter, mythosBefore + mythosGain)))
+    const maxByMythos = 99 - effectiveMythos
+    if (sheet?.derived && typeof sheet.derived.san === 'number' && Number.isFinite(sheet.derived.san)) {
+      const currentSan = Math.max(0, sheet.derived.san)
+      const targetSan = Math.min(currentSan + rawSanReward, maxByMythos)
+      sanReward = Math.max(0, targetSan - currentSan)
+    } else {
+      sanReward = rawSanReward
+    }
+    if (sanReward > 0) ctx.updateCharacterSAN(sanReward)
     displayMessages.push({
       id: ctx.generateId(),
       timestamp: Date.now(),
       role: 'system',
-      content: `技能达 90%+ 自信心奖励: SAN +${sanReward}`,
+      content: `技能达 90%+ 自信心奖励: SAN +${sanReward}${sanReward < rawSanReward ? `（原掷 ${rawSanReward}，受最大理智上限 ${maxByMythos} 钳制）` : ''}`,
     })
   }
 

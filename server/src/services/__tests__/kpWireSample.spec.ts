@@ -41,6 +41,7 @@ function makeMutators(): TurnCharacterMutators {
     updateCharacterMP: noop,
     updateCharacterSAN: noop,
     updateCharacterLuck: noop,
+    updateCharacterPOW: noop,
     addCharacterDailySanLoss: noop,
     resetCharacterDailySanLoss: noop,
     updateCharacterInsanityState: noop,

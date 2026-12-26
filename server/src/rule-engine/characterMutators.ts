@@ -77,6 +77,19 @@ export function createCharacterMutatorFactory(
           s.derived.san = clamp((s.derived.san ?? 0) + finiteOrZero(delta), 0, maxSan)
         }),
       updateCharacterLuck: (delta) => mutate((s) => { if (s.attributes) s.attributes.luck = Math.max(0, (s.attributes.luck ?? 0) + delta) }),
+      updateCharacterPOW: (delta) =>
+        mutate((s) => {
+          if (!s.attributes) return
+          const nextPow = Math.max(0, finiteOrZero(s.attributes.pow ?? 0) + finiteOrZero(delta))
+          s.attributes.pow = nextPow
+          if (s.derived) {
+            const nextMpMax = Math.floor(nextPow / 5)
+            s.derived.mpMax = nextMpMax
+            if (typeof s.derived.mp === 'number') {
+              s.derived.mp = clamp(s.derived.mp, 0, nextMpMax)
+            }
+          }
+        }),
       addCharacterDailySanLoss: (amount) => mutate((s) => { s.dailySanLoss = (s.dailySanLoss ?? 0) + amount }),
       resetCharacterDailySanLoss: () => mutate((s) => { s.dailySanLoss = 0 }),
       updateCharacterInsanityState: (state, phobias?, manias?) =>
