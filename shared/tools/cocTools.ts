@@ -153,13 +153,13 @@ export const COC_KP_TOOLS: KpToolDef[] = [
     function: {
       name: 'medicine',
       description:
-        'Apply COC 7th Medicine effect after a successful 医学检定 under proper medical care. On success heals 1D3 HP (not above hpMax).',
+        'Apply COC 7th Medicine effect after a successful 医学检定 under proper medical care (requires non-dying / already stabilized patient). On success heals 1D3 HP (not above hpMax).',
       parameters: {
         type: 'object',
         properties: {
           success: {
             type: 'boolean',
-            description: 'Whether the Medicine skill check succeeded. If false, HP does not change.',
+            description: 'Whether the Medicine skill check succeeded (default true). If false, HP does not change.',
           },
           healExpr: {
             type: 'string',
@@ -255,7 +255,7 @@ export const COC_KP_TOOLS: KpToolDef[] = [
         type: 'object',
         properties: {
           hpMax: { type: 'integer', description: 'Investigator max HP' },
-          damageDealt: { type: 'integer', description: 'Damage dealt in this hit (before armor)' },
+          damageDealt: { type: 'integer', description: 'Damage dealt in this hit (after armor)' },
           hpAfter: { type: 'integer', description: 'HP after this damage (current HP)' },
         },
         required: ['hpMax', 'damageDealt', 'hpAfter'],

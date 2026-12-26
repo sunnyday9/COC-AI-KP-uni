@@ -3,6 +3,7 @@
  * 迁自 client/src/toolCalling/handlers/__tests__/combatHandler.spec.ts（Phase A1 规则引擎下沉）
  */
 import { describe, it, expect, vi } from 'vitest'
+import { COC_KP_TOOLS } from '../../../../shared/tools/cocTools.js'
 import { combatHandler } from '../../../src/rule-engine/handlers/combatHandler.js'
 import { createMockContext } from '../mockContext.js'
 
@@ -59,6 +60,55 @@ describe('combatHandler apply_major_wound', () => {
     expect(parsed.hasMajorWound).toBe(true)
     expect(parsed.isDying).toBe(true)
     expect(dying).toBe(true)
+  })
+
+  it('已有重伤且生命归零（本次非重伤）时仍进入濒死并昏迷', () => {
+    let dying = false
+    const ctx = createMockContext({
+      rollSequence: [1],
+      characterSheet: {
+        derived: { hp: 0, hpMax: 10 },
+        attributes: { con: 50 },
+        hasMajorWound: true,
+        isDying: false,
+      } as any,
+      onSetDying: (v) => { dying = v },
+    })
+    const r = combatHandler.handle('apply_major_wound', {
+      hpMax: 10,
+      damageDealt: 3,
+      hpAfter: 0,
+    }, ctx)
+    expect(JSON.parse(r.content)).toMatchObject({
+      instantDeath: false,
+      hasMajorWound: true,
+      isDying: true,
+      unconscious: true,
+    })
+    expect(dying).toBe(true)
+  })
+
+  it('生命归零即使重伤 CON 检定成功也必然昏迷', () => {
+    const ctx = createMockContext({
+      rollSequence: [1],
+      characterSheet: {
+        derived: { hp: 0, hpMax: 10 },
+        attributes: { con: 50 },
+      } as any,
+    })
+    const r = combatHandler.handle('apply_major_wound', {
+      hpMax: 10,
+      damageDealt: 5,
+      hpAfter: 0,
+    }, ctx)
+    expect(JSON.parse(r.content)).toMatchObject({ hasMajorWound: true, isDying: true, unconscious: true })
+  })
+
+  it('apply_major_wound 工具 schema 说明 damageDealt 为扣甲后伤害', () => {
+    const tool = COC_KP_TOOLS.find((t) => t.function.name === 'apply_major_wound')
+    const desc = (tool?.function.parameters.properties as Record<string, { description?: string }>)?.damageDealt?.description ?? ''
+    expect(desc).toContain('after armor')
+    expect(desc).not.toContain('before armor')
   })
 })
 
@@ -156,6 +206,106 @@ describe('combatHandler melee_attack', () => {
       typeof m.content === 'string' && m.content.includes('CON') && m.content.includes('昏迷')
     )
     expect(hasConFail).toBe(true)
+  })
+
+  it('闪避成功（tieBreaker=defender 且 B 胜）不造成伤害也不扣调查员 HP', () => {
+    const onUpdateHP = vi.fn()
+    const ctx = createMockContext({
+      rollSequence: [80, 10],
+      characterSheet: {
+        derived: { hp: 10, hpMax: 10 },
+        attributes: { con: 50 },
+      } as any,
+      onUpdateHP,
+    })
+    const r = combatHandler.handle('melee_attack', {
+      sideAName: '调查员',
+      sideAValue: 50,
+      sideBName: 'NPC闪避',
+      sideBValue: 50,
+      tieBreaker: 'defender',
+      damageExpr: '1d6',
+      investigatorSide: 'A',
+    }, ctx)
+    expect(JSON.parse(r.content)).toMatchObject({
+      winner: 'B',
+      damageDealt: 0,
+      investigatorTookDamage: false,
+    })
+    expect(onUpdateHP).not.toHaveBeenCalled()
+  })
+
+  it('反击（tieBreaker=attacker 且 B 胜）使用 defenderDamageBonus 造成伤害', () => {
+    const ctx = createMockContext({
+      rollSequence: [80, 30],
+      characterSheet: null,
+    })
+    const r = combatHandler.handle('melee_attack', {
+      sideAName: '怪物',
+      sideAValue: 50,
+      sideBName: '调查员反击',
+      sideBValue: 50,
+      tieBreaker: 'attacker',
+      damageExpr: '1d6',
+      defenderDamageBonus: '+1D4',
+      investigatorSide: 'B',
+    }, ctx)
+    expect(JSON.parse(r.content)).toMatchObject({
+      winner: 'B',
+      damageDealt: 5,
+      investigatorTookDamage: false,
+    })
+  })
+
+  it('近战同级成功严格按 tieBreaker 判定（不先比技能值）', () => {
+    const dodgeTie = combatHandler.handle('melee_attack', {
+      sideAName: '攻方',
+      sideAValue: 70,
+      sideBName: '闪避方',
+      sideBValue: 30,
+      tieBreaker: 'defender',
+      damageExpr: '1d6',
+      investigatorSide: 'none',
+    }, createMockContext({ rollSequence: [50, 20] }))
+    expect(JSON.parse(dodgeTie.content)).toMatchObject({ winner: 'B', damageDealt: 0 })
+
+    const fightBackTie = combatHandler.handle('melee_attack', {
+      sideAName: '攻方',
+      sideAValue: 40,
+      sideBName: '反击方',
+      sideBValue: 80,
+      tieBreaker: 'attacker',
+      damageExpr: '1d6',
+      investigatorSide: 'none',
+    }, createMockContext({ rollSequence: [30, 60] }))
+    expect(JSON.parse(fightBackTie.content)).toMatchObject({ winner: 'A' })
+  })
+
+  it('近战命中使已有重伤的调查员生命归零时进入濒死', () => {
+    let dying = false
+    const sheet: any = {
+      derived: { hp: 3, hpMax: 10 },
+      attributes: { con: 50 },
+      hasMajorWound: true,
+      isDying: false,
+    }
+    const ctx = createMockContext({
+      rollSequence: [20, 80],
+      characterSheet: sheet,
+      onUpdateHP: (d) => { sheet.derived.hp = Math.max(0, sheet.derived.hp + d) },
+      onSetDying: (v) => { dying = v; sheet.isDying = v },
+    })
+    combatHandler.handle('melee_attack', {
+      sideAName: 'NPC',
+      sideAValue: 50,
+      sideBName: '调查员',
+      sideBValue: 50,
+      tieBreaker: 'attacker',
+      damageExpr: '1d6',
+      investigatorSide: 'B',
+    }, ctx)
+    expect(sheet.derived.hp).toBe(0)
+    expect(dying).toBe(true)
   })
 })
 
@@ -329,5 +479,77 @@ describe('combatHandler ranged_attack', () => {
       targetIsInvestigator: false,
     }, ctx)
     expect(JSON.parse(r.content)).toMatchObject({ threshold: 52, hit: true })
+  })
+
+  it('远程投掷/弓箭仅叠加半额正伤害加值（常规与最大伤害均折半）', () => {
+    const regular = combatHandler.handle('ranged_attack', {
+      skillName: '投掷',
+      skillValue: 50,
+      difficulty: 'regular',
+      damageExpr: '1d4',
+      damageBonus: '+1D6',
+      targetIsInvestigator: false,
+    }, createMockContext({ rollSequence: [30] }))
+    // mockContext: 1d4 -> 2, +1D6 -> 3, half DB -> floor(3/2) = 1 => total 3
+    expect(JSON.parse(regular.content)).toMatchObject({ hit: true, damageDealt: 3 })
+
+    const maxed = combatHandler.handle('ranged_attack', {
+      skillName: '投掷',
+      skillValue: 50,
+      difficulty: 'regular',
+      damageExpr: '1d4',
+      damageBonus: '+1D6',
+      targetIsInvestigator: false,
+    }, createMockContext({ rollSequence: [1] }))
+    // max: 1d4 -> 4, +1D6 -> 6, half DB -> 3 => total 7
+    expect(JSON.parse(maxed.content)).toMatchObject({ hit: true, damageDealt: 7 })
+  })
+
+  it('极限难度远程攻击仅自然 01 大成功触发贯穿，普通极难命中不贯穿', () => {
+    const extremeOnly = combatHandler.handle('ranged_attack', {
+      skillName: '步枪',
+      skillValue: 50,
+      difficulty: 'extreme',
+      damageExpr: '1d10',
+      isImpaling: true,
+      targetIsInvestigator: false,
+    }, createMockContext({ rollSequence: [10] }))
+    // mockContext: 1d10 -> 5 (not maxed 10 + extra 5)
+    expect(JSON.parse(extremeOnly.content)).toMatchObject({ hit: true, damageDealt: 5 })
+
+    const crit = combatHandler.handle('ranged_attack', {
+      skillName: '步枪',
+      skillValue: 50,
+      difficulty: 'extreme',
+      damageExpr: '1d10',
+      isImpaling: true,
+      targetIsInvestigator: false,
+    }, createMockContext({ rollSequence: [1] }))
+    expect(JSON.parse(crit.content)).toMatchObject({ hit: true, damageDealt: 15 })
+  })
+
+  it('远程命中使已有重伤的调查员生命归零时进入濒死', () => {
+    let dying = false
+    const sheet: any = {
+      derived: { hp: 3, hpMax: 10 },
+      attributes: { con: 50 },
+      hasMajorWound: true,
+      isDying: false,
+    }
+    const ctx = createMockContext({
+      rollSequence: [20],
+      characterSheet: sheet,
+      onUpdateHP: (d) => { sheet.derived.hp = Math.max(0, sheet.derived.hp + d) },
+      onSetDying: (v) => { dying = v; sheet.isDying = v },
+    })
+    combatHandler.handle('ranged_attack', {
+      skillName: '手枪',
+      skillValue: 50,
+      difficulty: 'regular',
+      damageExpr: '1d6',
+      targetIsInvestigator: true,
+    }, ctx)
+    expect(sheet.derived.hp).toBe(0)
+    expect(dying).toBe(true)
   })
 })
