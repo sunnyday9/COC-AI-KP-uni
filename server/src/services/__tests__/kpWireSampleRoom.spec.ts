@@ -180,19 +180,26 @@ describe('wire 采样房间链路（T1）', () => {
     }
   })
 
-  it.each([null, 'missing', 'broken'])('无有效行动卡 %s 时工具回填错误，不显示扣血成功，仍可投骰', async (id) => {
+  it.each([null, 'missing', 'broken', 'emptyStats'])('无有效行动卡 %s 时工具回填错误，不显示扣血成功，仍可投骰', async (id) => {
     const roomId = 'room_invalid_' + id
     await roomStorage.insertRoom(roomId, 7, 'INV-' + id, null)
-    const room = new RoomService({ roomId, ownerId: 7, ownerName: 'alice' })
+    const room = new RoomService({ roomId, ownerId: 7, ownerName: 'alice', turnWindowMs: 5000 })
     try {
       if (id === 'broken') room.bindCharacter(7, id, JSON.parse('{}'))
+      if (id === 'emptyStats') room.bindCharacter(7, id, { ...investigator('alice'), derived: JSON.parse('{}') })
+      room.startGame('story_invalid')
+      const patches: string[] = []
+      room.subscribe((event) => {
+        if (event.type === 'state_patch') patches.push(event.payload.path)
+      })
       invokeKPAgentMock.mockResolvedValueOnce({ content: '', toolCalls: [
         { id: 'hurt', name: 'adjust_hp', arguments: '{"delta":-5}' },
         { id: 'spell', name: 'cast_spell', arguments: '{"spellName":"雾","costMp":3}' },
         { id: 'roll', name: 'roll_dice', arguments: '{"sides":6}' },
         { id: 'npc', name: 'environment_damage', arguments: '{"kind":"fire","severity":"mild","targetIsInvestigator":false}' },
       ] })
-      await room.runKpTurnForRoom(7, [{ role: 'user', content: '我尝试施法。' }], null, id, () => {})
+      room.bufferPlayerChat('alice', '我尝试施法。', id, 7)
+      await room.flushTurn()
       const wire = JSON.parse(listWireSamplesForRoom(roomId)[0]!.wire_messages) as { role: string; content: string }[]
       expect(wire.filter((m) => m.role === 'tool')).toMatchObject([
         { tool_call_id: 'hurt', content: expect.stringMatching(/^error: .*character/i) },
@@ -201,6 +208,7 @@ describe('wire 采样房间链路（T1）', () => {
         { tool_call_id: 'npc', content: expect.stringContaining('"damageDealt"') },
       ])
       expect(room.getMessages().some((m) => m.content.includes('HP -5'))).toBe(false)
+      expect(patches).not.toContain('characters.' + id)
     } finally {
       room.dispose()
     }

@@ -214,6 +214,20 @@ describe('roomStore', () => {
     expect(Object.keys(store.characters).sort()).toEqual(['b', 'new'])
   })
 
+  it('a lobby ready change keeps the roster until a binding is removed', async () => {
+    await joinAndSync()
+    const alice = { userId: 1, username: 'alice', role: 'owner', characterId: 'a' }
+    const bob = { userId: 2, username: 'bob', role: 'member', characterId: 'a' }
+    const characters = { a: { playerName: 'alice' }, old: { playerName: 'previous' } }
+    emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: { ...SNAP0, characters }, members: [alice, bob] })
+    emitFrame({ type: 'room:event', roomId: 'room_x', seq: 1, eventType: 'room_meta',
+      payload: { phase: 'lobby', members: [alice, { ...bob, ready: true }] } })
+    expect(store.characters).toEqual(characters)
+    emitFrame({ type: 'room:event', roomId: 'room_x', seq: 2, eventType: 'room_meta',
+      payload: { phase: 'lobby', members: [alice] } })
+    expect(store.characters).toEqual({ a: characters.a })
+  })
+
   it('room_meta updates phase and members', async () => {
     await joinAndSync()
     emitFrame({ type: 'room:event', roomId: 'room_x', seq: 4, eventType: 'room_meta', payload: { phase: 'playing', turnWindowMs: 5000, members: [{ userId: 1, username: 'alice', role: 'owner', characterId: null }, { userId: 2, username: 'bob', role: 'member', characterId: null }] } })
