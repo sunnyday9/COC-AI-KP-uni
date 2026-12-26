@@ -235,12 +235,17 @@ export const COC_KP_TOOLS: KpToolDef[] = [
     type: 'function',
     function: {
       name: 'trigger_insanity',
-      description: 'After SAN loss (e.g. from san_check), evaluate insanity: permanent if SAN dropped to 0; indefinite if daily SAN loss >= 1/5 of current SAN; if single loss >= 5, INT check—success = temporary insanity (roll bout), failure = 压抑. For temporary/indefinite, 1D10 bout table: 9 = add phobia, 10 = add mania. Call after san_check when SAN was lost.',
+      description: 'After SAN loss (e.g. from san_check), evaluate insanity: permanent if SAN dropped to 0; indefinite if daily SAN loss >= 1/5 of starting SAN for the day; if single loss >= 5, INT check—success = temporary insanity (roll bout), failure = 压抑. For temporary/indefinite, 1D10 bout table: 9 = add phobia, 10 = add mania. Call after san_check when SAN was lost.',
       parameters: {
         type: 'object',
         properties: {
           sanLost: { type: 'integer', description: 'SAN just lost in this event' },
           intValue: { type: 'integer', description: 'Investigator INT value for temporary insanity check (when single loss >= 5)' },
+          boutStyle: {
+            type: 'string',
+            enum: ['immediate', 'summary'],
+            description: 'Insanity bout table style: immediate (Table VII, real time / with others present) or summary (Table VIII, solo / summary; default).',
+          },
         },
         required: ['sanLost', 'intValue'],
       },

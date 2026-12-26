@@ -30,6 +30,10 @@ export interface CharacterMutatorDeps {
   endGame?: (ending: CharacterEnding) => void
 }
 
+const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value))
+
+const finiteOrZero = (value: number): number => (Number.isFinite(value) ? value : 0)
+
 /**
  * 构造按 characterId 分派的变更应用器工厂。
  * 返回值即 runKpTurn 的 `mutatorFactory`——同一工厂既服务单卡路径
@@ -47,9 +51,31 @@ export function createCharacterMutatorFactory(
       onSheetMutated?.(characterId, sheet)
     }
     return {
-      updateCharacterHP: (delta) => mutate((s) => { if (s.derived) s.derived.hp = Math.max(0, (s.derived.hp ?? 0) + delta) }),
-      updateCharacterMP: (delta) => mutate((s) => { if (s.derived) s.derived.mp = Math.max(0, (s.derived.mp ?? 0) + delta) }),
-      updateCharacterSAN: (delta) => mutate((s) => { if (s.derived) s.derived.san = Math.max(0, (s.derived.san ?? 0) + delta) }),
+      updateCharacterHP: (delta) =>
+        mutate((s) => {
+          if (!s.derived) return
+          const next = (s.derived.hp ?? 0) + finiteOrZero(delta)
+          s.derived.hp =
+            typeof s.derived.hpMax === 'number' && Number.isFinite(s.derived.hpMax)
+              ? clamp(next, 0, Math.max(0, s.derived.hpMax))
+              : Math.max(0, next)
+        }),
+      updateCharacterMP: (delta) =>
+        mutate((s) => {
+          if (!s.derived) return
+          const next = (s.derived.mp ?? 0) + finiteOrZero(delta)
+          s.derived.mp =
+            typeof s.derived.mpMax === 'number' && Number.isFinite(s.derived.mpMax)
+              ? clamp(next, 0, Math.max(0, s.derived.mpMax))
+              : Math.max(0, next)
+        }),
+      updateCharacterSAN: (delta) =>
+        mutate((s) => {
+          if (!s.derived) return
+          const mythos = clamp(finiteOrZero(s.cthulhuMythos ?? 0), 0, 99)
+          const maxSan = 99 - mythos
+          s.derived.san = clamp((s.derived.san ?? 0) + finiteOrZero(delta), 0, maxSan)
+        }),
       updateCharacterLuck: (delta) => mutate((s) => { if (s.attributes) s.attributes.luck = Math.max(0, (s.attributes.luck ?? 0) + delta) }),
       addCharacterDailySanLoss: (amount) => mutate((s) => { s.dailySanLoss = (s.dailySanLoss ?? 0) + amount }),
       resetCharacterDailySanLoss: () => mutate((s) => { s.dailySanLoss = 0 }),
@@ -62,7 +88,15 @@ export function createCharacterMutatorFactory(
       setCharacterMajorWound: (v) => mutate((s) => { s.hasMajorWound = v }),
       setCharacterDying: (v) => mutate((s) => { s.isDying = v }),
       growCharacterSkill: (skillId, newValue) => mutate((s) => { if (s.skills) s.skills[skillId] = newValue }),
-      increaseCthulhuMythos: (gain) => mutate((s) => { s.cthulhuMythos = (s.cthulhuMythos ?? 0) + gain }),
+      increaseCthulhuMythos: (gain) =>
+        mutate((s) => {
+          const next = clamp(finiteOrZero(s.cthulhuMythos ?? 0) + finiteOrZero(gain), 0, 99)
+          s.cthulhuMythos = next
+          if (s.skills) s.skills['Cthulhu Mythos'] = next
+          if (s.derived && typeof s.derived.san === 'number') {
+            s.derived.san = clamp(s.derived.san, 0, 99 - next)
+          }
+        }),
       transitionToScene: (sceneName) => { deps.transitionToScene?.(sceneName) },
       addClue: (description, clueId) => { deps.addClue?.(description, clueId) },
       endGame: (ending) => { deps.endGame?.(ending) },
