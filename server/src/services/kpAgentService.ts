@@ -91,7 +91,7 @@ function isForceToolCall(msgs: KpMessage[]): boolean {
 export function buildInvokeLLM(
   userId: number,
   ai: ReturnType<typeof getAiConfig>,
-  opts: { stream?: boolean; onChunk?: (chunk: string) => void; tools?: typeof COC_KP_TOOLS; execution?: KeeperExecution },
+  opts: { stream?: boolean; onChunk?: (chunk: string) => void; tools?: typeof COC_KP_TOOLS; execution?: KeeperExecution; sessionKey?: string },
 ): InvokeLLM {
   const tools = opts.tools ?? COC_KP_TOOLS
   return async (msgs: KpMessage[]) => {
@@ -110,6 +110,7 @@ export function buildInvokeLLM(
       stream: canStream,
       tools: isClassifier ? undefined : tools,
       onChunk: canStream ? (chunk) => { if (!signal?.aborted) opts.onChunk?.(chunk) } : undefined,
+      ...(opts.sessionKey ? { sessionKey: opts.sessionKey } : {}),
       ...(opts.execution ? { keeperSettings: opts.execution.ai, signal } : {}),
     })
     const result = opts.execution

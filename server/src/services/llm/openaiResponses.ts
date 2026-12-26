@@ -21,6 +21,7 @@
 import OpenAI from 'openai'
 import type { AIProviderConfig } from '../../../../shared/constants/providers.js'
 import type { ChatMessage, ChatTool, LLMCallParams, LLMResult, ToolCallResult } from './types.js'
+import { resolveOpencodeSessionHeader } from './opencodeSession.js'
 import { safeOutboundFetch } from '../../utils/safeOutboundFetch.js'
 
 /** chat 嵌套工具 → responses 扁平工具 */
@@ -90,9 +91,11 @@ export async function openaiResponsesAdapter(
   params: LLMCallParams,
 ): Promise<LLMResult> {
   const { messages, tools, onChunk, temperature, maxTokens, stream } = params
+  const defaultHeaders = resolveOpencodeSessionHeader(config.baseUrl, params.sessionKey)
   const client = new OpenAI({
     baseURL: config.baseUrl,
     apiKey: config.apiKey || 'not-needed',
+    defaultHeaders,
     fetch: safeOutboundFetch as unknown as NonNullable<ConstructorParameters<typeof OpenAI>[0]>['fetch'],
   })
 

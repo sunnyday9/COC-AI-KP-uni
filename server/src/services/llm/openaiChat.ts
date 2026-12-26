@@ -9,15 +9,12 @@ import type { ChatCompletionMessageParam } from 'openai/resources/chat/completio
 import type { AIProviderConfig } from '../../../../shared/constants/providers.js'
 import type { ChatMessage, ChatTool, LLMCallParams, LLMResult, ToolCallResult } from './types.js'
 import { normalizeOpenAiChatBaseUrl } from './openaiChatEndpoint.js'
+import { resolveOpencodeSessionHeader } from './opencodeSession.js'
 import { safeOutboundFetch } from '../../utils/safeOutboundFetch.js'
 
 export async function openaiChatAdapter(config: AIProviderConfig, params: LLMCallParams): Promise<LLMResult> {
   const { messages, tools, onChunk, temperature, maxTokens, stream } = params
-  // 可选附加请求头：opencode.ai/zen/go 端点要求 x-opencode-session（非预注册会话 id）。
-  // 值只从环境变量读（OPENCODE_SESSION），避免凭据/会话 id 落入源码或存储。
-  const defaultHeaders: Record<string, string> = {}
-  const ocSession = process.env.OPENCODE_SESSION
-  if (ocSession) defaultHeaders['x-opencode-session'] = ocSession
+  const defaultHeaders = resolveOpencodeSessionHeader(config.baseUrl, params.sessionKey)
   const client = new OpenAI({
     baseURL: normalizeOpenAiChatBaseUrl(config.baseUrl),
     apiKey: config.apiKey || 'not-needed',

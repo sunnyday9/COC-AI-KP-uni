@@ -45,6 +45,7 @@ export interface LLMCallParams {
   signal?: AbortSignal
   tools?: ChatTool[]
   onChunk?: (chunk: string) => void
+  sessionKey?: string
 }
 
 /** 适配器统一返回（内容 + 缓冲流块 + 工具调用） */
