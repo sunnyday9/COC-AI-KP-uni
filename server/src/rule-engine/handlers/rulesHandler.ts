@@ -16,7 +16,7 @@ const ENV_DAMAGE: Record<string, Record<string, string>> = {
 }
 
 function handleInspirationCheck(args: Record<string, unknown>, ctx: ToolHandlerContext): ToolHandlerResult {
-  const skillValue = Math.max(0, Math.min(99, Math.floor(Number(args.skillValue ?? 50))))
+  const skillValue = Math.max(0, Math.floor(Number(args.skillValue ?? 50)))
   const difficulty = String(args.difficulty ?? 'regular')
   const clue = String(args.clueDescription ?? '')
   const setback = String(args.setback ?? '')
@@ -50,7 +50,7 @@ function handleCastSpell(args: Record<string, unknown>, ctx: ToolHandlerContext)
   const costMp = Math.max(0, Math.floor(Number(args.costMp ?? 0)))
   const costSan = Math.max(0, Math.floor(Number(args.costSan ?? 0)))
   const costPow = Math.max(0, Math.floor(Number(args.costPow ?? 0)))
-  const powValue = Math.max(0, Math.min(99, Math.floor(Number(args.powValue ?? 50))))
+  const powValue = Math.max(0, Math.floor(Number(args.powValue ?? 50)))
   const firstCast = !!args.firstCast
   const push = !!args.push
   const c = ctx.characterSheet
@@ -79,9 +79,8 @@ function handleCastSpell(args: Record<string, unknown>, ctx: ToolHandlerContext)
   let castResult = 'success'
   let checkDetail = ''
   if (firstCast) {
-    const powThreshold = Math.floor(powValue / 2)
     const roll = ctx.rollD(100)
-    const passed = roll <= powThreshold
+    const { threshold: powThreshold, passed } = ctx.resolveSkillCheck(roll, powValue, 'hard')
     if (passed) {
       castResult = 'success'
       checkDetail = `困难 POW 检定 d100:${roll} ≤ ${powThreshold} 成功`
@@ -140,7 +139,7 @@ function handleReadTome(args: Record<string, unknown>, ctx: ToolHandlerContext):
   const mythosCurrent = Math.max(0, Math.min(99, Math.floor(Number(args.mythosCurrent ?? 0))))
   const mythosGain = Math.max(0, Math.floor(Number(args.mythosGain ?? 0)))
   const sanLossExpr = String(args.sanLossExpr ?? '0')
-  const languageSkill = Math.max(0, Math.min(99, Math.floor(Number(args.languageSkill ?? 50))))
+  const languageSkill = Math.max(0, Math.floor(Number(args.languageSkill ?? 50)))
 
   let mythosGained = 0
   let sanLost = 0
@@ -151,7 +150,7 @@ function handleReadTome(args: Record<string, unknown>, ctx: ToolHandlerContext):
   if (mode === 'browse') {
     // 泛读：语言检定（KP 可自动成功）→ CMI 增长 + 自动 SAN 损失（无理智检定）
     const langRoll = ctx.rollD(100)
-    languagePassed = langRoll <= languageSkill
+    languagePassed = ctx.resolveSkillCheck(langRoll, languageSkill, 'regular').passed
     if (languagePassed) {
       mythosGained = mythosGain
       sanLost = ctx.parseDiceExpr(sanLossExpr)
@@ -249,7 +248,7 @@ function handleChaseTurn(args: Record<string, unknown>, ctx: ToolHandlerContext)
           }
         } else if (loc?.obstacle) {
           const roll = ctx.rollD(100)
-          const passed = roll <= (a.skillValue ?? 50)
+          const { passed } = ctx.resolveSkillCheck(roll, a.skillValue ?? 50, 'regular')
           if (!passed) {
             outcome = `障碍阻挡，无法通过地点 ${target}`
             results.push({ name: p.name, action: a.action, outcome, newLocation: p.location })
@@ -303,7 +302,7 @@ function handleEnvironmentDamage(args: Record<string, unknown>, ctx: ToolHandler
     // 窒息/溺水：每轮 CON 检定，失败受伤害（规则书 7252-7257）
     requiresConCheck = true
     const conRoll = ctx.rollD(100)
-    conPassed = conRoll <= conValue
+    conPassed = ctx.resolveSkillCheck(conRoll, conValue, 'regular').passed
     if (!conPassed) {
       damageDealt = ctx.parseDiceExpr(expr)
       displayMessages.push({

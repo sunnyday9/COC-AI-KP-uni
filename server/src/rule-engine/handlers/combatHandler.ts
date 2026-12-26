@@ -9,19 +9,9 @@ import type {
   MedicineResult,
 } from '../types.js'
 
-const TOOL_NAMES = ['melee_attack', 'ranged_attack', 'adjust_hp', 'apply_major_wound', 'first_aid', 'medicine'] as const
+import { maxDiceTotal } from '../../../../shared/coc/diceService.js'
 
-/** Max possible total of a dice expression like "2d6" → 12 (impaling damage). */
-function maxDiceTotal(expr: string): number {
-  const s = String(expr).trim().toLowerCase()
-  const match = s.match(/^(\d+)?d(\d+)$/)
-  if (match) {
-    const count = Math.max(1, Math.min(10, parseInt(match[1] || '1', 10)))
-    const sides = Math.max(1, Math.min(100, parseInt(match[2]!, 10)))
-    return count * sides
-  }
-  return Math.max(0, Math.floor(Number(s)) || 0)
-}
+const TOOL_NAMES = ['melee_attack', 'ranged_attack', 'adjust_hp', 'apply_major_wound', 'first_aid', 'medicine'] as const
 
 /** Max value of a damage bonus string: "+1D4" → 4, "-2" → -2, "0" → 0. */
 function maxDamageBonus(db: string): number {
@@ -36,9 +26,9 @@ function maxDamageBonus(db: string): number {
 
 function handleMeleeAttack(args: Record<string, unknown>, ctx: ToolHandlerContext): ToolHandlerResult {
   const sideAName = String(args.sideAName ?? 'A')
-  const sideAValue = Math.max(0, Math.min(99, Math.floor(Number(args.sideAValue ?? 50))))
+  const sideAValue = Math.max(0, Math.floor(Number(args.sideAValue ?? 50)))
   const sideBName = String(args.sideBName ?? 'B')
-  const sideBValue = Math.max(0, Math.min(99, Math.floor(Number(args.sideBValue ?? 50))))
+  const sideBValue = Math.max(0, Math.floor(Number(args.sideBValue ?? 50)))
   const tieBreaker = String(args.tieBreaker ?? 'attacker') as 'attacker' | 'defender'
   const sideABonusDice = Math.max(0, Math.min(2, Math.floor(Number(args.sideABonusDice ?? 0))))
   const sideAPenaltyDice = Math.max(0, Math.min(2, Math.floor(Number(args.sideAPenaltyDice ?? 0))))
@@ -112,7 +102,7 @@ function handleMeleeAttack(args: Record<string, unknown>, ctx: ToolHandlerContex
         ctx.setCharacterMajorWound(true)
         const con = c?.attributes?.con ?? 50
         const conRoll = ctx.rollD(100)
-        if (conRoll > con) {
+        if (!ctx.resolveSkillCheck(conRoll, con, 'regular').passed) {
           displayMessages.push({
             id: ctx.generateId(),
             timestamp: Date.now(),
@@ -145,7 +135,7 @@ function handleMeleeAttack(args: Record<string, unknown>, ctx: ToolHandlerContex
 
 function handleRangedAttack(args: Record<string, unknown>, ctx: ToolHandlerContext): ToolHandlerResult {
   const skillName = String(args.skillName ?? '射击')
-  const skillValue = Math.max(0, Math.min(99, Math.floor(Number(args.skillValue ?? 50))))
+  const skillValue = Math.max(0, Math.floor(Number(args.skillValue ?? 50)))
   const difficulty = String(args.difficulty ?? 'regular')
   const damageExpr = String(args.damageExpr ?? '1d6')
   const targetArmor = Math.max(0, Math.floor(Number(args.targetArmor ?? 0)))
@@ -184,7 +174,7 @@ function handleRangedAttack(args: Record<string, unknown>, ctx: ToolHandlerConte
         ctx.setCharacterMajorWound(true)
         const con = c?.attributes?.con ?? 50
         const conRoll = ctx.rollD(100)
-        if (conRoll > con) {
+        if (!ctx.resolveSkillCheck(conRoll, con, 'regular').passed) {
           displayMessages.push({
             id: ctx.generateId(),
             timestamp: Date.now(),
@@ -256,7 +246,7 @@ export const combatHandler: ToolHandler = {
         context.setCharacterMajorWound(true)
         const con = c?.attributes?.con ?? 50
         const conRoll = context.rollD(100)
-        unconscious = conRoll > con
+        unconscious = !context.resolveSkillCheck(conRoll, con, 'regular').passed
       }
       if (hpAfter <= 0 && (isMajor || instantDeath)) context.setCharacterDying(true)
       const payload: MajorWoundResult = {

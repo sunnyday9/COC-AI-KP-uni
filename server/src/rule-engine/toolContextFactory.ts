@@ -5,7 +5,7 @@
  */
 import type { NarrativeToolResolution, ToolHandlerContext } from './types.js'
 import type { COCCharacterSheet } from '../../../shared/types/character.js'
-import { rollD } from '../../../shared/coc/diceService.js'
+import { parseDiceSpec, rollD } from '../../../shared/coc/diceService.js'
 import { getSkillName } from '../../../shared/coc/coc7.js'
 import {
   resolveSkillCheck as resolveSkillCheckRule,
@@ -38,14 +38,12 @@ export interface ToolContextDeps {
 }
 
 function parseDiceExpr(expr: string): number {
-  const s = String(expr).trim().toLowerCase()
-  const match = s.match(/^(\d+)?d(\d+)$/)
-  if (match) {
-    const count = Math.max(1, Math.min(10, parseInt(match[1] || '1', 10)))
-    const sides = Math.max(1, Math.min(100, parseInt(match[2]!, 10)))
+  const s = String(expr).trim()
+  const spec = parseDiceSpec(s)
+  if (spec) {
     let total = 0
-    for (let i = 0; i < count; i++) total += rollD(sides)
-    return total
+    for (let i = 0; i < spec.count; i++) total += rollD(spec.sides)
+    return Math.max(0, total + spec.modifier)
   }
   return Math.max(0, Math.floor(Number(s)) || 0)
 }
@@ -60,28 +58,33 @@ function rollDamageBonus(db: string): number {
   return 0
 }
 
+function d100Value(tens: number, ones: number): number {
+  return tens === 0 && ones === 0 ? 100 : tens * 10 + ones
+}
+
 function rollD100WithModifiers(bonusDice: number, penaltyDice: number): number {
   const base = rollD(100)
   const net = Math.max(-2, Math.min(2, (bonusDice || 0) - (penaltyDice || 0)))
   if (net === 0) return base
-  const tens = base === 100 ? 0 : Math.floor(base / 10)
   const ones = base === 100 ? 0 : base % 10
   if (net > 0) {
-    let bestTens = tens
+    let best = base
     for (let i = 0; i < net; i++) {
       const r = rollD(10)
       const t = r === 10 ? 0 : r
-      if (t < bestTens) bestTens = t
+      const candidate = d100Value(t, ones)
+      if (candidate < best) best = candidate
     }
-    return bestTens === 0 && ones === 0 ? 100 : bestTens * 10 + ones
+    return best
   } else {
-    let worstTens = tens
+    let worst = base
     for (let i = 0; i < -net; i++) {
       const r = rollD(10)
       const t = r === 10 ? 0 : r
-      if (t > worstTens) worstTens = t
+      const candidate = d100Value(t, ones)
+      if (candidate > worst) worst = candidate
     }
-    return worstTens === 0 && ones === 0 ? 100 : worstTens * 10 + ones
+    return worst
   }
 }
 
