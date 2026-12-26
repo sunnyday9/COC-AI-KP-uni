@@ -17,7 +17,7 @@ import * as roomStorage from './roomStorage.js'
 export { reapRoomPresence, registerRoomPresence, removeRoomPresence, renewRoomPresence, RoomWorkerBusyError, type RoomPresence } from './roomStorage.js'
 import { logger } from '../utils/logging.js'
 import { setImmediate as defer } from 'node:timers/promises'
-import { createCharacterMutatorFactory, type CharacterEnding } from '../rule-engine/characterMutators.js'
+import { createCharacterMutatorFactory, isUsableCharacterSheet, type CharacterEnding } from '../rule-engine/characterMutators.js'
 import { getRoomContextBudgetChars, isKpChunkStreamEnabled, isMockAiMode, ROOM_WORKER_FAILOVER_ENABLED, ROOM_WORKER_LEASE_MS, SHARED_ROOMS_ENABLED, SHARED_ROOM_CATALOG_ENABLED } from '../config.js'
 import { buildRoomTurnMessages, buildRoomOpeningMessages, roomConversationLookback, MAX_MEMORY_ENTRIES, type RoomPromptInput, type StoryWorkflow } from './kpPromptService.js'
 import { acquireKpTurn, createKeeperExecution, keeperLane, KeeperPressureError, runKeeperWork, tryAcquireKpTurn, type KeeperExecution } from './kpAdmission.js'
@@ -620,6 +620,7 @@ export class RoomService {
   /** Install the new room state only after its row changes and replay events commit. */
   async applyRoomMutation(
     snapshot: RoomSnapshot, events: RoomEvent[], members: RoomMember[], write: roomStorage.RoomCheckpointWrite,
+    lobbyOwners?: Map<string, number>,
   ): Promise<void> {
     await this.commitCheckpoint(snapshot, events, () => {
       this.members = members
@@ -636,7 +637,10 @@ export class RoomService {
         this.openingRequired = snapshot.openingRequired === true
       }
       if (write.type === 'transfer') this.updateOwner(write.newOwnerId)
-      if (write.type === 'bind-character') {
+      if (lobbyOwners) {
+        this.characters = new Map(Object.entries(snapshot.characters))
+        this.characterOwner = lobbyOwners
+      } else if (write.type === 'bind-character') {
         const sheet = snapshot.characters[write.characterId]
         if (sheet) {
           this.characters.set(write.characterId, sheet)
@@ -1139,8 +1143,9 @@ export class RoomService {
           member.userId === entry.authorUserId && member.characterId === entry.characterId,
         )))
       const merged = batch.map((b) => `【${b.username}】${b.content}`).join('\n')
-      const activeCharacterId = batch[batch.length - 1]?.characterId ?? null
-      const allowedCharacterIds = new Set(batch.map((b) => b.characterId).filter((id): id is string => !!id))
+      const actors = batch.map((b) => b.characterId).filter((id): id is string => !!id?.trim())
+      const activeCharacterId = actors.at(-1) ?? null
+      const allowedCharacterIds = new Set(actors)
       const preparedStory = await runKeeperWork(execution.signal, this.loadTurnStory(execution.signal))
       const { assembleTurnKnowledge } = await import('./turnKnowledge.js')
       const knowledge = await runKeeperWork(execution.signal, assembleTurnKnowledge({
@@ -1529,7 +1534,7 @@ export class RoomService {
       messages: historyMessages,
       kpMemory: this.kpMemory,
       longTermSummary: this.longTermSummary,
-      characters: [...this.characters.values()],
+      characters: [...this.characters.values()].filter(isUsableCharacterSheet),
     }
   }
 
@@ -2210,9 +2215,9 @@ function memberRowToInfo(m: roomStorage.RoomMemberRow): RoomMember {
 }
 
 async function checkpointRoomMutation(
-  room: roomStorage.RoomRow, lease: roomStorage.RoomWorkerLease,
+  room: roomStorage.RoomRow, lease: roomStorage.RoomWorkerLease | undefined,
   write: roomStorage.RoomCheckpointWrite, members: RoomMember[], updates: Partial<RoomSnapshot> = {},
-  newSheet?: COCCharacterSheet | null,
+  binding?: { sheet: COCCharacterSheet | null; rebind: boolean },
 ): Promise<void> {
   const roomId = room.room_id
   const active = getRoom(roomId)
@@ -2235,26 +2240,37 @@ async function checkpointRoomMutation(
   }
   events.push({ type: 'room_meta', payload: { phase: snapshot.phase, turnWindowMs: snapshot.turnWindowMs, members } })
   if (write.type === 'bind-character') {
-    const sheet = state.characters?.[write.characterId] ?? newSheet
+    const sheet = state.characters?.[write.characterId] ?? binding?.sheet
     if (sheet) {
       snapshot.characters = { ...state.characters, [write.characterId]: sheet }
       events.push({ type: 'state_patch', payload: { path: `characters.${write.characterId}`, value: sheet } })
     }
   }
+  const changesBindings = binding?.rebind || write.type === 'remove-member' ||
+    (write.type === 'transfer' && write.removeOldOwner)
+  const lobbyOwners = snapshot.phase === 'lobby' && changesBindings ? new Map<string, number>() : undefined
+  if (lobbyOwners) {
+    for (const member of members) {
+      if (member.characterId) lobbyOwners.set(member.characterId, member.userId)
+    }
+    snapshot.characters = Object.fromEntries(
+      Object.entries(snapshot.characters ?? {}).filter(([id]) => lobbyOwners.has(id)),
+    )
+  }
   if (active && activeState) {
     await active.applyRoomMutation({
       ...activeState, ...updates, characters: snapshot.characters ?? activeState.characters,
-    }, events, members, write)
+    }, events, members, write, lobbyOwners)
     return
   }
   const previousSeq = state.seq ?? 0
   snapshot.seq = previousSeq + events.length
-  await roomStorage.updateRoomStateSnapshot(roomId, serializeRoomState(snapshot), undefined, [], {
+  await roomStorage.updateRoomStateSnapshot(roomId, serializeRoomState(snapshot), undefined, [], lease ? {
     seq: snapshot.seq,
     turnPending: snapshotHasRecoverableTurn(snapshot),
     lease,
     events: events.map(({ type, payload }, index) => ({ seq: previousSeq + index + 1, type, payload })),
-  }, write)
+  } : undefined, write)
 }
 
 /** POST /api/rooms —— 创建房间（只持久化，不激活内存实例：懒激活，ADR-0001）。 */
@@ -2482,7 +2498,8 @@ export async function bindRoomCharacter(
   characterId: string,
 ): Promise<{ ok: true; roomId: string; characterId: string } | { ok: false; reason: 'not-found' | 'conflict'; message: string }> {
   return withRoomMutation(roomId, async (workerLease) => {
-    if (!await roomStorage.memberRole(roomId, userId)) return { ok: false, reason: 'not-found', message: 'room not found' }
+    const current = await roomStorage.getRoomMember(roomId, userId)
+    if (!current) return { ok: false, reason: 'not-found', message: 'room not found' }
     const character = await roomStorage.getOwnedCharacterSheet(characterId, userId)
     if (!character) {
       return { ok: false, reason: 'not-found', message: 'character not found' }
@@ -2490,8 +2507,9 @@ export async function bindRoomCharacter(
     if (await roomStorage.boundMemberOf(roomId, characterId, userId) !== null) {
       return { ok: false, reason: 'conflict', message: 'character already bound to another member' }
     }
-    if (workerLease) {
-      const room = await roomStorage.getRoomRow(roomId)
+    const rebind = current.character_id !== null && current.character_id !== characterId
+    const room = workerLease || rebind ? await roomStorage.getRoomRow(roomId) : undefined
+    if (workerLease || room?.phase === 'lobby') {
       if (!room) return { ok: false, reason: 'not-found', message: 'room not found' }
       const members = (await roomStorage.listMembers(roomId)).map(memberRowToInfo)
       const member = members.find((entry) => entry.userId === userId)
@@ -2500,7 +2518,8 @@ export async function bindRoomCharacter(
       const currentSheet = parseRoomState<Partial<RoomSnapshot>>(room.state)?.characters?.[characterId]
       if (member.characterId !== characterId || (!currentSheet && storedSheet)) {
         member.characterId = characterId
-        await checkpointRoomMutation(room, workerLease, { type: 'bind-character', userId, characterId }, members, {}, storedSheet)
+        await checkpointRoomMutation(room, workerLease, { type: 'bind-character', userId, characterId }, members, {},
+          { sheet: storedSheet, rebind })
       }
       return { ok: true, roomId, characterId }
     }
@@ -2725,7 +2744,7 @@ async function transferOwnerRow(
   const roomId = room.room_id
   const oldOwnerId = room.owner_id
   const { removeOldOwner = false, disconnect } = options
-  if (!workerLease) {
+  if (!workerLease && !(removeOldOwner && room.phase === 'lobby')) {
     await roomStorage.transferRoomOwnership(roomId, oldOwnerId, newOwnerId, workerLease, removeOldOwner, disconnect)
     getRoom(roomId)?.updateOwner(newOwnerId)
     await syncActiveRoom(roomId)
@@ -2765,7 +2784,7 @@ async function transferToSuccessorOrDissolve(
 }
 
 async function removeRoomMember(room: roomStorage.RoomRow, userId: number, workerLease?: roomStorage.RoomWorkerLease): Promise<void> {
-  if (workerLease) {
+  if (workerLease || room.phase === 'lobby') {
     const members = (await roomStorage.listMembers(room.room_id))
       .filter((member) => member.user_id !== userId)
       .map(memberRowToInfo)

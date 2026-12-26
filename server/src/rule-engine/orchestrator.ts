@@ -65,7 +65,7 @@ export interface ToolExecutionHooks {
  */
 export function processToolCalls(
   toolCalls: ToolCall[],
-  context: ToolHandlerContext,
+  context: ToolHandlerContext | ((name: string, args: Record<string, unknown>) => ToolHandlerContext),
   hooks?: ToolExecutionHooks
 ): ProcessToolCallsResult {
   const toolResults: ProcessToolCallsResult['toolResults'] = []
@@ -80,7 +80,8 @@ export function processToolCalls(
       parsedArgs = JSON.parse(tc.arguments || '{}') as Record<string, unknown>
       const handler = NAME_TO_HANDLER.get(tc.name)
       if (handler) {
-        const result: ToolHandlerResult = handler.handle(tc.name, parsedArgs, context)
+        const ctx = typeof context === 'function' ? context(tc.name, parsedArgs) : context
+        const result: ToolHandlerResult = handler.handle(tc.name, parsedArgs, ctx)
         content = result.content
         messages = result.displayMessages
       } else {

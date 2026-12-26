@@ -109,10 +109,10 @@ describe('createCharacterMutatorFactory', () => {
     expect(sheet.derived!.mp).toBe(0)
   })
 
-  it('resolveSheet 无卡 → 变更跳过且不通知', () => {
+  it('resolveSheet 无卡时明确拒绝写入，不发变更通知', () => {
     const onSheetMutated = vi.fn()
     const m = createCharacterMutatorFactory({ resolveSheet: () => null, onSheetMutated })(null)
-    m.updateCharacterHP(-5)
+    expect(() => m.updateCharacterHP(-5)).toThrow(/character/i)
     expect(onSheetMutated).not.toHaveBeenCalled()
   })
 
