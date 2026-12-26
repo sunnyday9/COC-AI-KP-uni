@@ -87,36 +87,43 @@ describe('衍生技能 getDerivedSkillValues', () => {
   })
 })
 
-describe('第六章 战斗 - 伤害加值/体格 getDamageBonusAndBuild', () => {
-  it('STR+SIZ 12 → -2, build -2', () => {
-    const r = getDamageBonusAndBuild(6, 6)
-    expect(r.damageBonus).toBe('-2')
-    expect(r.build).toBe(-2)
+describe('第六章 战斗 - 伤害加值/体格 getDamageBonusAndBuild（CoC 7e ×5 表）', () => {
+  it('STR+SIZ 64 → -2, build -2', () => {
+    expect(getDamageBonusAndBuild(24, 40)).toEqual({ damageBonus: '-2', build: -2 })
   })
-  it('STR+SIZ 16 → -1, build -1', () => {
-    const r = getDamageBonusAndBuild(8, 8)
-    expect(r.damageBonus).toBe('-1')
-    expect(r.build).toBe(-1)
+  it('STR+SIZ 65 / 84 → -1, build -1', () => {
+    expect(getDamageBonusAndBuild(25, 40)).toEqual({ damageBonus: '-1', build: -1 })
+    expect(getDamageBonusAndBuild(44, 40)).toEqual({ damageBonus: '-1', build: -1 })
   })
-  it('STR+SIZ 24 → 0, build 0', () => {
-    const r = getDamageBonusAndBuild(12, 12)
-    expect(r.damageBonus).toBe('0')
-    expect(r.build).toBe(0)
+  it('STR+SIZ 85 / 110 / 124 → 0, build 0', () => {
+    expect(getDamageBonusAndBuild(45, 40)).toEqual({ damageBonus: '0', build: 0 })
+    expect(getDamageBonusAndBuild(50, 60)).toEqual({ damageBonus: '0', build: 0 })
+    expect(getDamageBonusAndBuild(64, 60)).toEqual({ damageBonus: '0', build: 0 })
   })
-  it('STR+SIZ 32 → +1D4, build 1', () => {
-    const r = getDamageBonusAndBuild(16, 16)
-    expect(r.damageBonus).toBe('+1D4')
-    expect(r.build).toBe(1)
+  it('STR+SIZ 125 / 164 → +1D4, build 1', () => {
+    expect(getDamageBonusAndBuild(65, 60)).toEqual({ damageBonus: '+1D4', build: 1 })
+    expect(getDamageBonusAndBuild(84, 80)).toEqual({ damageBonus: '+1D4', build: 1 })
   })
-  it('STR+SIZ 40 → +1D6, build 2', () => {
-    const r = getDamageBonusAndBuild(20, 20)
-    expect(r.damageBonus).toBe('+1D6')
-    expect(r.build).toBe(2)
+  it('STR+SIZ 165 / 204 → +1D6, build 2', () => {
+    expect(getDamageBonusAndBuild(85, 80)).toEqual({ damageBonus: '+1D6', build: 2 })
+    expect(getDamageBonusAndBuild(104, 100)).toEqual({ damageBonus: '+1D6', build: 2 })
   })
-  it('STR+SIZ 56 → +2D6, build 3', () => {
-    const r = getDamageBonusAndBuild(28, 28)
-    expect(r.damageBonus).toBe('+2D6')
-    expect(r.build).toBe(3)
+  it('STR+SIZ 205 / 284 → +2D6, build 3', () => {
+    expect(getDamageBonusAndBuild(105, 100)).toEqual({ damageBonus: '+2D6', build: 3 })
+    expect(getDamageBonusAndBuild(144, 140)).toEqual({ damageBonus: '+2D6', build: 3 })
+  })
+  it('STR+SIZ 285 / 364 → +3D6, build 4', () => {
+    expect(getDamageBonusAndBuild(145, 140)).toEqual({ damageBonus: '+3D6', build: 4 })
+    expect(getDamageBonusAndBuild(184, 180)).toEqual({ damageBonus: '+3D6', build: 4 })
+  })
+  it('STR+SIZ 365 / 444 → +4D6, build 5', () => {
+    expect(getDamageBonusAndBuild(185, 180)).toEqual({ damageBonus: '+4D6', build: 5 })
+    expect(getDamageBonusAndBuild(224, 220)).toEqual({ damageBonus: '+4D6', build: 5 })
+  })
+  it('STR+SIZ 445 / 524 → +5D6, build 6，超过 524 每 +80 递增 +1D6 / +1', () => {
+    expect(getDamageBonusAndBuild(225, 220)).toEqual({ damageBonus: '+5D6', build: 6 })
+    expect(getDamageBonusAndBuild(264, 260)).toEqual({ damageBonus: '+5D6', build: 6 })
+    expect(getDamageBonusAndBuild(265, 260)).toEqual({ damageBonus: '+6D6', build: 7 })
   })
 })
 
@@ -172,6 +179,22 @@ describe('buildCharacterSheet', () => {
     expect(sheet.armor).toBe(0)
     expect(sheet.insanityState).toBe('normal')
     expect(sheet.weapons).toEqual([])
+  })
+
+  it('兴趣技能选 Dodge 与 Language (Own) 时基于衍生基础值 +20', () => {
+    const attrs: COCAttributes = {
+      str: 50, con: 50, siz: 50, dex: 80, app: 50, int: 50, pow: 50, edu: 70, luck: 50,
+    }
+    const sheet = buildCharacterSheet(
+      'occ1',
+      '侦探',
+      '玩家B',
+      ['Spot Hidden', 'Listen', 'Library Use', 'Credit Rating', 'Persuade', 'Psychology', 'Law', 'Charm', 'Track'],
+      ['Dodge', 'Language (Own)', 'Stealth', 'Climb'],
+      attrs
+    )
+    expect(sheet.skills['Dodge']).toBe(60)
+    expect(sheet.skills['Language (Own)']).toBe(90)
   })
 })
 

@@ -24,12 +24,13 @@ export function buildOccupationSkills(
 
 /** 兴趣技能：4 个技能在基础值上 +20 */
 export function buildPersonalInterestSkills(
-  personalInterestKeys: string[]
+  personalInterestKeys: string[],
+  baseOverrides?: Record<string, number>
 ): Record<string, number> {
   const skillMap = new Map(COC7_SKILLS.map((s) => [s.id, s.base]))
   const out: Record<string, number> = {}
   personalInterestKeys.slice(0, PERSONAL_INTEREST_COUNT).forEach((key) => {
-    const base = skillMap.get(key) ?? 0
+    const base = baseOverrides?.[key] ?? skillMap.get(key) ?? 0
     out[key] = Math.min(99, base + PERSONAL_INTEREST_BONUS)
   })
   return out
@@ -96,24 +97,26 @@ export function computeDerivedStats(attributes: COCAttributes): COCDerivedStats 
   }
 }
 
-/** COC 7th 伤害加值/体格表：STR+SIZ 对应 damageBonus 与 build */
+/** COC 7th 伤害加值/体格表（Ch.3 p.33）：STR+SIZ 对应 damageBonus 与 build */
 const STR_SIZ_DAMAGE_BUILD: { sumMax: number; damageBonus: string; build: number }[] = [
-  { sumMax: 12, damageBonus: '-2', build: -2 },
-  { sumMax: 16, damageBonus: '-1', build: -1 },
-  { sumMax: 24, damageBonus: '0', build: 0 },
-  { sumMax: 32, damageBonus: '+1D4', build: 1 },
-  { sumMax: 40, damageBonus: '+1D6', build: 2 },
-  { sumMax: 56, damageBonus: '+2D6', build: 3 },
-  { sumMax: 72, damageBonus: '+3D6', build: 4 },
-  { sumMax: 88, damageBonus: '+4D6', build: 5 },
-  { sumMax: 999, damageBonus: '+5D6', build: 6 },
+  { sumMax: 64, damageBonus: '-2', build: -2 },
+  { sumMax: 84, damageBonus: '-1', build: -1 },
+  { sumMax: 124, damageBonus: '0', build: 0 },
+  { sumMax: 164, damageBonus: '+1D4', build: 1 },
+  { sumMax: 204, damageBonus: '+1D6', build: 2 },
+  { sumMax: 284, damageBonus: '+2D6', build: 3 },
+  { sumMax: 364, damageBonus: '+3D6', build: 4 },
+  { sumMax: 444, damageBonus: '+4D6', build: 5 },
+  { sumMax: 524, damageBonus: '+5D6', build: 6 },
 ]
 
-/** 根据 STR+SIZ 查表得到伤害加值与体格 */
+/** 根据 STR+SIZ 查表得到伤害加值与体格（超出 524 每 +80 递增 +1D6 / +1） */
 export function getDamageBonusAndBuild(str: number, siz: number): { damageBonus: string; build: number } {
   const sum = str + siz
   const row = STR_SIZ_DAMAGE_BUILD.find((r) => sum <= r.sumMax)
-  return row ? { damageBonus: row.damageBonus, build: row.build } : { damageBonus: '0', build: 0 }
+  if (row) return { damageBonus: row.damageBonus, build: row.build }
+  const extra = Math.ceil((sum - 524) / 80)
+  return { damageBonus: `+${5 + extra}D6`, build: 6 + extra }
 }
 
 /** 生成完整角色卡（职业分配 + 兴趣技能 + 属性 + 衍生） */
@@ -126,10 +129,10 @@ export function buildCharacterSheet(
   attributes: COCAttributes,
   occupationValues: number[] = [...OCCUPATION_SKILL_VALUES]
 ): COCCharacterSheet {
-  const occSkills = buildOccupationSkills(occupationSkillKeys, occupationValues)
-  const persSkills = buildPersonalInterestSkills(personalInterestKeys)
-  const skills = mergeSkills(occSkills, persSkills)
   const derivedSkills = getDerivedSkillValues(attributes)
+  const occSkills = buildOccupationSkills(occupationSkillKeys, occupationValues)
+  const persSkills = buildPersonalInterestSkills(personalInterestKeys, derivedSkills)
+  const skills = mergeSkills(occSkills, persSkills)
   Object.entries(derivedSkills).forEach(([k, v]) => {
     if (skills[k] == null) skills[k] = v
   })

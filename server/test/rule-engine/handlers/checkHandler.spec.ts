@@ -43,6 +43,15 @@ describe('checkHandler skill_check', () => {
     expect(parsed.isPush).toBe(true)
   })
 
+  it('技能值超过 100% 时不被钳制到 99', () => {
+    const r = checkHandler.handle('skill_check', {
+      skillName: '侦查',
+      skillValue: 105,
+      difficulty: 'hard',
+    }, createMockContext({ rollSequence: [52] }))
+    expect(JSON.parse(r.content)).toMatchObject({ roll: 52, threshold: 52, success: true, result: 'hard_success' })
+  })
+
   it('roll_dice 返回 1..sides', () => {
     const ctx = createMockContext({ rollSequence: [4] })
     const r = checkHandler.handle('roll_dice', { sides: 6 }, ctx)

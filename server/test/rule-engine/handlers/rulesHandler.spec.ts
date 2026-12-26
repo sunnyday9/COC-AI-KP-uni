@@ -16,6 +16,13 @@ describe('rulesHandler inspiration_check', () => {
     expect(r.displayMessages[0].content).toContain('目标≤29 → 失败')
   })
 
+  it('技能值超过 100% 时不被钳制到 99', () => {
+    const r = rulesHandler.handle('inspiration_check', {
+      skillValue: 105, difficulty: 'hard', clueDescription: '找到暗门',
+    }, createMockContext({ rollSequence: [52] }))
+    expect(JSON.parse(r.content)).toMatchObject({ threshold: 52, passed: true })
+  })
+
   it('成功：无论成败都给出线索，成功无 setback', () => {
     const ctx = createMockContext({ rollSequence: [20] }) // INT 50 常规成功
     const r = rulesHandler.handle('inspiration_check', {
@@ -123,6 +130,18 @@ describe('rulesHandler cast_spell', () => {
     expect(parsed.castResult).toBe('failed_first_cast')
     expect(parsed.checkDetail).toContain('孤注一掷')
   })
+
+  it('首次施放 powValue=1 掷出自然 01 时判定大成功生效', () => {
+    const ctx = createMockContext({ rollSequence: [1] })
+    const r = rulesHandler.handle('cast_spell', {
+      spellName: '旧印',
+      costMp: 0,
+      costSan: 0,
+      powValue: 1,
+      firstCast: true,
+    }, ctx)
+    expect(JSON.parse(r.content).castResult).toBe('success')
+  })
 })
 
 describe('rulesHandler read_tome', () => {
@@ -169,6 +188,18 @@ describe('rulesHandler read_tome', () => {
     const parsed = JSON.parse(r.content)
     expect(parsed.consultFound).toBe(true)
   })
+
+  it('泛读 languageSkill=0 掷出自然 01 时判定大成功读懂', () => {
+    const ctx = createMockContext({ rollSequence: [1] })
+    const r = rulesHandler.handle('read_tome', {
+      tomeId: '残卷',
+      mode: 'browse',
+      languageSkill: 0,
+      mythosGain: 1,
+      sanLossExpr: '0',
+    }, ctx)
+    expect(JSON.parse(r.content).languagePassed).toBe(true)
+  })
 })
 
 describe('rulesHandler chase_turn', () => {
@@ -197,6 +228,17 @@ describe('rulesHandler chase_turn', () => {
     const parsed = JSON.parse(r.content)
     expect(parsed.results[0].outcome).toContain('险境失败')
     expect(parsed.results[0].damageTaken).toBeGreaterThan(0)
+  })
+
+  it('障碍检定技能为 0 时掷出自然 01 仍可通过', () => {
+    const ctx = createMockContext({ rollSequence: [1] })
+    const r = rulesHandler.handle('chase_turn', {
+      participants: [{ name: '调查员', mov: 8, dex: 60, actionPoints: 2, location: 1 }],
+      map: [{ id: 2, obstacle: { durability: 5 } }],
+      actions: [{ name: '调查员', action: 'move', targetLocation: 2, skillValue: 0 }],
+      speedChecksDone: true,
+    }, ctx)
+    expect(JSON.parse(r.content).results[0].newLocation).toBe(2)
   })
 })
 
@@ -239,6 +281,17 @@ describe('rulesHandler environment_damage', () => {
     expect(parsed.conPassed).toBe(false)
     expect(parsed.damageDealt).toBeGreaterThan(0)
     expect(hp).toBeLessThan(0)
+  })
+
+  it('溺水 CON=0 掷出自然 01 时判定大成功无恙', () => {
+    const ctx = createMockContext({ rollSequence: [1] })
+    const r = rulesHandler.handle('environment_damage', {
+      kind: 'drowning',
+      severity: 'moderate',
+      conValue: 0,
+      targetIsInvestigator: false,
+    }, ctx)
+    expect(JSON.parse(r.content)).toMatchObject({ conPassed: true, damageDealt: 0 })
   })
 })
 

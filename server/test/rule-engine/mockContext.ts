@@ -4,6 +4,7 @@
  */
 import type { NarrativeToolResolution, ToolHandlerContext } from '../../src/rule-engine/types.js'
 import type { COCCharacterSheet } from '../../../shared/types/character.js'
+import { parseDiceSpec } from '../../../shared/coc/diceService.js'
 import { resolveSkillCheck, SUCCESS_LEVEL_RANK, SKILL_CHECK_RESULT_TEXT } from '../../../shared/coc/coc7Rules.js'
 
 let idCounter = 0
@@ -12,12 +13,10 @@ function generateId() {
 }
 
 function parseDiceExpr(expr: string): number {
-  const s = String(expr).trim().toLowerCase()
-  const match = s.match(/^(\d+)?d(\d+)$/)
-  if (match) {
-    const count = parseInt(match[1] || '1', 10)
-    const sides = parseInt(match[2]!, 10)
-    return count * Math.ceil(sides / 2)
+  const s = String(expr).trim()
+  const spec = parseDiceSpec(s)
+  if (spec) {
+    return Math.max(0, spec.count * Math.ceil(spec.sides / 2) + spec.modifier)
   }
   return Math.max(0, Math.floor(Number(s)) || 0)
 }

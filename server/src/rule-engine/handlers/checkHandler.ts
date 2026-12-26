@@ -4,7 +4,7 @@ const TOOL_NAMES = ['skill_check', 'opposed_check', 'roll_dice'] as const
 
 function handleSkillCheck(args: Record<string, unknown>, ctx: ToolHandlerContext): ToolHandlerResult {
   const skillName = String(args.skillName ?? '未知')
-  const skillValue = Math.max(0, Math.min(99, Math.floor(Number(args.skillValue ?? 50))))
+  const skillValue = Math.max(0, Math.floor(Number(args.skillValue ?? 50)))
   const difficulty = String(args.difficulty ?? 'regular')
   const bonusDice = Math.max(0, Math.min(2, Math.floor(Number(args.bonusDice ?? 0))))
   const penaltyDice = Math.max(0, Math.min(2, Math.floor(Number(args.penaltyDice ?? 0))))
@@ -46,9 +46,9 @@ function handleSkillCheck(args: Record<string, unknown>, ctx: ToolHandlerContext
 
 function handleOpposedCheck(args: Record<string, unknown>, ctx: ToolHandlerContext): ToolHandlerResult {
   const sideAName = String(args.sideAName ?? 'A')
-  const sideAValue = Math.max(0, Math.min(99, Math.floor(Number(args.sideAValue ?? 50))))
+  const sideAValue = Math.max(0, Math.floor(Number(args.sideAValue ?? 50)))
   const sideBName = String(args.sideBName ?? 'B')
-  const sideBValue = Math.max(0, Math.min(99, Math.floor(Number(args.sideBValue ?? 50))))
+  const sideBValue = Math.max(0, Math.floor(Number(args.sideBValue ?? 50)))
   const tieBreaker = String(args.tieBreaker ?? 'attacker') as 'attacker' | 'defender'
   const sideABonusDice = Math.max(0, Math.min(2, Math.floor(Number(args.sideABonusDice ?? 0))))
   const sideAPenaltyDice = Math.max(0, Math.min(2, Math.floor(Number(args.sideAPenaltyDice ?? 0))))

@@ -5,6 +5,7 @@ import type {
   SanCheckResult,
   InsanityResult,
 } from '../types.js'
+import { maxDiceTotal } from '../../../../shared/coc/diceService.js'
 import { PHOBIA_TABLE, MANIA_TABLE, rollImmediateSymptom, rollSummarySymptom } from '../../../../shared/coc/insanityTables.js'
 
 const TOOL_NAMES = ['san_check', 'trigger_insanity', 'adjust_san', 'reset_day'] as const
@@ -21,8 +22,7 @@ function handleSanCheck(args: Record<string, unknown>, ctx: ToolHandlerContext):
   const lossExpr = passed ? successLossExpr : failureLossExpr
   let sanLost = isFumble ? 0 : ctx.parseDiceExpr(lossExpr)
   if (isFumble) {
-    const m = failureLossExpr.match(/^(\d+)?d(\d+)$/)
-    sanLost = m ? parseInt(m[1] || '1', 10) * parseInt(m[2]!, 10) : ctx.parseDiceExpr(failureLossExpr)
+    sanLost = maxDiceTotal(failureLossExpr)
   }
   ctx.updateCharacterSAN(-sanLost)
   if (sanLost > 0) ctx.addCharacterDailySanLoss(sanLost)
