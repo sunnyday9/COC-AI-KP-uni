@@ -19,6 +19,7 @@ export interface ToolContextDeps {
   updateCharacterMP(delta: number): void
   updateCharacterSAN(delta: number): void
   updateCharacterLuck(delta: number): void
+  updateCharacterPOW(delta: number): void
   addCharacterDailySanLoss(amount: number): void
   resetCharacterDailySanLoss(): void
   updateCharacterInsanityState(
@@ -107,6 +108,7 @@ export function buildToolContext(deps: ToolContextDeps): ToolHandlerContext {
     updateCharacterMP: deps.updateCharacterMP,
     updateCharacterSAN: deps.updateCharacterSAN,
     updateCharacterLuck: deps.updateCharacterLuck,
+    updateCharacterPOW: deps.updateCharacterPOW,
     addCharacterDailySanLoss: deps.addCharacterDailySanLoss,
     resetCharacterDailySanLoss: deps.resetCharacterDailySanLoss,
     updateCharacterInsanityState: deps.updateCharacterInsanityState,

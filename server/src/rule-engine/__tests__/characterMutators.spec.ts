@@ -91,6 +91,24 @@ describe('createCharacterMutatorFactory', () => {
     expect(sheet.derived!.san).toBe(0)
   })
 
+  it('updateCharacterPOW 钳制下限 0 并同步更新 mpMax 与当前 MP', () => {
+    const sheet = makeSheet()
+    sheet.attributes!.pow = 50
+    sheet.derived!.mpMax = 10
+    sheet.derived!.mp = 10
+    const m = createCharacterMutatorFactory({ resolveSheet: () => sheet })(null)
+
+    m.updateCharacterPOW(-15)
+    expect(sheet.attributes!.pow).toBe(35)
+    expect(sheet.derived!.mpMax).toBe(7)
+    expect(sheet.derived!.mp).toBe(7)
+
+    m.updateCharacterPOW(-999)
+    expect(sheet.attributes!.pow).toBe(0)
+    expect(sheet.derived!.mpMax).toBe(0)
+    expect(sheet.derived!.mp).toBe(0)
+  })
+
   it('resolveSheet 无卡 → 变更跳过且不通知', () => {
     const onSheetMutated = vi.fn()
     const m = createCharacterMutatorFactory({ resolveSheet: () => null, onSheetMutated })(null)

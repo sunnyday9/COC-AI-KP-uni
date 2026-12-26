@@ -8,6 +8,7 @@ function makeRealCtx() {
     updateCharacterMP: () => {},
     updateCharacterSAN: () => {},
     updateCharacterLuck: () => {},
+    updateCharacterPOW: () => {},
     addCharacterDailySanLoss: () => {},
     resetCharacterDailySanLoss: () => {},
     updateCharacterInsanityState: () => {},

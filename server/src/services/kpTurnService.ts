@@ -37,6 +37,7 @@ export interface TurnCharacterMutators {
   updateCharacterMP(delta: number): void
   updateCharacterSAN(delta: number): void
   updateCharacterLuck(delta: number): void
+  updateCharacterPOW(delta: number): void
   addCharacterDailySanLoss(amount: number): void
   resetCharacterDailySanLoss(): void
   updateCharacterInsanityState(

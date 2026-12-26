@@ -40,6 +40,7 @@ export interface MockContextOptions {
   onUpdateSAN?: (delta: number) => void
   onUpdateMP?: (delta: number) => void
   onUpdateLuck?: (delta: number) => void
+  onUpdatePOW?: (delta: number) => void
   onAddDailySanLoss?: (amount: number) => void
   onResetDailySanLoss?: () => void
   onInsanityState?: (state: 'normal' | 'temporary' | 'indefinite' | 'permanent', phobias?: string[], manias?: string[]) => void
@@ -84,6 +85,7 @@ export function createMockContext(options: MockContextOptions = {}): ToolHandler
     updateCharacterMP: (delta) => options.onUpdateMP?.(delta),
     updateCharacterSAN: (delta) => options.onUpdateSAN?.(delta),
     updateCharacterLuck: (delta) => options.onUpdateLuck?.(delta),
+    updateCharacterPOW: (delta) => options.onUpdatePOW?.(delta),
     addCharacterDailySanLoss: (amount) => options.onAddDailySanLoss?.(amount),
     resetCharacterDailySanLoss: () => options.onResetDailySanLoss?.(),
     updateCharacterInsanityState: (state, phobias?, manias?) =>

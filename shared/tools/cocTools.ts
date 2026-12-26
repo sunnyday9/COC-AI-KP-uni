@@ -376,6 +376,7 @@ export const COC_KP_TOOLS: KpToolDef[] = [
           mode: { type: 'string', enum: ['browse', 'study', 'consult'], description: 'browse=泛读, study=精读, consult=查资料' },
           languageSkill: { type: 'integer', description: 'Reader\'s language skill value (0-99), used for the browse language check (KP may auto-succeed)' },
           mythosCurrent: { type: 'integer', description: 'Reader\'s current Cthulhu Mythos skill value (0-99)' },
+          mythosRating: { type: 'integer', description: 'Optional tome Mythos Rating (MR, 0-99) used for study comparison (defaults to 50 if omitted)' },
           mythosGain: { type: 'integer', description: 'CMI/CMF mythos gain granted by the tome (browse) or by MR comparison (study)' },
           sanLossExpr: { type: 'string', description: 'SAN loss dice expression for reading (e.g. "1d6")' },
         },
