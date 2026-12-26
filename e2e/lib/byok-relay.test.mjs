@@ -92,6 +92,10 @@ test('relay forwards x-opencode-session when configured and validates OpenCode G
   assert.equal(isOpencodeGoUrl('http://opencode.ai/inference/go/openai/v1'), false)
   assert.equal(isOpencodeGoUrl('https://opencode.ai:8443/inference/go/openai/v1'), false)
   assert.equal(isOpencodeGoUrl('https://example.test/inference/go/openai/v1'), false)
+  assert.equal(isOpencodeGoUrl('https://user:pass@opencode.ai/inference/go/openai/v1'), false)
+  assert.equal(isOpencodeGoUrl('https://opencode.ai/inference/go/openai/v1?x=1'), false)
+  assert.equal(isOpencodeGoUrl('https://opencode.ai/inference/go/openai/v1#frag'), false)
+  assert.equal(isOpencodeGoUrl(null), false)
 
   const seenHeaders = []
   const upstream = createServer((req, res) => {

@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { Agent, fetch as undiciFetch } from 'undici'
 import { redactSecrets } from '../staging/target-dependencies.mjs'
 import { createByokGuard, DOCUMENTED_LIMITS } from './byok-guard.mjs'
-import { startByokRelay } from './byok-relay.mjs'
+import { isOpencodeGoUrl, OPENCODE_SESSION_PATTERN, startByokRelay } from './byok-relay.mjs'
 
 const require = createRequire(import.meta.url)
 const WebSocket = require('ws')
@@ -48,6 +48,7 @@ export const TARGET_BYOK_FAILURE_CODES = Object.freeze([
   'INVALID_LIVE_CONFIG',
   'INVALID_PROVIDER_URL',
   'PROVIDER_URL_UNSAFE_HOST',
+  'INVALID_OPENCODE_SESSION',
   'INVALID_MODEL',
   'INVALID_MAX_OUTPUT_TOKENS',
   'INVALID_DURATION_MS',
@@ -332,6 +333,12 @@ export function parseTargetByokConfig({ options = {}, env = {} } = {}) {
   const model = rawModel.trim()
   if (!model || model.length > 256 || /[\x00-\x1f\x7f]/.test(model)) fail('INVALID_MODEL')
 
+  if (env.STAGING_BYOK_OPENCODE_SESSION !== undefined && typeof env.STAGING_BYOK_OPENCODE_SESSION !== 'string') {
+    fail('INVALID_OPENCODE_SESSION')
+  }
+  const rawSession = env.STAGING_BYOK_OPENCODE_SESSION?.trim()
+  if (rawSession && !OPENCODE_SESSION_PATTERN.test(rawSession)) fail('INVALID_OPENCODE_SESSION')
+
   const usageEnabled = mode === 'live' && env.STAGING_BYOK_GEMINI_USAGE === '1'
   const actionTimeoutMs = parsePositiveTimeout(options.actionTimeoutMs, DEFAULT_ACTION_TIMEOUT_MS)
   const connectTimeoutMs = parsePositiveTimeout(options.connectTimeoutMs, DEFAULT_CONNECT_TIMEOUT_MS)
@@ -369,6 +376,10 @@ export function parseTargetByokConfig({ options = {}, env = {} } = {}) {
     }
   }
 
+  const opencodeSession = mode === 'live' && isOpencodeGoUrl(live.url)
+    ? (rawSession || `ses_${randomBytes(12).toString('hex')}`)
+    : null
+
   return {
     mode,
     scenario,
@@ -387,6 +398,7 @@ export function parseTargetByokConfig({ options = {}, env = {} } = {}) {
     usageEnabled,
     actionTimeoutMs,
     connectTimeoutMs,
+    opencodeSession,
     live,
   }
 }
@@ -735,6 +747,7 @@ export async function runTargetByokRehearsal(config) {
       maxOutputTokens: config.maxOutputTokens,
       usageEnabled: config.usageEnabled,
       port: config.relayBindPort,
+      opencodeSession: config.opencodeSession ?? null,
     })
     if (typeof config.onRelayReady === 'function') {
       await config.onRelayReady({ url: relay.url, port: Number(new URL(relay.url).port) })
@@ -858,6 +871,7 @@ export async function runTargetByokRehearsal(config) {
     config.gatewayCaPem,
     config.live?.url,
     config.relayBaseUrl,
+    config.opencodeSession,
     ...config.gatewayOrigins,
     ...config.storyIds,
     ...roomIds,

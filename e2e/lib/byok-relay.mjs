@@ -1,5 +1,8 @@
 import { createServer } from 'node:http'
 import { performance } from 'node:perf_hooks'
+import { isOpencodeGoUrl, OPENCODE_SESSION_PATTERN } from '../../shared/constants/opencodeGo.ts'
+
+export { isOpencodeGoUrl, OPENCODE_SESSION_PATTERN }
 
 const SAFE_RESPONSE = {
   id: 'chatcmpl-rehearsal', object: 'chat.completion', created: 0, model: 'rehearsal-model',
@@ -92,17 +95,6 @@ function extractUsage(body, contentType) {
 function estimateChargeMicros(inputTokens, outputTokens) {
   const estimate = (3n * BigInt(inputTokens) + 25n * BigInt(outputTokens) + 9n) / 10n
   return estimate <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(estimate) : null
-}
-
-const OPENCODE_SESSION_PATTERN = /^ses_[A-Za-z0-9._-]{4,120}$/
-
-export function isOpencodeGoUrl(rawUrl) {
-  let parsed
-  try { parsed = new URL(rawUrl) } catch { return false }
-  if (parsed.protocol !== 'https:' || parsed.hostname.toLowerCase() !== 'opencode.ai' || parsed.port) return false
-  const pathname = parsed.pathname.replace(/\/+$/, '')
-  return pathname === '/inference/go' || pathname.startsWith('/inference/go/') ||
-    pathname === '/zen/go' || pathname.startsWith('/zen/go/')
 }
 
 export async function startByokRelay({ token, guard, liveUrl, apiKey, model, timeoutMs = 30_000,

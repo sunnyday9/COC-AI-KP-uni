@@ -157,9 +157,10 @@ export async function chat(userId: number, body: ChatBody): Promise<ChatResult> 
   const stream = !!body.stream
 
   try {
+    const request = { messages, stream, temperature: temp, maxTokens, sessionKey: `chat:${userId}` }
     const result = stream
-      ? await dispatch(config, { messages, stream, temperature: temp, maxTokens })
-      : await withRequestTimeout(dispatch(config, { messages, stream, temperature: temp, maxTokens }), 'ai chat')
+      ? await dispatch(config, request)
+      : await withRequestTimeout(dispatch(config, request), 'ai chat')
     // Contract §3 response shape only — strip toolCalls (chat never sends tools).
     if (result.stream) return { stream: true, chunks: result.chunks ?? [] }
     return { stream: false, content: result.content ?? '' }
@@ -187,6 +188,7 @@ export async function chatForAgent(
     onChunk?: (chunk: string) => void
     signal?: AbortSignal
     keeperSettings?: ReturnType<typeof getAiConfig>
+    sessionKey?: string
   },
 ): Promise<{ content: string; toolCalls?: ToolCallResult[] }> {
   params.signal?.throwIfAborted()
@@ -208,7 +210,16 @@ export async function chatForAgent(
   const stream = !!params.stream
 
   try {
-    const request = { messages, stream, temperature: temp, maxTokens, tools: params.tools, onChunk: params.onChunk, signal: params.signal }
+    const request = {
+      messages,
+      stream,
+      temperature: temp,
+      maxTokens,
+      tools: params.tools,
+      onChunk: params.onChunk,
+      signal: params.signal,
+      sessionKey: params.sessionKey ?? `agent:${userId}`,
+    }
     const result = stream || params.signal
       ? await dispatch(config, request)
       : await withRequestTimeout(
@@ -241,6 +252,7 @@ export async function chatForRag(
     maxTokens?: number
     signal?: AbortSignal
     keeperSettings?: ReturnType<typeof getAiConfig>
+    sessionKey?: string
   },
 ): Promise<{ content: string }> {
   const { signal } = params
@@ -264,7 +276,14 @@ export async function chatForRag(
 
   try {
     const result = await withRequestTimeout(
-      dispatch(config, { messages, stream: false, temperature: temp, maxTokens, ...(signal ? { signal } : {}) }),
+      dispatch(config, {
+        messages,
+        stream: false,
+        temperature: temp,
+        maxTokens,
+        sessionKey: params.sessionKey ?? `rag:${userId}`,
+        ...(signal ? { signal } : {}),
+      }),
       'rag graph LLM',
     )
     signal?.throwIfAborted()

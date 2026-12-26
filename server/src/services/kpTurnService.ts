@@ -303,6 +303,7 @@ export async function runKpTurn(
     stream: true,
     onChunk: turn.handlers.onChunk,
     execution: turn.execution,
+    ...(turn.sampling?.roomId ? { sessionKey: `room:${turn.sampling.roomId}` } : {}),
     // dossier workflow: append story-lookup tools to the base COC tool set.
     tools: turn.storyLookup
       ? (COC_KP_TOOLS as unknown[]).concat(STORY_LOOKUP_TOOLS) as typeof COC_KP_TOOLS

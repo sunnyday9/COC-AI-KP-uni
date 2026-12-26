@@ -882,3 +882,71 @@ test('startByokRelay validates optional port parameter and binds explicit loopba
   t.after(() => relay.close())
   assert.equal(relay.url, `http://127.0.0.1:${port}`)
 })
+
+test('parseTargetByokConfig manages OpenCode Go opencodeSession with strict isolation and redaction', async () => {
+  const goUrl = 'https://opencode.ai/inference/go/openai/v1'
+  const autoConfig = parseTargetByokConfig({
+    options: { live: true, gatewayOrigins: LIVE_GATEWAYS, storyIds: ['s1'], relayBaseUrl: LIVE_RELAY_URL },
+    env: validLiveEnv({ STAGING_BYOK_PROVIDER_URL: goUrl }),
+  })
+  assert.match(autoConfig.opencodeSession, /^ses_[0-9a-f]{24}$/)
+
+  const explicitSession = 'ses_explicit_opencode_go_01'
+  const explicitConfig = parseTargetByokConfig({
+    options: { live: true, gatewayOrigins: LIVE_GATEWAYS, storyIds: ['s1'], relayBaseUrl: LIVE_RELAY_URL },
+    env: validLiveEnv({
+      STAGING_BYOK_PROVIDER_URL: goUrl,
+      STAGING_BYOK_OPENCODE_SESSION: explicitSession,
+    }),
+  })
+  assert.equal(explicitConfig.opencodeSession, explicitSession)
+
+  const nonGoConfig = parseTargetByokConfig({
+    options: { live: true, gatewayOrigins: LIVE_GATEWAYS, storyIds: ['s1'], relayBaseUrl: LIVE_RELAY_URL },
+    env: validLiveEnv({
+      STAGING_BYOK_PROVIDER_URL: REAL_PROVIDER_URL,
+      STAGING_BYOK_OPENCODE_SESSION: explicitSession,
+    }),
+  })
+  assert.equal(nonGoConfig.opencodeSession, null)
+
+  const mockConfig = parseTargetByokConfig({
+    options: { gatewayOrigins: LIVE_GATEWAYS, storyIds: ['s1'] },
+    env: {
+      STAGING_BYOK_AUTH_TOKEN: TEST_AUTH_TOKEN,
+      STAGING_BYOK_OPENCODE_SESSION: explicitSession,
+    },
+  })
+  assert.equal(mockConfig.opencodeSession, null)
+
+  for (const badSession of ['bad-session', 'ses_bad space', 'ses_', 'ses_bad\r\ninjected']) {
+    assertTargetError(() => parseTargetByokConfig({
+      options: { live: true, gatewayOrigins: LIVE_GATEWAYS, storyIds: ['s1'], relayBaseUrl: LIVE_RELAY_URL },
+      env: validLiveEnv({
+        STAGING_BYOK_PROVIDER_URL: goUrl,
+        STAGING_BYOK_OPENCODE_SESSION: badSession,
+      }),
+    }), 'INVALID_OPENCODE_SESSION', [badSession])
+  }
+
+  const leakCheckConfig = parseTargetByokConfig({
+    options: {
+      scenario: 'guard-deadline',
+      gatewayOrigins: ['http://127.0.0.1:1', 'http://127.0.0.1:2'],
+      storyIds: ['story-oc-redact'],
+      actionTimeoutMs: 1_000,
+    },
+    env: { STAGING_BYOK_AUTH_TOKEN: TEST_AUTH_TOKEN },
+  })
+  const cleanRun = await runTargetByokRehearsal({ ...leakCheckConfig, opencodeSession: explicitSession })
+  assert.equal(cleanRun.ok, true)
+  assert.equal(JSON.stringify(cleanRun.report).includes(explicitSession), false)
+
+  const leakedRun = await runTargetByokRehearsal({ ...leakCheckConfig, opencodeSession: 'relay_start' })
+  assert.equal(leakedRun.ok, false)
+  assert.equal(leakedRun.report.status, 'failed')
+  assert.equal(leakedRun.report.failureStage, 'redaction')
+  assert.equal(leakedRun.report.failureCode, 'SECRET_LEAK_DETECTED')
+  assert.equal(leakedRun.report.reportRedaction.verified, true)
+  assert.ok(leakedRun.report.reportRedaction.replacements >= 1)
+})
