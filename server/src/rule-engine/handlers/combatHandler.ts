@@ -59,7 +59,6 @@ function handleMeleeAttack(args: Record<string, unknown>, ctx: ToolHandlerContex
   const bothFailed = rankA <= 2 && rankB <= 2
   if (!bothFailed) {
     if (rankA !== rankB) winner = rankA > rankB ? 'A' : 'B'
-    else if (sideAValue !== sideBValue) winner = sideAValue > sideBValue ? 'A' : 'B'
     else winner = tieBreaker === 'attacker' ? 'A' : 'B'
   }
 
@@ -76,7 +75,7 @@ function handleMeleeAttack(args: Record<string, unknown>, ctx: ToolHandlerContex
     const bonus = ctx.rollDamageBonus(attackerDamageBonus)
     const base = maxed ? maxDiceTotal(damageExpr) + (isImpaling ? ctx.parseDiceExpr(damageExpr) : 0) : ctx.parseDiceExpr(damageExpr)
     damageDealt = Math.max(0, base + (maxed ? maxDamageBonus(attackerDamageBonus) : bonus) - defenderArmor)
-  } else if (winner === 'B') {
+  } else if (winner === 'B' && tieBreaker !== 'defender') {
     const bonus = ctx.rollDamageBonus(defenderDamageBonus)
     const base = maxed ? maxDiceTotal(damageExpr) + (isImpaling ? ctx.parseDiceExpr(damageExpr) : 0) : ctx.parseDiceExpr(damageExpr)
     damageDealt = Math.max(0, base + (maxed ? maxDamageBonus(defenderDamageBonus) : bonus) - attackerArmor)
@@ -111,7 +110,8 @@ function handleMeleeAttack(args: Record<string, unknown>, ctx: ToolHandlerContex
           })
         }
       }
-      if (hpAfter <= 0 && isMajor) ctx.setCharacterDying(true)
+      const hasMajor = isMajor || !!c?.hasMajorWound
+      if (hpAfter <= 0 && hasMajor) ctx.setCharacterDying(true)
     }
   }
 
@@ -147,14 +147,19 @@ function handleRangedAttack(args: Record<string, unknown>, ctx: ToolHandlerConte
 
   const roll = bonusDice || penaltyDice ? ctx.rollD100WithModifiers(bonusDice, penaltyDice) : ctx.rollD(100)
   const { threshold, result: checkResult, passed: hit } = ctx.resolveSkillCheck(roll, skillValue, difficulty)
-  const maxed = checkResult === 'extreme_success' || checkResult === 'critical_success'
+  const maxed =
+    difficulty === 'extreme'
+      ? checkResult === 'critical_success'
+      : checkResult === 'extreme_success' || checkResult === 'critical_success'
   let damageDealt = 0
   if (hit) {
     // Impaling damage (rulebook 6263-6285 / 6700-6702): extreme success maxes
-    // damage (and any damage bonus) plus one extra weapon-damage roll.
+    // damage (and any damage bonus) plus one extra weapon-damage roll; at extreme
+    // range only a critical (01) impales. Thrown/bow attacks add half positive DB.
     const base = maxed ? maxDiceTotal(damageExpr) + (isImpaling ? ctx.parseDiceExpr(damageExpr) : 0) : ctx.parseDiceExpr(damageExpr)
-    const bonus = ctx.rollDamageBonus(damageBonus)
-    damageDealt = Math.max(0, base + (maxed ? maxDamageBonus(damageBonus) : bonus) - targetArmor)
+    const rawBonus = maxed ? maxDamageBonus(damageBonus) : ctx.rollDamageBonus(damageBonus)
+    const halfBonus = rawBonus > 0 ? Math.floor(rawBonus / 2) : rawBonus
+    damageDealt = Math.max(0, base + halfBonus - targetArmor)
   }
 
   const displayMessages: ToolHandlerResult['displayMessages'] = []
@@ -183,7 +188,8 @@ function handleRangedAttack(args: Record<string, unknown>, ctx: ToolHandlerConte
           })
         }
       }
-      if (hpAfter <= 0 && isMajor) ctx.setCharacterDying(true)
+      const hasMajor = isMajor || !!c?.hasMajorWound
+      if (hpAfter <= 0 && hasMajor) ctx.setCharacterDying(true)
     }
   }
 
@@ -241,18 +247,21 @@ export const combatHandler: ToolHandler = {
       }
       const halfHp = hpMax / 2
       const isMajor = !instantDeath && damageDealt >= halfHp
-      let unconscious = false
+      const hasMajorWound = isMajor || instantDeath || !!c?.hasMajorWound
+      let conFailed = false
       if (isMajor) {
         context.setCharacterMajorWound(true)
         const con = c?.attributes?.con ?? 50
         const conRoll = context.rollD(100)
-        unconscious = !context.resolveSkillCheck(conRoll, con, 'regular').passed
+        conFailed = !context.resolveSkillCheck(conRoll, con, 'regular').passed
       }
-      if (hpAfter <= 0 && (isMajor || instantDeath)) context.setCharacterDying(true)
+      const unconscious = conFailed || hpAfter <= 0
+      const isDying = instantDeath || (hpAfter <= 0 && hasMajorWound)
+      if (isDying) context.setCharacterDying(true)
       const payload: MajorWoundResult = {
         instantDeath,
-        hasMajorWound: isMajor || instantDeath,
-        isDying: hpAfter <= 0 && (isMajor || instantDeath),
+        hasMajorWound,
+        isDying,
         unconscious,
       }
       displayMessages.push({
@@ -261,7 +270,7 @@ export const combatHandler: ToolHandler = {
         role: 'system',
         content: instantDeath
           ? '即死（单次伤害超过 HP 最大值）'
-          : `重伤判定: ${isMajor ? '重伤' : '未达重伤'}${hpAfter <= 0 && isMajor ? '，濒死' : ''}${unconscious ? '，CON检定失败昏迷' : ''}`,
+          : `重伤判定: ${hasMajorWound ? '重伤' : '未达重伤'}${isDying ? '，濒死' : ''}${conFailed ? '，CON检定失败昏迷' : unconscious ? '，生命归零昏迷' : ''}`,
       })
       return { content: JSON.stringify(payload), displayMessages }
     }
@@ -344,8 +353,19 @@ function handleMedicine(args: Record<string, unknown>, ctx: ToolHandlerContext):
 
   const hp = c.derived.hp
   const hpMax = c.derived.hpMax
-  const success = !!args.success
+  const success = args.success !== false
   const healExpr = String(args.healExpr ?? '1d3')
+
+  if (c.isDying) {
+    displayMessages.push({
+      id,
+      timestamp: ts,
+      role: 'system',
+      content: '调查员处于濒死状态，需先使用急救稳定后再进行医学治疗',
+    })
+    const content: MedicineResult = { healed: 0 }
+    return { content: JSON.stringify(content), displayMessages }
+  }
 
   if (hp >= hpMax) {
     displayMessages.push({
