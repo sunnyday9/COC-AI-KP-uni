@@ -175,6 +175,20 @@ describe('MOCK_AI=1 — chatForAgent deterministic script', () => {
     expect(result.toolCalls ?? []).toEqual([])
   })
 
+  it('does not deduct HP for a roll after an already resolved ranged_attack', async () => {
+    stubMockEnv()
+    const result = await chatForAgent(999, {
+      messages: [
+        { role: 'user', content: '我开枪攻击' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'atk', function: { name: 'ranged_attack', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'atk', content: '{"roll":20,"threshold":60,"hit":true,"damageDealt":4,"targetIsInvestigator":true}' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', function: { name: 'roll_dice', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'tc1', content: '{"roll":5,"sides":6}' },
+      ],
+    })
+    expect(result.toolCalls ?? []).toEqual([])
+  })
+
   it('continuation: non-combat skill check result → grant_clue', async () => {
     stubMockEnv()
     const result = await chatForAgent(999, {

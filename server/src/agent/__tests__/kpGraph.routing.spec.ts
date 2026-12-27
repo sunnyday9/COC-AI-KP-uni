@@ -122,11 +122,11 @@ describe('SAN continuation', () => {
 })
 
 describe('KP intent and combat plans', () => {
-  it.each(['刺鼻的味道', '拿起刺眼的灯', '刺骨的寒风'])('does not classify %s as an attack', (text) => {
+  it.each(['刺鼻的味道', '拿起刺眼的灯', '刺骨的寒风', '我讽刺他', '我讽刺她几句', '讽刺敌人'])('does not classify %s as an attack', (text) => {
     expect(classifyIntentByRules(text)).not.toBe('combat')
   })
 
-  it.each(['刺向敌人', '我要刺杀他', '用刀刺他', '拿匕首刺他'])('recognizes %s', (text) => {
+  it.each(['刺向敌人', '我要刺杀他', '用刀刺他', '拿匕首刺他', '用刀刺眼睛'])('recognizes %s', (text) => {
     expect(classifyIntentByRules(text)).toBe('combat')
   })
 
@@ -157,6 +157,41 @@ describe('KP intent and combat plans', () => {
     ] })
     expect(result.requiredTools).toEqual([])
     expect(result.toolPlan).not.toContain('必须调用 adjust_hp')
+  })
+
+  it('continues combat tool evidence even when user wording missed the rule table', async () => {
+    const graph = createKPGraph(async () => '拳头砸中了对方的下颌。')
+    const result = await graph.invoke({ messages: [
+      user('我一拳砸向他'), ...reply('skill_check', { success: true, skillName: '格斗' }),
+    ] })
+    expect(result.requiredTools).toEqual(['roll_dice'])
+  })
+
+  it('keeps an already resolved attack from turning a same-batch roll into more damage', async () => {
+    const graph = createKPGraph(async () => '尘埃落定。')
+    const result = await graph.invoke({ messages: [
+      user('攻击'), ...reply('skill_check', { success: true, skillName: '手枪' }),
+      { role: 'assistant', content: '', tool_calls: [
+        { id: 'atk', function: { name: 'ranged_attack', arguments: '{}' } },
+        { id: 'die', function: { name: 'roll_dice', arguments: '{}' } },
+      ] },
+      { role: 'tool', tool_call_id: 'atk', content: '{"hit":true,"damageDealt":4}' },
+      { role: 'tool', tool_call_id: 'die', content: '{"roll":5,"sides":6}' },
+    ] })
+    expect(result.requiredTools).toEqual([])
+  })
+
+  it('ignores summary-headed error payloads in SAN history', () => {
+    const history = [
+      ...check(60, 6),
+      ...reply('san_check', '【结果摘要】error: nope\n{"currentSan":60,"sanLost":9}'),
+    ]
+    expect(extractSanStateFromHistory(history)).toEqual({ currentSan: 60, totalSanLost: 6 })
+    const resetErr = [
+      ...check(60, 6),
+      ...reply('reset_day', '【结果摘要】error: nope\n{"ok":false}'),
+    ]
+    expect(extractSanStateFromHistory(resetErr)).toEqual({ currentSan: 60, totalSanLost: 6 })
   })
 
   it('keeps an already resolved attack from turning an unrelated roll into more damage', async () => {

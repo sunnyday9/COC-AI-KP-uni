@@ -205,6 +205,17 @@ describe('server/agent/kpGraph', () => {
     expect(result.toolCalls).toEqual([clueA, clueB])
   })
 
+  it.each(['before', 'after'])('supersedes retry opposed_check %s melee_attack on the same combat target', async (position) => {
+    const opposed = { id: 'opp', name: 'opposed_check', arguments: '{"characterId":"a","sideAName":"甲","sideBName":"敌"}' }
+    const attack = { id: 'hit', name: 'melee_attack', arguments: '{"characterId":"a","investigatorSide":"B"}' }
+    const llm = vi.fn<InvokeLLM>()
+      .mockResolvedValueOnce({ content: '你挥拳迎上。' })
+      .mockResolvedValueOnce({ toolCalls: position === 'before' ? [opposed, attack] : [attack, opposed] })
+    const result = await createKPGraph(llm).invoke({ messages: [{ role: 'user', content: '我攻击他' }] })
+    expect(result.validationResult).toBe('valid')
+    expect(result.toolCalls).toEqual([attack])
+  })
+
   it('strips nested simulated damage in narrative output without retrying', async () => {
     const llm = vi.fn<InvokeLLM>().mockResolvedValue({ content: '你受到 3 点（1d6=4）伤害。', toolCalls: [] })
     const result = await invokeKPAgent([{ role: 'user', content: '我查看四周' }], llm)
