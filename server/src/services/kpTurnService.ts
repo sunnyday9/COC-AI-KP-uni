@@ -157,13 +157,12 @@ const ENDING_NEGATION_CORE = '(?:还没有|并没有|并未|尚未|仍未|还没
 const ENDING_COMPLETION_VERB = '(?:成功|完成|奏效|生效|达成|实现|做到|得手|得逞|见效|如愿)'
 const ENDING_CONTRASTIVE_CONNECTOR = '(?:但是|然而|不过|可是|但|却)'
 const ENDING_SUFFIX_ADVERB = '(?:还是|依然|仍然|最终|终究|仍|还)?'
-const ENDING_NEGATION_PREFIX = new RegExp(`^${ENDING_NEGATION_CORE}`)
 const ENDING_SUFFIX_ADVERB_PREFIX = new RegExp(`^${ENDING_SUFFIX_ADVERB}\\s*`)
 const CLAUSE_CONNECTOR_PREFIX = new RegExp(`^\\s*(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后|而)${ENDING_SUFFIX_ADVERB}\\s*`)
 const NEXT_SENTENCE_CONNECTOR_PREFIX = new RegExp(`^\\s*(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后)${ENDING_SUFFIX_ADVERB}\\s*`)
-const ENDING_NEGATION_PREDICATE = new RegExp(`^(?:${ENDING_NEGATION_CORE}(?:${ENDING_COMPLETION_VERB}[^的]*$|(?=$|\\s))|未果\\s*$|失败(?:了[^的]*$|收场\\s*$|(?=$|\\s))|未遂(?:了[^的]*$|(?=$|\\s)))`)
+const ENDING_NEGATION_PREDICATE_BODY = new RegExp(`^(?:${ENDING_NEGATION_CORE}(${ENDING_COMPLETION_VERB})|${ENDING_NEGATION_CORE}(?=$|\\s)|未果\\s*$|失败(了|收场\\s*$|告终\\s*$|过\\s*$|(?=$|\\s))|未遂(了|而终\\s*$|(?=$|\\s)))`)
 const PREMATURE_ENDING_PREFIX = new RegExp(`(?:没有成功|${ENDING_NEGATION_CORE}|从未|未曾|不曾|不|准备|打算|计划|尝试|试图|希望|想(?:要)?|要(?:去)?|必须|需要|如果|未完成)$`)
-const CLAUSE_BARE_NEGATION = new RegExp(`^\\s*${ENDING_SUFFIX_ADVERB}\\s*(?:${ENDING_NEGATION_CORE}${ENDING_COMPLETION_VERB}|未果|失败(?:了|收场)?|未遂了?)\\s*$`)
+const CLAUSE_BARE_NEGATION = new RegExp(`^\\s*${ENDING_SUFFIX_ADVERB}\\s*(?:${ENDING_NEGATION_CORE}${ENDING_COMPLETION_VERB}|未果|失败(?:了|收场|告终|过)?|未遂(?:了|而终)?)\\s*$`)
 const HYPOTHETICAL_ENDING_PREFIX = /(?:如果|假如|假设|假使|要是|倘若|万一|就算|即使|哪怕)/
 const TERMINAL_CLAUSE_SEPARATORS = ['，', ',', '。', '.', '；', ';', '：', ':', '\n'] as const
 const TERMINAL_CLAUSE_SPLIT = /[^，,；;：:。！？!?\r\n.]+|[，,；;：:。！？!?\r\n.]+/g
@@ -185,9 +184,26 @@ function getTerminalMatchClause(userText: string, start: number, end: number): {
   }
 }
 
+function isRelativeClauseTail(tail: string): boolean {
+  const head = tail.split(/(?:并|且|而且|然后|但是)/)[0] ?? tail
+  const cleaned = head.replace(/(?:我们|你们|他们|她们|它们|我|你|他|她|它|其|自己)的/g, '')
+  return cleaned.includes('的')
+}
+
+function matchesEndingNegationPredicate(text: string): boolean {
+  const match = ENDING_NEGATION_PREDICATE_BODY.exec(text)
+  if (!match) return false
+  const tail = text.slice(match[0].length)
+  if (!tail) return true
+  if (match[1] || match[2] === '了' || match[3] === '了') {
+    return !isRelativeClauseTail(tail)
+  }
+  return true
+}
+
 function isNegatedAfterConnector(clause: string, connectorPrefix: RegExp): boolean {
   const match = connectorPrefix.exec(clause)
-  return match !== null && ENDING_NEGATION_PREDICATE.test(clause.slice(match[0].length))
+  return match !== null && matchesEndingNegationPredicate(clause.slice(match[0].length))
 }
 
 function isImmediateEndingNegation(clause: string): boolean {
@@ -195,11 +211,7 @@ function isImmediateEndingNegation(clause: string): boolean {
   if (CLAUSE_CONNECTOR_PREFIX.test(trimmed)) {
     return isNegatedAfterConnector(trimmed, CLAUSE_CONNECTOR_PREFIX)
   }
-  const withoutAdverb = trimmed.replace(ENDING_SUFFIX_ADVERB_PREFIX, '')
-  if (/^(?:失败|未遂)/.test(withoutAdverb)) return true
-  const neg = ENDING_NEGATION_PREFIX.exec(withoutAdverb)
-  if (!neg) return false
-  return !withoutAdverb.slice(neg[0].length).startsWith('失败')
+  return matchesEndingNegationPredicate(trimmed.replace(ENDING_SUFFIX_ADVERB_PREFIX, ''))
 }
 
 function hasTrailingEndingNegation(tail: string): boolean {

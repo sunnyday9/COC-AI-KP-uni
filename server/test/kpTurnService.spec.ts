@@ -337,6 +337,8 @@ describe('kpTurnService (MOCK_AI 服务端图内循环)', () => {
     { userText: '我们破坏仪式未果', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏仪式失败收场', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏了仪式未遂而终', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式失败告终', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式失败过', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏了仪式，但失败收场', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏了仪式但失败收场', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏了仪式但是未能如愿', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
