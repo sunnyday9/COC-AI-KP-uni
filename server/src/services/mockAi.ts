@@ -142,6 +142,7 @@ function mockContinuation(messages: ChatMessage[]): { content: string; toolCalls
   if (parsed) {
     const skillName = typeof parsed.skillName === 'string' ? parsed.skillName : ''
     if (skillName && COMBAT_SKILLS.some((s) => skillName.includes(s))) {
+      if (parsed.success !== true) return { content: MOCK_NARRATIVE }
       // combat skill check → roll damage dice
       return { content: '', toolCalls: [makeToolCall('roll_dice', TOOL_ARGS.roll_dice ?? { sides: 6 }, 0)] }
     }
