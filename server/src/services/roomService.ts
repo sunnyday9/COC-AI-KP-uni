@@ -261,7 +261,6 @@ export class RoomService {
   private longTermSummary = ''
   private contextBudgetChars: number
   private turnCount = 0
-  /** opening 回合已触发标记（实例生命周期内一次；失败不重试内重入）。 */
   private openingStarted = false
   private openingInFlight = false
   private readonly lifetime = new AbortController()
