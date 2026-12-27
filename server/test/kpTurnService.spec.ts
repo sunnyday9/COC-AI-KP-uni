@@ -337,6 +337,9 @@ describe('kpTurnService (MOCK_AI 服务端图内循环)', () => {
     { userText: '我们破坏仪式未果', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏仪式失败收场', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏了仪式未遂而终', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，但失败收场', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式但失败收场', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式但是未能如愿', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏了仪式。\r\n但是失败了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
   ])('否定完成措辞不能触发结构化终局：$userText', async ({ userText, ending }) => {
     const result = await runTurnWithTerminalEndings(userText, [ending])
@@ -377,6 +380,15 @@ describe('kpTurnService (MOCK_AI 服务端图内循环)', () => {
     '我们破坏了仪式，没有成功的调查员叹了口气',
     '我们破坏了仪式；未完成的法阵失去了光芒。',
     '我们破坏了仪式：未完成的法阵失去了光芒。',
+    '我们破坏了仪式，但未完成的仪式部分崩塌了',
+    '我们破坏了仪式，但是失败了的教徒逃走了',
+    '我们破坏了仪式，但是没有完成任务的教徒逃走了',
+    '我们破坏了仪式，但未生效的法阵',
+    '我们破坏了仪式，却没有完成的仪式',
+    '我们破坏了仪式。但是未完成的法阵失去了光芒。',
+    '我们破坏了仪式。但是失败了多次的教徒逃走了',
+    '我们破坏了仪式但失败了三次的教徒逃走了',
+    '我们破坏了仪式，但没有完成任何目标的教徒逃走了',
   ])('C-8: 非否定完成后的分句不阻止结构化终局：%s', async (userText) => {
     const result = await runTurnWithTerminalEndings(userText, [
       { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' },

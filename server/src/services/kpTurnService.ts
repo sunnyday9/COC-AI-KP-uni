@@ -154,15 +154,16 @@ const TERMINAL_COMPLETION_SIGNALS = [
 ] as const
 
 const ENDING_NEGATION_CORE = '(?:还没有|并没有|并未|尚未|仍未|还没|没能|未能|没有|不可能|无法|不能|没|未)'
-const ENDING_COMPLETION_VERB = '(?:成功|完成|奏效|生效|达成|实现|做到)'
+const ENDING_COMPLETION_VERB = '(?:成功|完成|奏效|生效|达成|实现|做到|得手|得逞|见效|如愿)'
 const ENDING_CONTRASTIVE_CONNECTOR = '(?:但是|然而|不过|可是|但|却)'
 const ENDING_SUFFIX_ADVERB = '(?:还是|依然|仍然|最终|终究|仍|还)?'
-const ENDING_NEGATION_PREDICATE = `(?:${ENDING_NEGATION_CORE}(?:${ENDING_COMPLETION_VERB}|(?=$|\\s))|失败(?:了|(?=$|\\s))|未遂(?:了|(?=$|\\s)))`
+const ENDING_NEGATION_PREFIX = new RegExp(`^${ENDING_NEGATION_CORE}`)
+const ENDING_SUFFIX_ADVERB_PREFIX = new RegExp(`^${ENDING_SUFFIX_ADVERB}\\s*`)
+const CLAUSE_CONNECTOR_PREFIX = new RegExp(`^\\s*(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后|而)${ENDING_SUFFIX_ADVERB}\\s*`)
+const NEXT_SENTENCE_CONNECTOR_PREFIX = new RegExp(`^\\s*(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后)${ENDING_SUFFIX_ADVERB}\\s*`)
+const ENDING_NEGATION_PREDICATE = new RegExp(`^(?:${ENDING_NEGATION_CORE}(?:${ENDING_COMPLETION_VERB}[^的]*$|(?=$|\\s))|未果\\s*$|失败(?:了[^的]*$|收场\\s*$|(?=$|\\s))|未遂(?:了[^的]*$|(?=$|\\s)))`)
 const PREMATURE_ENDING_PREFIX = new RegExp(`(?:没有成功|${ENDING_NEGATION_CORE}|从未|未曾|不曾|不|准备|打算|计划|尝试|试图|希望|想(?:要)?|要(?:去)?|必须|需要|如果|未完成)$`)
-const IMMEDIATE_PREMATURE_SUFFIX = new RegExp(`^(?:(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后|而)?${ENDING_SUFFIX_ADVERB}\\s*)?${ENDING_NEGATION_PREDICATE}`)
-const CLAUSE_CONTRASTIVE_NEGATION = new RegExp(`^\\s*(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后|而)${ENDING_SUFFIX_ADVERB}\\s*${ENDING_NEGATION_PREDICATE}`)
-const CLAUSE_BARE_NEGATION = new RegExp(`^\\s*${ENDING_SUFFIX_ADVERB}\\s*(?:${ENDING_NEGATION_CORE}${ENDING_COMPLETION_VERB}|失败(?:了|(?=$|\\s))|未遂(?:了|(?=$|\\s)))`)
-const NEXT_SENTENCE_NEGATION = new RegExp(`^\\s*(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后)${ENDING_SUFFIX_ADVERB}\\s*${ENDING_NEGATION_PREDICATE}`)
+const CLAUSE_BARE_NEGATION = new RegExp(`^\\s*${ENDING_SUFFIX_ADVERB}\\s*(?:${ENDING_NEGATION_CORE}${ENDING_COMPLETION_VERB}|未果|失败(?:了|收场)?|未遂了?)\\s*$`)
 const HYPOTHETICAL_ENDING_PREFIX = /(?:如果|假如|假设|假使|要是|倘若|万一|就算|即使|哪怕)/
 const TERMINAL_CLAUSE_SEPARATORS = ['，', ',', '。', '.', '；', ';', '：', ':', '\n'] as const
 const TERMINAL_CLAUSE_SPLIT = /[^，,；;：:。！？!?\r\n.]+|[，,；;：:。！？!?\r\n.]+/g
@@ -182,6 +183,23 @@ function getTerminalMatchClause(userText: string, start: number, end: number): {
     prefix: userText.slice(clauseStart, start),
     suffix: userText.slice(end, clauseEnd),
   }
+}
+
+function isNegatedAfterConnector(clause: string, connectorPrefix: RegExp): boolean {
+  const match = connectorPrefix.exec(clause)
+  return match !== null && ENDING_NEGATION_PREDICATE.test(clause.slice(match[0].length))
+}
+
+function isImmediateEndingNegation(clause: string): boolean {
+  const trimmed = clause.trimStart()
+  if (CLAUSE_CONNECTOR_PREFIX.test(trimmed)) {
+    return isNegatedAfterConnector(trimmed, CLAUSE_CONNECTOR_PREFIX)
+  }
+  const withoutAdverb = trimmed.replace(ENDING_SUFFIX_ADVERB_PREFIX, '')
+  if (/^(?:失败|未遂)/.test(withoutAdverb)) return true
+  const neg = ENDING_NEGATION_PREFIX.exec(withoutAdverb)
+  if (!neg) return false
+  return !withoutAdverb.slice(neg[0].length).startsWith('失败')
 }
 
 function hasTrailingEndingNegation(tail: string): boolean {
@@ -205,12 +223,12 @@ function hasTrailingEndingNegation(tail: string): boolean {
   if (!inNextSentence) sameSentence.push(current)
   else if (nextSentence === null) nextSentence = current || null
 
-  if (sameSentence[0] && IMMEDIATE_PREMATURE_SUFFIX.test(sameSentence[0])) return true
+  if (sameSentence[0] && isImmediateEndingNegation(sameSentence[0])) return true
   for (let i = 1; i < sameSentence.length; i++) {
     const clause = sameSentence[i]!
-    if (CLAUSE_CONTRASTIVE_NEGATION.test(clause) || CLAUSE_BARE_NEGATION.test(clause)) return true
+    if (isNegatedAfterConnector(clause, CLAUSE_CONNECTOR_PREFIX) || CLAUSE_BARE_NEGATION.test(clause)) return true
   }
-  return nextSentence !== null && NEXT_SENTENCE_NEGATION.test(nextSentence)
+  return nextSentence !== null && isNegatedAfterConnector(nextSentence, NEXT_SENTENCE_CONNECTOR_PREFIX)
 }
 
 function findStructuredTerminalEnding(
