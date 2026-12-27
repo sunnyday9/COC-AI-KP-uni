@@ -229,4 +229,15 @@ describe('KP intent and combat plans', () => {
     ] })
     expect(result.requiredTools).toEqual([])
   })
+
+  it.each(['这个团就到这里，封存', '我们不玩了', '结局吧'])('B-14c: does not force end_game on structured-ending rooms for %s', async (text) => {
+    const llm = vi.fn<InvokeLLM>().mockResolvedValue('夜风吹过窗棂。')
+    const result = await createKPGraph(llm).invoke({
+      messages: [user(text)],
+      storyContext: { terminalEndings: [{ name: '真相结局', condition: '揭开真相', outcome: '真相公开。' }] },
+    })
+    expect(result.playerIntent).not.toBe('endgame')
+    expect(result.requiredTools).not.toContain('end_game')
+    expect(llm.mock.calls.some((call) => call[0].at(-1)?.content?.includes('请立即调用以下工具'))).toBe(false)
+  })
 })

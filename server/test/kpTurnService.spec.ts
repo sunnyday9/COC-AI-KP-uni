@@ -315,13 +315,24 @@ describe('kpTurnService (MOCK_AI 服务端图内循环)', () => {
   it.each([
     { userText: '我没有破坏仪式', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我破坏仪式没成功', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，但是没有成功', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，但是失败了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，可是未遂', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我没有成功逃离地底', ending: { name: '逃生结局', condition: '成功逃离地底', outcome: '调查员逃出生天。' } },
     { userText: '我无法成功逃离地底', ending: { name: '逃生结局', condition: '成功逃离地底', outcome: '调查员逃出生天。' } },
+    { userText: '我成功逃离了地底，但是失败了。', ending: { name: '逃生结局', condition: '成功逃离地底', outcome: '调查员逃出生天。' } },
   ])('否定完成措辞不能触发结构化终局：$userText', async ({ userText, ending }) => {
     const result = await runTurnWithTerminalEndings(userText, [ending])
 
     expect(result.toolCalls.map((call) => call.name)).not.toContain('end_game')
     expect(result.worldDeltas.ending).toBeUndefined()
+  }, GRAPH_LOOP_TIMEOUT_MS)
+
+  it('C-8: 非转折分句含否定词不阻止已完成结构化终局', async () => {
+    const result = await runTurnWithTerminalEndings('我们破坏了仪式，接下来寻找没有线索的门。', [
+      { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' },
+    ])
+    expect(result.worldDeltas.ending).toMatchObject({ outcome: 'victory', title: '仪式被阻止' })
   }, GRAPH_LOOP_TIMEOUT_MS)
 
   it('玩家仍在计划逃离时，即使措辞命中终局条件也不提前结束', async () => {

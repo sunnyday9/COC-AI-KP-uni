@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { COC_KP_TOOLS } from '../../../../shared/tools/cocTools.js'
 import { chat, chatForAgent, chatForRag, listModels } from '../aiService.js'
 import { invokeKp, invokeKpStream } from '../kpAgentService.js'
 import { BadRequestError, UpstreamError } from '../../utils/errors.js'
@@ -219,6 +220,39 @@ describe('MOCK_AI=1 — chatForAgent deterministic script', () => {
       ],
     })
     expect(result.toolCalls ?? []).toEqual([])
+  })
+
+  it('B-15: force-tools args match COC_KP_TOOLS schemas and drop investigation_progress', async () => {
+    stubMockEnv()
+    const toolNames = new Set(COC_KP_TOOLS.map((t) => t.function.name))
+    const requiredByName = new Map(
+      COC_KP_TOOLS.map((t) => [t.function.name, (t.function.parameters.required as string[] | undefined) ?? []]),
+    )
+    const namesToCheck = [
+      'melee_attack', 'ranged_attack', 'first_aid', 'medicine',
+      'apply_major_wound', 'trigger_insanity', 'investigation_progress',
+    ]
+    const result = await chatForAgent(999, {
+      messages: [
+        { role: 'user', content: `请立即调用以下工具: ${namesToCheck.join(', ')}。不要输出文字，只调用工具。` },
+      ],
+    })
+    const calls = result.toolCalls ?? []
+    expect(calls.some((c) => c.name === 'investigation_progress')).toBe(false)
+    for (const c of calls) {
+      expect(toolNames.has(c.name)).toBe(true)
+      const parsed = JSON.parse(c.arguments) as Record<string, unknown>
+      for (const req of requiredByName.get(c.name) ?? []) {
+        expect(parsed).toHaveProperty(req)
+      }
+      if (c.name === 'medicine' || c.name === 'first_aid') {
+        expect(typeof parsed.success).toBe('boolean')
+      }
+    }
+    expect(calls.map((c) => c.name)).toEqual([
+      'melee_attack', 'ranged_attack', 'first_aid', 'medicine',
+      'apply_major_wound', 'trigger_insanity',
+    ])
   })
 
   it('continuation: non-combat skill check result → grant_clue', async () => {
