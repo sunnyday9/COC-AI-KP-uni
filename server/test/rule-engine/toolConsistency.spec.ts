@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest'
 
-import { COC_TOOL_NAMES } from '../../../shared/tools/cocTools.js'
+import { COC_KP_TOOLS, COC_TOOL_NAMES } from '../../../shared/tools/cocTools.js'
 import { checkHandler } from '../../src/rule-engine/handlers/checkHandler.js'
 import { combatHandler } from '../../src/rule-engine/handlers/combatHandler.js'
 import { sanityHandler } from '../../src/rule-engine/handlers/sanityHandler.js'
@@ -24,6 +24,18 @@ function expectSameSet(a: Set<string>, b: Set<string>) {
 }
 
 describe('rule-engine: tool name consistency', () => {
+  it('exposes optional characterId only on investigator tools', () => {
+    const unscoped = ['roll_dice', 'grant_clue', 'transition_scene', 'end_game', 'chase_turn']
+    for (const { function: { name, parameters } } of COC_KP_TOOLS) {
+      if (unscoped.includes(name)) {
+        expect(parameters.properties, name).not.toHaveProperty('characterId')
+      } else {
+        expect(parameters.properties, name).toMatchObject({ characterId: { type: 'string' } })
+        expect(parameters.required, name).not.toContain('characterId')
+      }
+    }
+  })
+
   it('COC_TOOL_NAMES (shared single source) has no duplicates', () => {
     const list = toSet(COC_TOOL_NAMES)
     expect(COC_TOOL_NAMES.length).toBe(list.size)

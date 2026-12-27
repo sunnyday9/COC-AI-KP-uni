@@ -21,7 +21,13 @@ export interface KpToolDef {
   }
 }
 
-export const COC_KP_TOOLS: KpToolDef[] = [
+export const INVESTIGATOR_TOOL_NAMES: ReadonlySet<string> = new Set([
+  'skill_check', 'opposed_check', 'san_check', 'adjust_hp', 'first_aid', 'adjust_san', 'adjust_mp',
+  'medicine', 'spend_luck', 'trigger_insanity', 'apply_major_wound', 'reset_day', 'melee_attack',
+  'ranged_attack', 'inspiration_check', 'cast_spell', 'read_tome', 'environment_damage', 'development_phase',
+])
+
+const toolDefinitions = [
   {
     type: 'function',
     function: {
@@ -433,7 +439,17 @@ export const COC_KP_TOOLS: KpToolDef[] = [
       },
     },
   },
-]
+] satisfies KpToolDef[]
+
+export const COC_KP_TOOLS: KpToolDef[] = toolDefinitions.map((tool) => {
+  const fn = tool.function
+  if (!INVESTIGATOR_TOOL_NAMES.has(fn.name)) return tool
+  const properties = {
+    ...fn.parameters.properties,
+    characterId: { type: 'string', description: 'ID of the affected investigator from the multiplayer roster.' },
+  }
+  return { ...tool, function: { ...fn, parameters: { ...fn.parameters, properties } } }
+})
 
 /** Derived tool name list (single source for client-side name validation/display). */
 export const COC_TOOL_NAMES: string[] = COC_KP_TOOLS.map((t) => t.function.name)

@@ -255,10 +255,23 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
         const p = payload as RoomMetaPayload
         if (!p) break
         if (typeof p.phase === 'string') phase.value = p.phase
-        if (Array.isArray(p.members)) applyRoomMembers(p.members)
+        if (Array.isArray(p.members)) {
+          pruneLobbyCharacters(p.members)
+          applyRoomMembers(p.members)
+        }
         break
       }
     }
+  }
+
+  function pruneLobbyCharacters(nextMembers: RoomMemberInfo[]): void {
+    if (phase.value !== 'lobby') return
+    const next = new Map(nextMembers.map((member) => [member.userId, member.characterId]))
+    const changed = members.value.some(({ userId, characterId }) =>
+      !next.has(userId) || (characterId && characterId !== next.get(userId)))
+    if (!changed) return
+    const bound = new Set(next.values())
+    characters.value = Object.fromEntries(Object.entries(characters.value).filter(([id]) => bound.has(id)))
   }
 
   function applyRoomMembers(nextMembers: RoomMemberInfo[]): void {
@@ -425,6 +438,7 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
       if (lastSeq.value !== requestedAt) return
       phase.value = detail.phase
       storyId.value = detail.storyId
+      pruneLobbyCharacters(detail.members)
       members.value = detail.members
       ownerId.value = detail.ownerId
       // 资格自检也适用于 REST 全量（room_meta 之外的路径：入房即不在成员列表 → 被移出）

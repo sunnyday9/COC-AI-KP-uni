@@ -22,7 +22,7 @@ import {
 import { summarizeToolResult, toOpenAiToolCall, truncateToolResult } from '../../../server/src/services/kpTurnWireShape.js'
 import { processToolCalls } from '../../../server/src/rule-engine/orchestrator.js'
 import { buildToolContext } from '../../../server/src/rule-engine/toolContextFactory.js'
-import { createCharacterMutatorFactory } from '../../../server/src/rule-engine/characterMutators.js'
+import { createCharacterMutatorFactory, resolveToolCharacter } from '../../../server/src/rule-engine/characterMutators.js'
 import { callTurn, type EvalEndpoint } from '../../eval/lib/client.js'
 import type { KpWireMessage } from '../../eval/lib/request.js'
 import {
@@ -70,9 +70,9 @@ export function buildSlimTurnMessages(skeleton: DistillSkeleton): KpWireMessage[
   return pruneForSeqCap(injectCharacterRoster(base, skeleton.characters) as KpWireMessage[])
 }
 
-function makeMutatorFactory(characters: Record<string, COCCharacterSheet>, activeCharacterId: string | null, worldDeltas: WorldDeltas) {
+function makeMutatorFactory(characters: Record<string, COCCharacterSheet>, worldDeltas: WorldDeltas) {
   return createCharacterMutatorFactory({
-    resolveSheet: (id) => (id && characters[id] ? characters[id] : (activeCharacterId ? characters[activeCharacterId] : null)) ?? null,
+    resolveSheet: (id) => id ? characters[id] ?? null : null,
     transitionToScene: (sceneName) => {
       worldDeltas.sceneChanged = sceneName
     },
@@ -88,9 +88,8 @@ function makeMutatorFactory(characters: Record<string, COCCharacterSheet>, activ
 /** 重放一个骨架：教师循环 + rule-engine 执行 + wire 组装。任何端点异常向上抛（调用方记账）。 */
 export async function replaySkeleton(ep: EvalEndpoint, skeleton: DistillSkeleton): Promise<ReplayedTurn> {
   const characters = skeleton.characters
-  const allowedCharacterIds = new Set(Object.keys(characters))
   const worldDeltas: WorldDeltas = { cluesAdded: [] }
-  const mutatorFactory = makeMutatorFactory(characters, skeleton.activeCharacterId, worldDeltas)
+  const mutatorFactory = makeMutatorFactory(characters, worldDeltas)
 
   let msgs: KpWireMessage[] = buildSlimTurnMessages(skeleton)
   const iterations: ReplayedTurn['iterations'] = []
@@ -110,30 +109,10 @@ export async function replaySkeleton(ep: EvalEndpoint, skeleton: DistillSkeleton
     if (iterContent.trim()) fullParts.push(iterContent.trim())
     if (r.toolCalls.length === 0) break
 
-    const executed: { role: 'tool'; tool_call_id: string; content: string }[] = []
-    for (const tc of r.toolCalls) {
-      // D5 归属校验：args.characterId 必须在小队内，否则回退行动者（与线上同语义）
-      let targetId = skeleton.activeCharacterId
-      try {
-        const args = JSON.parse(tc.arguments || '{}') as { characterId?: unknown }
-        if (typeof args.characterId === 'string' && characters[args.characterId]) {
-          if (allowedCharacterIds.has(args.characterId)) targetId = args.characterId
-        }
-      } catch {
-        /* 参数解析失败 → 行动者（filter 侧另判 bad_args） */
-      }
-      const m = mutatorFactory(targetId)
-      const ctx = buildToolContext({
-        characterSheet: targetId ? characters[targetId] ?? null : null,
-        ...m,
-        generateId,
-      })
-      const { toolResults } = processToolCalls(
-        [{ id: tc.id, name: tc.name, arguments: tc.arguments }],
-        ctx,
-      )
-      executed.push(...toolResults)
-    }
+    const { toolResults: executed } = processToolCalls(r.toolCalls, (name, args) => {
+      const { characterId, characterSheet } = resolveToolCharacter(skeleton, name, args)
+      return buildToolContext({ ...mutatorFactory(characterId), characterSheet, generateId })
+    })
 
     const wireToolMessages = executed.map((tr) => ({
       ...tr,

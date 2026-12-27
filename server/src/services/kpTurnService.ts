@@ -14,11 +14,11 @@ import { isKpChunkStreamEnabled, SHARED_ROOMS_ENABLED } from '../config.js'
 import { KeeperPressureError, type KeeperExecution } from './kpAdmission.js'
 import { getAiConfig, getSharedAiConfig } from './settingsService.js'
 import { processToolCalls } from '../rule-engine/orchestrator.js'
+import { resolveToolCharacter } from '../rule-engine/characterMutators.js'
 import { buildToolContext } from '../rule-engine/toolContextFactory.js'
 import { COC_KP_TOOLS } from '../../../shared/tools/cocTools.js'
 import { STORY_LOOKUP_TOOLS, STORY_LOOKUP_TOOL_NAMES } from '../../../shared/tools/storyLookupTools.js'
 import type { InvokeLLM, KpMessage, KpToolCall } from '../agent/kpGraph.js'
-import type { ToolCall } from '../rule-engine/types.js'
 import type { COCCharacterSheet } from '../../../shared/types/character.js'
 import type { Message } from '../../../shared/types/game.js'
 import { logger } from '../utils/logging.js'
@@ -338,6 +338,31 @@ export async function runKpTurn(
     ending?: { outcome: string; title: string; summary: string; epilogueOptions?: string[]; keyFacts?: string[]; keyTurnIds?: string[] }
   } = { cluesAdded: [] }
   const generateId = (): string => `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
+  const contextForTool = (name: string, args: Record<string, unknown>) => {
+    const { characterId, characterSheet } = resolveToolCharacter(turn, name, args)
+    const mutators = turn.mutatorFactory(characterId)
+    return buildToolContext({
+      ...mutators,
+      characterSheet,
+      generateId,
+      addClue: (description, clueId) => {
+        worldDeltas.cluesAdded.push({ description, clueId })
+        if (clueId && !obtainedClueIds.includes(clueId)) obtainedClueIds.push(clueId)
+        mutators.addClue(description, clueId)
+      },
+      transitionToScene: (sceneName) => {
+        worldDeltas.sceneChanged = sceneName
+        mutators.transitionToScene(sceneName)
+      },
+      endGame: (ending) => {
+        mutators.endGame(ending)
+        worldDeltas.ending = ending
+      },
+      resolveNarrativeToolCall: scriptContext && resolveStoryToolCall
+        ? (toolName, params) => resolveStoryToolCall!(toolName, params, scriptContext!, obtainedClueIds, currentSceneName)
+        : undefined,
+    })
+  }
   let ownerChangeHandled = false
   const recoverForOwnerChange = (): void => {
     if (ownerChangeHandled) return
@@ -387,10 +412,6 @@ export async function runKpTurn(
     if (iterFinal.trim()) {
       fullContent = base ? base + '\n\n' + iterFinal : iterFinal
     }
-    // 服务端执行工具：结果注入消息（摘要 + 截断），角色卡变更通过 mutators 应用。
-    // 多人模式（D5）：每个 toolCall 按 args.characterId 选择角色卡（缺省 → 当前行动者）；
-    // characterId 不存在于角色组 → 回退行动者（归属校验）。逐调用构造上下文，
-    // 使同批工具可作用于多个角色卡。
     const toolCalls = ((r?.toolCalls ?? []) as KpToolCall[]).filter(
       (call) => !hasStructuredTerminalMetadata || call.name !== 'end_game',
     )
@@ -434,46 +455,7 @@ export async function runKpTurn(
         }
         continue
       }
-      let targetId = turn.activeCharacterId
-      try {
-        const args = JSON.parse(tc.arguments || '{}') as { characterId?: unknown }
-        if (typeof args.characterId === 'string' && args.characterId && turn.characters && turn.characters[args.characterId]) {
-          // 归属校验（D5）：显式 characterId 必须在本回合行动者可用的角色集内，
-          // 否则回退行动者（防跨角色篡改他人角色卡）
-          if (!turn.allowedCharacterIds || turn.allowedCharacterIds.has(args.characterId)) {
-            targetId = args.characterId
-          }
-        }
-      } catch { /* 参数解析失败 → 行动者 */ }
-      const targetSheet = (targetId && turn.characters ? turn.characters[targetId] : null) ?? null
-      const m = turn.mutatorFactory(targetId)
-      // 评审候选 1 / Q4：worldDeltas 收集统一在内层——对工厂产出同样生效
-      //（房间路径的 end 帧 worldDeltas 从恒空变为有值；房间客户端走 state_patch，不受影响）
-      const ctxMutators: TurnCharacterMutators = {
-        ...m,
-        addClue: (description, clueId) => {
-          worldDeltas.cluesAdded.push({ description, clueId })
-          if (clueId && !obtainedClueIds.includes(clueId)) obtainedClueIds.push(clueId)
-          m.addClue(description, clueId)
-        },
-        transitionToScene: (sceneName) => {
-          worldDeltas.sceneChanged = sceneName
-          m.transitionToScene(sceneName)
-        },
-        endGame: (ending) => {
-          m.endGame(ending)
-          worldDeltas.ending = ending
-        },
-      }
-      const ctx = buildToolContext({
-        characterSheet: targetSheet,
-        ...ctxMutators,
-        generateId,
-        resolveNarrativeToolCall: scriptContext && resolveStoryToolCall
-          ? (toolName, args) => resolveStoryToolCall!(toolName, args, scriptContext!, obtainedClueIds, currentSceneName)
-          : undefined,
-      })
-      const { toolResults: tr, displayMessages: dm } = processToolCalls([tc], ctx, {
+      const { toolResults: tr, displayMessages: dm } = processToolCalls([tc], contextForTool, {
         onToolExecuted: turn.handlers.onToolExecuted,
       })
       results.push(...tr)

@@ -8,7 +8,39 @@
  * 不注入（worldDeltas 由 kpTurnService 收集，随 end 帧回传）。
  */
 import type { COCCharacterSheet } from '../../../shared/types/character.js'
-import type { TurnCharacterMutators } from '../services/kpTurnService.js'
+import { INVESTIGATOR_TOOL_NAMES } from '../../../shared/tools/cocTools.js'
+import type { KpTurnDeps, TurnCharacterMutators } from '../services/kpTurnService.js'
+
+export function isUsableCharacterSheet(sheet: COCCharacterSheet | null): sheet is COCCharacterSheet {
+  return !!sheet?.attributes && typeof sheet.attributes === 'object' &&
+    !!sheet.skills && typeof sheet.skills === 'object' &&
+    Number.isFinite(sheet.derived?.hp) && Number.isFinite(sheet.derived?.mp) && Number.isFinite(sheet.derived?.san)
+}
+
+export function resolveToolCharacter(
+  { characters, activeCharacterId, allowedCharacterIds }: Pick<KpTurnDeps, 'characters' | 'activeCharacterId' | 'allowedCharacterIds'>,
+  name: string,
+  args: Record<string, unknown>,
+) {
+  if (!INVESTIGATOR_TOOL_NAMES.has(name) ||
+      (name === 'melee_attack' && args.investigatorSide === 'none') ||
+      ((name === 'ranged_attack' || name === 'environment_damage') && args.targetIsInvestigator === false)) {
+    return { characterId: null, characterSheet: null }
+  }
+
+  const requested = args.characterId
+  let characterId = activeCharacterId
+  if (requested !== undefined) {
+    if (typeof requested !== 'string' || !requested || !characters || !Object.hasOwn(characters, requested)) {
+      throw new Error('Unknown characterId')
+    }
+    if (!allowedCharacterIds || allowedCharacterIds.has(requested)) characterId = requested
+  }
+  const characterSheet = characterId && characters && Object.hasOwn(characters, characterId)
+    ? characters[characterId] : null
+  if (!isUsableCharacterSheet(characterSheet)) throw new Error('Missing or invalid character sheet')
+  return { characterId, characterSheet }
+}
 
 export type CharacterEnding = {
   outcome: string
@@ -20,7 +52,6 @@ export type CharacterEnding = {
 }
 
 export interface CharacterMutatorDeps {
-  /** 目标角色卡解析（characterId 已由 runKpTurn 归属校验解析；无卡 → 变更跳过）。 */
   resolveSheet: (characterId: string | null) => COCCharacterSheet | null
   /** 变更后通知（房间路径 emit state_patch；单人路径可省略）。 */
   onSheetMutated?: (characterId: string | null, sheet: COCCharacterSheet) => void
@@ -46,7 +77,7 @@ export function createCharacterMutatorFactory(
   return (characterId: string | null): TurnCharacterMutators => {
     const mutate = (fn: (sheet: COCCharacterSheet) => void): void => {
       const sheet = resolveSheet(characterId)
-      if (!sheet) return
+      if (!isUsableCharacterSheet(sheet)) throw new Error('Missing or invalid character sheet')
       fn(sheet)
       onSheetMutated?.(characterId, sheet)
     }
