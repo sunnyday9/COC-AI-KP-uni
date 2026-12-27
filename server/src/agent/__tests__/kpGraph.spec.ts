@@ -193,7 +193,7 @@ describe('server/agent/kpGraph', () => {
 
   it('strips nested simulated damage in narrative output without retrying', async () => {
     const llm = vi.fn<InvokeLLM>().mockResolvedValue({ content: '你受到 3 点（1d6=4）伤害。', toolCalls: [] })
-    const result = await invokeKPAgent([{ role: 'user', content: '我环顾四周' }], llm)
+    const result = await invokeKPAgent([{ role: 'user', content: '我查看四周' }], llm)
     expect(llm).toHaveBeenCalledTimes(1)
     expect(result.content).toBe('你。')
   })

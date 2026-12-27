@@ -14,6 +14,7 @@ export const TEXT_SIMULATION_PATTERNS: RegExp[] = [
 ]
 
 const simulation = new RegExp(TEXT_SIMULATION_PATTERNS.map(pattern => pattern.source).join('|'), 'i')
+const rawSpans = new RegExp(simulation.source, 'gi')
 const rollSuffix = new RegExp('^(?:[ \\t]*/[ \\t]*' + target.source + ')?(?:[ \\t]*' + outcome.source + ')?')
 const wrapped = /\*\*([^*]+)\*\*|（([^（）]+)）|\(([^()]+)\)/
 const spans = new RegExp(wrapped.source + '|' + simulation.source, 'gi')
@@ -22,24 +23,28 @@ export function hasTextSimulation(text: string | null | undefined): boolean {
   return !!text && simulation.test(text)
 }
 
-function stripSimulation(text: string): string {
+function stripSimulation(text: string, unwrap = true): string {
   let cleaned = ''
   let start = 0
-  for (const match of text.matchAll(spans)) {
+  for (const match of text.matchAll(unwrap ? spans : rawSpans)) {
     if (match.index < start) continue
     const [span, bold, wide, narrow] = match
-    const body = bold ?? wide ?? narrow
+    const body = unwrap ? (bold ?? wide ?? narrow) : undefined
     if (body && !hasTextSimulation(body)) continue
     cleaned += text.slice(start, match.index)
     start = match.index + span.length
     if (body) {
-      const rest = stripSimulation(body)
+      const rest = stripAll(body)
       const heading = /^(?:检定|伤害结算)[:：]?$/.test(rest) ||
         (/^[A-Z\u4e00-\u9fff]{1,5}检定[:：]?$/.test(rest) && (target.test(body) || outcome.test(body)))
       if (rest && !(heading && body.trimStart().startsWith(rest))) {
         cleaned += span.replace(body, () => rest)
         continue
       }
+    } else if (cleaned.endsWith('（') && span.split('）').length > span.split('（').length) {
+      cleaned = cleaned.slice(0, -1)
+    } else if (cleaned.endsWith('(') && span.split(')').length > span.split('(').length) {
+      cleaned = cleaned.slice(0, -1)
     }
     start += text.slice(start).match(rollSuffix)?.[0].length ?? 0
     const punctuation = text.slice(start).match(/^[ \t]*[，。！？；,.!?;]/)
@@ -50,9 +55,20 @@ function stripSimulation(text: string): string {
   return (cleaned + text.slice(start)).trim()
 }
 
+function stripAll(text: string): string {
+  let current = text
+  while (hasTextSimulation(current)) {
+    let next = stripSimulation(current, true)
+    if (next.length >= current.length) next = stripSimulation(current, false)
+    if (next.length >= current.length || !next) return next
+    current = next
+  }
+  return current
+}
+
 export function cleanTextSimulation(text: string | null | undefined): string {
   if (!text || !hasTextSimulation(text)) return text ?? ''
-  return stripSimulation(text).replace(/\n{3,}/g, '\n\n') || '…'
+  return stripAll(text).replace(/\n{3,}/g, '\n\n') || '…'
 }
 
 /**
