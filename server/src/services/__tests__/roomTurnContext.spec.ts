@@ -234,7 +234,13 @@ it('reports a pending player turn on solo reconnect and clears it after the repl
   const { roomId } = created
   const room = (await joinRoom(roomId, owner, 'ctx_solo_pending'))!
   await expect.poll(() => room.isIdle()).toBe(true)
-  await room.setTurnWindowMs(60_000)
+  const reply = runKpTurnMock.getMockImplementation()!
+  let release!: () => void
+  const waiting = new Promise<void>(resolve => { release = resolve })
+  runKpTurnMock.mockImplementationOnce(async (...args) => {
+    await waiting
+    return reply(...args)
+  })
   const reconnect = async () => {
     const frames: string[] = []
     const socket = { readyState: 1, bufferedAmount: 0, send: (frame: string) => frames.push(frame) } as unknown as WebSocket
@@ -243,8 +249,13 @@ it('reports a pending player turn on solo reconnect and clears it after the repl
     return JSON.parse(frames[0]!)
   }
   await room.queuePlayerChat(owner, '检查地图', 'pending-map')
-  expect.soft(await reconnect()).toMatchObject({ type: 'room:state', kpTurnPending: true })
-  await room.flushTurn()
+  try {
+    await expect.poll(() => runKpTurnMock.mock.calls.length).toBe(2)
+    expect.soft(await reconnect()).toMatchObject({ type: 'room:state', kpTurnPending: true })
+  } finally {
+    release()
+  }
+  await expect.poll(() => room.isIdle()).toBe(true)
   expect(await reconnect()).toMatchObject({ type: 'room:state', kpTurnPending: false })
 })
 

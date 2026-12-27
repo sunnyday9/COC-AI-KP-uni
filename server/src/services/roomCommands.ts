@@ -7,7 +7,7 @@ import {
 import {
   bindRoomCharacter, deleteRoomAsOwner, endRoom, handleOwnerWsDisconnect, hasRoomCapacity, isRoomMember,
   isWorkerShutdownDraining, joinRoom, joinRoomByInviteCode, kickRoomMember, leaveRoomAsMember, resolveRoomInvite,
-  RoomWorkerBusyError, setMemberReady, setRoomTurnWindow, startRoom, transferOwnership,
+  type RoomSnapshot, RoomWorkerBusyError, setMemberReady, setRoomTurnWindow, startRoom, transferOwnership,
 } from './roomService.js'
 
 const missing = { ok: false, reason: 'not-found', message: 'room not found' } as const
@@ -23,6 +23,12 @@ async function isMemberWhileActive(userId: number, roomId: string): Promise<bool
   const member = await isRoomMember(roomId, userId)
   assertWorkerNotDraining()
   return member
+}
+
+export function isKpTurnPending(snapshot: RoomSnapshot): boolean {
+  return snapshot.phase === 'playing' && !snapshot.kpSetupRequired &&
+    (!snapshot.kpPauseReason || snapshot.kpPauseReason === 'queue_full') &&
+    (snapshot.pendingTurnMessages?.length ?? 0) > 0
 }
 
 const commandHandlers = {
@@ -51,9 +57,7 @@ const commandHandlers = {
     if (!room) return null
     room.assertWorkerOwnsRoom()
     const snapshot = room.snapshot()
-    const kpTurnPending = snapshot.phase === 'playing' && !snapshot.kpSetupRequired &&
-      (!snapshot.kpPauseReason || snapshot.kpPauseReason === 'queue_full') &&
-      (snapshot.pendingTurnMessages?.length ?? 0) > 0
+    const kpTurnPending = isKpTurnPending(snapshot)
     return { snapshot, seq: snapshot.seq, members: room.getMembers(), kpTurnPending }
   },
   async chat(userId: number, roomId: string, content: string, actionId?: string): Promise<RoomActionResult> {
