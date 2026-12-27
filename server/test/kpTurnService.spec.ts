@@ -392,4 +392,38 @@ describe('kpTurnService (MOCK_AI 服务端图内循环)', () => {
     expect(result.toolCalls.map((t) => t.name).slice(0, 2)).toEqual(['scene_list', 'scene_dossier'])
     expect(result.content.length).toBeGreaterThan(0)
   }, GRAPH_LOOP_TIMEOUT_MS)
+
+  it('combat chain reduces HP by 2 deterministically under MOCK_AI=1 even when Math.random returns 0.999', async () => {
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.999)
+    const sheet: COCCharacterSheet = structuredClone(MOCK_SHEET)
+    try {
+      const result = await new Promise<{ toolCalls: { name: string }[]; displayMessages: { content: string }[] }>((resolve, reject) => {
+        void runKpTurn(
+          1,
+          {
+            messages: [
+              { role: 'system', content: '你是守秘人。' },
+              { role: 'user', content: '我发动攻击！' },
+            ],
+            storyContext: null,
+          },
+          {
+            characters: { default: sheet },
+            activeCharacterId: 'default',
+            mutatorFactory: createCharacterMutatorFactory({ resolveSheet: (id) => (id === 'default' ? sheet : null) }),
+            handlers: {
+              onChunk: () => {},
+              onEnd: (r) => resolve({ toolCalls: r.toolCalls, displayMessages: r.displayMessages }),
+              onError: (e) => reject(new Error(e)),
+            },
+          },
+        )
+      })
+      expect(result.toolCalls.map((t) => t.name)).toEqual(['skill_check', 'roll_dice', 'adjust_hp'])
+      expect(result.displayMessages.some((m) => m.content.includes('HP -2'))).toBe(true)
+      expect(sheet.derived.hp).toBe(MOCK_SHEET.derived.hp - 2)
+    } finally {
+      randomSpy.mockRestore()
+    }
+  }, GRAPH_LOOP_TIMEOUT_MS)
 })

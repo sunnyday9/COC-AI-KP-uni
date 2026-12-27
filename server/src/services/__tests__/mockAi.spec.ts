@@ -146,6 +146,24 @@ describe('MOCK_AI=1 — chatForAgent deterministic script', () => {
     expect(result.toolCalls![0].name).toBe('roll_dice')
   })
 
+  it('continuation: failed combat skill check returns narrative without roll_dice or grant_clue', async () => {
+    stubMockEnv()
+    const result = await chatForAgent(999, {
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: '我发起攻击！' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'miss', function: { name: 'skill_check', arguments: '{}' } }] },
+        {
+          role: 'tool',
+          tool_call_id: 'miss',
+          content: JSON.stringify({ roll: 94, threshold: 60, skillName: '格斗', skillValue: 60, difficulty: 'regular', result: 'failure', success: false }),
+        },
+      ],
+    })
+    expect(result.toolCalls ?? []).toEqual([])
+    expect(result.content).toBeTruthy()
+  })
+
   it('continuation: combat damage roll → adjust_hp (-2)', async () => {
     stubMockEnv()
     const result = await chatForAgent(999, {

@@ -5,6 +5,7 @@
  */
 import type { NarrativeToolResolution, ToolHandlerContext } from './types.js'
 import type { COCCharacterSheet } from '../../../shared/types/character.js'
+import { isMockAiMode } from '../config.js'
 import { parseDiceSpec, rollD } from '../../../shared/coc/diceService.js'
 import { getSkillName } from '../../../shared/coc/coc7.js'
 import {
@@ -38,12 +39,17 @@ export interface ToolContextDeps {
   generateId(): string
 }
 
+function drawD(sides: number): number {
+  if (isMockAiMode()) return Math.max(1, Math.min(sides, Math.ceil(sides / 4)))
+  return rollD(sides)
+}
+
 function parseDiceExpr(expr: string): number {
   const s = String(expr).trim()
   const spec = parseDiceSpec(s)
   if (spec) {
     let total = 0
-    for (let i = 0; i < spec.count; i++) total += rollD(spec.sides)
+    for (let i = 0; i < spec.count; i++) total += drawD(spec.sides)
     return Math.max(0, total + spec.modifier)
   }
   return Math.max(0, Math.floor(Number(s)) || 0)
@@ -64,14 +70,14 @@ function d100Value(tens: number, ones: number): number {
 }
 
 function rollD100WithModifiers(bonusDice: number, penaltyDice: number): number {
-  const base = rollD(100)
+  const base = drawD(100)
   const net = Math.max(-2, Math.min(2, (bonusDice || 0) - (penaltyDice || 0)))
   if (net === 0) return base
   const ones = base === 100 ? 0 : base % 10
   if (net > 0) {
     let best = base
     for (let i = 0; i < net; i++) {
-      const r = rollD(10)
+      const r = drawD(10)
       const t = r === 10 ? 0 : r
       const candidate = d100Value(t, ones)
       if (candidate < best) best = candidate
@@ -80,7 +86,7 @@ function rollD100WithModifiers(bonusDice: number, penaltyDice: number): number {
   } else {
     let worst = base
     for (let i = 0; i < -net; i++) {
-      const r = rollD(10)
+      const r = drawD(10)
       const t = r === 10 ? 0 : r
       const candidate = d100Value(t, ones)
       if (candidate > worst) worst = candidate
@@ -97,7 +103,7 @@ export function buildToolContext(deps: ToolContextDeps): ToolHandlerContext {
   return {
     characterSheet: deps.characterSheet,
     getSkillName,
-    rollD,
+    rollD: drawD,
     parseDiceExpr,
     rollD100WithModifiers,
     rollDamageBonus,
