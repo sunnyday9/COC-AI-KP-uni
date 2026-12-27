@@ -1,30 +1,10 @@
-/**
- * OpenAI Responses 适配器（/v1/responses）— 新增（T3 #10，ADR-0003）。
- * 用 openai SDK `client.responses.create`。
- *
- * 协议私有转换：
- *  - system 消息 → `instructions` 字段（responses 无 role:system 消息）
- *  - 工具扁平化：chat 嵌套 {type, function:{...}} → responses 扁平
- *    {type:'function', name, description, parameters}
- *  - maxTokens → `max_output_tokens`（responses 字段名不同）
- *  - 非流式：output 里 message.content[].text 拼接文本；function_call 项
- *    直接拿完整 arguments
- *  - 流式：消费 raw stream（SDK Stream<ResponseStreamEvent>）——
- *    `response.output_text.delta` 累积 content/chunks；function_call 在
- *    `response.output_item.done` 拿到完整 arguments（Q8-A：不做流式
- *    arguments delta 拼装，KP 无中间消费方）
- *
- * 注意：responses 的 assistant 工具调用在下一轮以
- * {type:'function_call_output', call_id, output} 形式回传（input 数组携带），
- * 本适配器单次往返语义下由调用方（kpAgentService 循环）负责携带。
- */
 import OpenAI from 'openai'
 import type { AIProviderConfig } from '../../../../shared/constants/providers.js'
 import type { ChatMessage, ChatTool, LLMCallParams, LLMResult, ToolCallResult } from './types.js'
 import { resolveOpencodeSessionHeader } from './opencodeSession.js'
+import { normalizeJsonArgs, pairToolBatch, toolCallId } from './toolCalls.js'
 import { safeOutboundFetch } from '../../utils/safeOutboundFetch.js'
 
-/** chat 嵌套工具 → responses 扁平工具 */
 function toResponsesTools(tools?: ChatTool[]): unknown[] | undefined {
   if (!tools?.length) return undefined
   const out: unknown[] = []
@@ -41,22 +21,20 @@ function toResponsesTools(tools?: ChatTool[]): unknown[] | undefined {
   return out.length > 0 ? out : undefined
 }
 
-/** OpenAI 风格消息 → responses input items（system 抽到 instructions） */
 function toResponsesInput(messages: ChatMessage[]): { input: unknown[]; instructions?: string } {
   const system: string[] = []
-  const input: unknown[] = []
-
+  const nonSystem: ChatMessage[] = []
   for (const m of messages) {
-    if (m.role === 'system') {
-      system.push(m.content || '')
-      continue
-    }
+    if (m.role === 'system') system.push(m.content || '')
+    else nonSystem.push(m)
+  }
+
+  const input: unknown[] = []
+  for (let i = 0; i < nonSystem.length; i++) {
+    const m = nonSystem[i]
     if (m.role === 'user') {
       input.push({ role: 'user', content: m.content || '' })
     } else if (m.role === 'assistant') {
-      // responses input 不接受裸 {role:'assistant'} 消息（合法 role 仅
-      // user/system/developer）；assistant 历史必须以 ResponseOutputMessage
-      // 形态（type:'message', role:'assistant'）或 function_call item 携带。
       if (m.content) {
         input.push({
           type: 'message',
@@ -64,20 +42,33 @@ function toResponsesInput(messages: ChatMessage[]): { input: unknown[]; instruct
           content: [{ type: 'output_text', text: m.content }],
         })
       }
-      // 上一轮 assistant 发起的工具调用 → function_call items（后续 tool
-      // 结果以 function_call_output 配对，顺序保证 call_id 先于 output）
-      for (const tc of m.tool_calls ?? []) {
-        input.push({
-          type: 'function_call',
-          call_id: tc.id || `fc_${input.length}`,
-          name: tc.function?.name ?? '',
-          arguments: typeof tc.function?.arguments === 'string' ? tc.function.arguments : JSON.stringify(tc.function?.arguments ?? {}),
-        })
+      const calls = m.tool_calls ?? []
+      if (calls.length > 0) {
+        const toolMsgs: ChatMessage[] = []
+        while (i + 1 < nonSystem.length && nonSystem[i + 1].role === 'tool') {
+          toolMsgs.push(nonSystem[++i])
+        }
+        const { resolved, results } = pairToolBatch(calls, toolMsgs)
+        for (let j = 0; j < calls.length; j++) {
+          input.push({
+            type: 'function_call',
+            call_id: resolved[j].id,
+            name: resolved[j].name,
+            arguments: normalizeJsonArgs(calls[j].function?.arguments),
+          })
+        }
+        for (let j = 0; j < toolMsgs.length; j++) {
+          input.push({
+            type: 'function_call_output',
+            call_id: results[j].id,
+            output: typeof toolMsgs[j].content === 'string' ? toolMsgs[j].content : JSON.stringify(toolMsgs[j].content ?? ''),
+          })
+        }
       }
     } else if (m.role === 'tool') {
       input.push({
         type: 'function_call_output',
-        call_id: m.tool_call_id || '',
+        call_id: toolCallId(m.tool_call_id),
         output: typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? ''),
       })
     }
@@ -138,7 +129,6 @@ export async function openaiResponsesAdapter(
     const chunks: string[] = []
     let fullText = ''
     const toolCalls: ToolCallResult[] = []
-    // stream 返回的是 SDK Stream（AsyncIterable<ResponseStreamEvent>）
     for await (const evt of res as AsyncIterable<{
       type?: string
       delta?: string
@@ -149,12 +139,11 @@ export async function openaiResponsesAdapter(
         chunks.push(evt.delta)
         if (onChunk) onChunk(evt.delta)
       }
-      // function_call 完成事件（output_item.done）携带完整 arguments
       if (evt.type === 'response.output_item.done' && evt.item?.type === 'function_call') {
         toolCalls.push({
-          id: evt.item.call_id || '',
+          id: toolCallId(evt.item.call_id),
           name: evt.item.name || '',
-          arguments: evt.item.arguments ?? '{}',
+          arguments: normalizeJsonArgs(evt.item.arguments),
         })
       }
     }
@@ -166,7 +155,6 @@ export async function openaiResponsesAdapter(
     }
   }
 
-  // 非流式
   const output = (res as { output?: { type?: string; content?: { type?: string; text?: string }[]; name?: string; arguments?: string; call_id?: string }[] }).output ?? []
   let text = ''
   const toolCalls: ToolCallResult[] = []
@@ -178,9 +166,9 @@ export async function openaiResponsesAdapter(
     }
     if (item.type === 'function_call') {
       toolCalls.push({
-        id: item.call_id ?? `fc_${toolCalls.length}`,
+        id: toolCallId(item.call_id),
         name: item.name ?? '',
-        arguments: item.arguments ?? '{}',
+        arguments: normalizeJsonArgs(item.arguments),
       })
     }
   }
