@@ -316,7 +316,18 @@ describe('kpTurnService (MOCK_AI 服务端图内循环)', () => {
     { userText: '我没有破坏仪式', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我破坏仪式没成功', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏了仪式，但是没有成功', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，但是并没有成功', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，但是并未成功', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，但是尚未成功', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，但是还没有成功', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，但是仍失败了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏了仪式，但是失败了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，然而失败了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，然而并未成功', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，然后失败了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，失败了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式。但是失败了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，接着在漫长而黑暗的走廊里拼尽全力地奔跑，但是失败了。', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏了仪式，可是未遂', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我没有成功逃离地底', ending: { name: '逃生结局', condition: '成功逃离地底', outcome: '调查员逃出生天。' } },
     { userText: '我无法成功逃离地底', ending: { name: '逃生结局', condition: '成功逃离地底', outcome: '调查员逃出生天。' } },
@@ -328,8 +339,15 @@ describe('kpTurnService (MOCK_AI 服务端图内循环)', () => {
     expect(result.worldDeltas.ending).toBeUndefined()
   }, GRAPH_LOOP_TIMEOUT_MS)
 
-  it('C-8: 非转折分句含否定词不阻止已完成结构化终局', async () => {
-    const result = await runTurnWithTerminalEndings('我们破坏了仪式，接下来寻找没有线索的门。', [
+  it.each([
+    '我们破坏了仪式，接下来寻找没有线索的门。',
+    '我们破坏了仪式，没有失败',
+    '我们破坏了仪式，队友失败了',
+    '我们破坏了仪式，随后他失败了',
+    '我们破坏了仪式，但是队友没有失败',
+    '我们破坏了仪式后发现没有线索',
+  ])('C-8: 非否定完成后的分句不阻止结构化终局：%s', async (userText) => {
+    const result = await runTurnWithTerminalEndings(userText, [
       { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' },
     ])
     expect(result.worldDeltas.ending).toMatchObject({ outcome: 'victory', title: '仪式被阻止' })

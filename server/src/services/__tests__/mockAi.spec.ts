@@ -253,6 +253,9 @@ describe('MOCK_AI=1 — chatForAgent deterministic script', () => {
       if (c.name === 'medicine' || c.name === 'first_aid') {
         expect('success' in parsed && typeof parsed.success === 'boolean').toBe(true)
       }
+      if (c.name === 'melee_attack') {
+        expect(parsed).toMatchObject({ sideAName: '调查员格斗', sideBName: 'NPC闪避', investigatorSide: 'A' })
+      }
     }
     expect(calls.map((c) => c.name)).toEqual([
       'melee_attack', 'ranged_attack', 'first_aid', 'medicine',
