@@ -194,6 +194,33 @@ describe('KP intent and combat plans', () => {
     expect(extractSanStateFromHistory(resetErr)).toEqual({ currentSan: 60, totalSanLost: 6 })
   })
 
+  it('does not treat a social opposed_check win as combat damage', async () => {
+    const graph = createKPGraph(async () => '他被你的话打动了。')
+    const opposed: KpMessage[] = [
+      { role: 'assistant', content: '', tool_calls: [{ id: 'opp', function: { name: 'opposed_check', arguments: '{"sideAName":"说服","sideBName":"拳击手"}' } }] },
+      { role: 'tool', tool_call_id: 'opp', content: '{"winner":"A","bothFailed":false}' },
+    ]
+    const first = await graph.invoke({ messages: [user('我试图说服他'), ...opposed] })
+    expect(first.requiredTools).toEqual([])
+    const afterRoll = await graph.invoke({ messages: [user('我试图说服他'), ...opposed, ...reply('roll_dice', { roll: 4, sides: 6 })] })
+    expect(afterRoll.requiredTools).toEqual([])
+  })
+
+  it.each([
+    ['我一拳砸向他', { sideAName: '调查员格斗', sideBName: 'NPC闪避' }],
+    ['我攻击他', { sideAName: '甲', sideBName: '敌' }],
+  ])('continues combat opposed_check win for %s', async (text, args) => {
+    const graph = createKPGraph(async () => '拳锋撞上了对方。')
+    const opposed: KpMessage[] = [
+      { role: 'assistant', content: '', tool_calls: [{ id: 'opp', function: { name: 'opposed_check', arguments: JSON.stringify(args) } }] },
+      { role: 'tool', tool_call_id: 'opp', content: '{"winner":"A","bothFailed":false}' },
+    ]
+    const first = await graph.invoke({ messages: [user(text), ...opposed] })
+    expect(first.requiredTools).toEqual(['roll_dice'])
+    const afterRoll = await graph.invoke({ messages: [user(text), ...opposed, ...reply('roll_dice', { roll: 4, sides: 6 })] })
+    expect(afterRoll.requiredTools).toEqual(['adjust_hp'])
+  })
+
   it('keeps an already resolved attack from turning an unrelated roll into more damage', async () => {
     const graph = createKPGraph(async () => '尘埃落定。')
     const result = await graph.invoke({ messages: [

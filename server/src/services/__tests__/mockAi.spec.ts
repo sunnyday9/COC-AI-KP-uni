@@ -175,6 +175,20 @@ describe('MOCK_AI=1 — chatForAgent deterministic script', () => {
     expect(result.toolCalls ?? []).toEqual([])
   })
 
+  it('does not deduct HP for a roll after a social opposed_check win', async () => {
+    stubMockEnv()
+    const result = await chatForAgent(999, {
+      messages: [
+        { role: 'user', content: '我试图说服他' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'opp', function: { name: 'opposed_check', arguments: '{"sideAName":"说服","sideBName":"NPC"}' } }] },
+        { role: 'tool', tool_call_id: 'opp', content: '{"winner":"A","bothFailed":false}' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', function: { name: 'roll_dice', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'tc1', content: '{"roll":4,"sides":6}' },
+      ],
+    })
+    expect(result.toolCalls ?? []).toEqual([])
+  })
+
   it('does not deduct HP for a roll after an already resolved ranged_attack', async () => {
     stubMockEnv()
     const result = await chatForAgent(999, {
