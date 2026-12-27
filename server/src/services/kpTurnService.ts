@@ -388,6 +388,10 @@ export async function runKpTurn(
         userId,
         await getSharedGraph(invokeLLM, userId, isKpChunkStreamEnabled()),
         (name, args) => resolveToolCharacter(turn, name, args).characterId,
+        (id) => {
+          const sheet = turn.characters?.[id]
+          return sheet && { sanAfter: sheet.derived.san, dailySanLoss: sheet.dailySanLoss ?? 0, intValue: sheet.attributes.int }
+        },
       )
     } catch (err) {
       if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {

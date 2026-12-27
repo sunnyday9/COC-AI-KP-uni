@@ -1,10 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import request from 'supertest'
 import { createApp } from '../../app.js'
 import { register } from '../authService.js'
 import { saveSettings } from '../settingsService.js'
 import { invokeKp, invokeKpStream } from '../kpAgentService.js'
-import { chatForAgent } from '../aiService.js'
+import { chatForAgent, type ToolCallResult } from '../aiService.js'
 import { runKpTurn, type KpTurnHandlers } from '../kpTurnService.js'
 import { createCharacterMutatorFactory } from '../../rule-engine/characterMutators.js'
 import type { COCCharacterSheet } from '../../../../shared/types/character.js'
@@ -81,15 +81,16 @@ beforeEach(() => {
   state.failGenerate = false
 })
 
+const sheet = (playerName: string): COCCharacterSheet => ({
+  playerName, occupationId: 'doctor', occupationName: '医生',
+  attributes: { str: 50, con: 50, siz: 50, dex: 50, app: 50, int: 50, pow: 60, edu: 50, luck: 50 },
+  skills: {}, occupationSkillKeys: [], personalInterestKeys: [],
+  derived: { hp: 10, hpMax: 10, mp: 12, mpMax: 12, san: 60, sanMax: 99 },
+})
+
 describe('runKpTurn force-tools recovery', () => {
   it('applies HP and SAN once per investigator and keeps independent checks', async () => {
     const userId = await createUser('kp_recovery')
-    const sheet = (playerName: string): COCCharacterSheet => ({
-      playerName, occupationId: 'doctor', occupationName: '医生',
-      attributes: { str: 50, con: 50, siz: 50, dex: 50, app: 50, int: 50, pow: 60, edu: 50, luck: 50 },
-      skills: {}, occupationSkillKeys: [], personalInterestKeys: [],
-      derived: { hp: 10, hpMax: 10, mp: 12, mpMax: 12, san: 60, sanMax: 99 },
-    })
     const characters: Record<string, COCCharacterSheet> = { a: sheet('甲'), b: sheet('乙'), c: sheet('丙') }
     const check = { name: 'skill_check', arguments: '{"characterId":"a","skillName":"侦查","skillValue":50,"difficulty":"regular"}' }
     const chat = vi.mocked(chatForAgent).mockClear()
@@ -126,6 +127,79 @@ describe('runKpTurn force-tools recovery', () => {
     const end = onEnd.mock.calls[0][0]
     expect(end.content).toBe('房门震动。\n\n脚步声停了。')
     expect(new Set(end.toolCalls.map(call => call.id)).size).toBe(6)
+  }, REAL_GRAPH_TIMEOUT_MS)
+})
+
+describe('runKpTurn routing with real tool execution', () => {
+  let userId: number
+  beforeAll(async () => { userId = await createUser('kp_routing') })
+  const call = (name: string, args: object, id = 'tc_0'): ToolCallResult => ({ id, name, arguments: JSON.stringify(args) })
+
+  async function play(text: string, characters: Record<string, COCCharacterSheet>, turns: { content: string; toolCalls?: ToolCallResult[] }[]) {
+    const chat = vi.mocked(chatForAgent).mockClear()
+    const onEnd = vi.fn<KpTurnHandlers['onEnd']>()
+    const onToolExecuted = vi.fn<NonNullable<KpTurnHandlers['onToolExecuted']>>()
+    const onError = vi.fn()
+    let step = 0
+    await chat.withImplementation(async () => turns[step++] ?? { content: '多余请求' }, async () => {
+      await runKpTurn(userId, { messages: [{ role: 'user', content: text }] }, {
+        characters, activeCharacterId: 'a', allowedCharacterIds: new Set(Object.keys(characters)),
+        mutatorFactory: createCharacterMutatorFactory({ resolveSheet: id => id ? characters[id] : null }),
+        handlers: { onChunk: vi.fn(), onToolExecuted, onEnd, onError },
+      })
+    })
+    expect(onError).not.toHaveBeenCalled()
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(chat).toHaveBeenCalledTimes(turns.length)
+    const end = onEnd.mock.calls[0][0]
+    expect(onToolExecuted.mock.calls.map(([e]) => e.name)).toEqual(end.toolCalls.map(c => c.name))
+    return { chat, end }
+  }
+
+  it.each([[25, 0, 5], [33, 7, 1]])('continues SAN %i, prior daily loss %i and new loss %i on the affected sheet once', async (san, daily, loss) => {
+    const a = sheet('甲')
+    const b = sheet('乙')
+    b.derived.san = san
+    b.dailySanLoss = daily
+    const { chat, end } = await play('目睹诡异的神像', { a, b }, [
+      { content: '', toolCalls: [call('san_check', { characterId: 'b', currentSan: san, successLoss: String(loss), failureLoss: String(loss) })] },
+      { content: 'd100: 42 视野扭曲了。' },
+      { content: '', toolCalls: [call('trigger_insanity', { characterId: 'b', sanLost: loss, intValue: 50 })] },
+      { content: '同伴扶住了你。' },
+    ])
+    expect(chat.mock.calls[2][1].messages.at(-1)?.content).toContain('以下工具: trigger_insanity。')
+    expect(end.toolCalls.map(c => c.name)).toEqual(['san_check', 'trigger_insanity'])
+    expect(end.content).toBe('视野扭曲了。\n\n同伴扶住了你。')
+    expect(b).toMatchObject({ derived: { san: san - loss }, dailySanLoss: daily + loss, insanityState: 'indefinite' })
+    expect(a).toEqual(sheet('甲'))
+  }, REAL_GRAPH_TIMEOUT_MS)
+
+  it('requests only the missing investigator when both checks need insanity resolution', async () => {
+    const a = sheet('甲')
+    const b = sheet('乙')
+    const loss = { currentSan: 60, successLoss: '12', failureLoss: '12' }
+    const trigger = { sanLost: 12, intValue: 50 }
+    const { chat, end } = await play('目睹恐怖的仪式', { a, b }, [
+      { content: '', toolCalls: [call('san_check', loss), call('san_check', { ...loss, characterId: 'b' }, 'tc_1')] },
+      { content: '', toolCalls: [call('trigger_insanity', trigger)] },
+      { content: '', toolCalls: [call('trigger_insanity', { ...trigger, characterId: 'b' })] },
+      { content: '你们听见相同的低语。' },
+    ])
+    expect(chat.mock.calls[2][1].messages[0].content).toContain('"characterId":"b"')
+    expect(end.toolCalls.map(c => c.name)).toEqual(['san_check', 'san_check', 'trigger_insanity', 'trigger_insanity'])
+    expect(end.content).toBe('你们听见相同的低语。')
+    for (const c of [a, b]) expect(c).toMatchObject({ derived: { san: 48 }, dailySanLoss: 12, insanityState: 'indefinite' })
+  })
+
+  it('keeps random table rolls out of HP settlement', async () => {
+    const a = sheet('甲')
+    const { end } = await play('查看随机事件表', { a }, [
+      { content: '', toolCalls: [call('roll_dice', { sides: 6 })] },
+      { content: '雨声渐弱。' },
+    ])
+    expect(end.content).toBe('雨声渐弱。')
+    expect(end.toolCalls.map(c => c.name)).toEqual(['roll_dice'])
+    expect(a.derived.hp).toBe(10)
   }, REAL_GRAPH_TIMEOUT_MS)
 })
 

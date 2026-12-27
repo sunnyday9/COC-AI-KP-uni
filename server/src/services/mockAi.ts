@@ -29,6 +29,7 @@
 import type { ChatBody, ChatMessage, ChatResult, ToolCallResult } from './aiService.js'
 import type { ModelOption } from '../../../shared/constants/providers.js'
 import { classifyIntentByRules, COMBAT_SKILLS } from '../agent/kpIntent.js'
+import { combatFollowUps } from '../agent/kpToolHistory.js'
 
 /* ═══════════════════ Constants ═══════════════════ */
 
@@ -123,11 +124,6 @@ function mockForceTools(messages: ChatMessage[]): { content: string; toolCalls: 
   return { content: '', toolCalls }
 }
 
-/**
- * Tool-continuation generate call: decide the next tool from the previous
- * tool result (mirrors kpGraph.analyzeToolContinuation's follow-up logic so
- * the real graph accepts the mock output).
- */
 function mockContinuation(messages: ChatMessage[]): { content: string; toolCalls?: ToolCallResult[] } {
   const last = messages[messages.length - 1]
   if (last?.role !== 'tool') return { content: MOCK_NARRATIVE }
@@ -150,7 +146,7 @@ function mockContinuation(messages: ChatMessage[]): { content: string; toolCalls
       return { content: '', toolCalls: [makeToolCall('roll_dice', TOOL_ARGS.roll_dice ?? { sides: 6 }, 0)] }
     }
     if (typeof parsed.roll === 'number' && typeof parsed.sides === 'number' && !skillName && parsed.currentSan === undefined) {
-      // roll_dice result → deduct HP
+      if (!combatFollowUps(messages).includes('adjust_hp')) return { content: MOCK_NARRATIVE }
       return { content: '', toolCalls: [makeToolCall('adjust_hp', TOOL_ARGS.adjust_hp ?? { delta: -2 }, 0)] }
     }
     if (skillName) {

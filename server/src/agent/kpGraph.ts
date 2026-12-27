@@ -34,7 +34,10 @@ import {
   loadScriptContext,
   sceneUnlocked,
 } from './scriptContext.js'
-import { classifyIntentByRules, COMBAT_SKILLS } from './kpIntent.js'
+import { classifyIntentByRules } from './kpIntent.js'
+import { combatFollowUps, pendingInsanity, type InsanityCheck, type ReadSanity, type ResolveTarget } from './kpToolHistory.js'
+
+export { extractSanStateFromHistory, parseToolResultContent, shouldTriggerInsanity, type SanState } from './kpToolHistory.js'
 import { logger } from '../utils/logging.js'
 
 // Preserve the graph module's public exports for existing callers/tests while
@@ -68,9 +71,8 @@ export type InvokeLLMResult = string | { content?: string; toolCalls?: KpToolCal
 /** The LLM function injected by the caller (kpAgentService builds it). */
 export type InvokeLLM = (msgs: KpMessage[]) => Promise<InvokeLLMResult>
 
-type ResolveTarget = (name: string, args: Record<string, unknown>) => string | null
-
 const KPContext = Annotation.Root({
+  readSanity: Annotation<ReadSanity | undefined>(),
   resolveTarget: Annotation<ResolveTarget | undefined>(),
 })
 
@@ -90,21 +92,8 @@ export interface KpGraphResult {
 /*  State                                                              */
 /* ================================================================== */
 
-/**
- * KPState fields:
- * - messages: LangGraph message array
- * - playerIntent: current classified intent
- * - requiredTools: tools this turn must call
- * - toolPlan: natural-language tool plan
- * - response: assistant narrative text
- * - toolCalls: tools selected by the LLM this turn
- * - retryCount: validation retry counter
- * - validationResult: 'pending' | 'valid' | 'missing_tools' | 'max_retries'
- * - agentType: 'generic' | 'combat' | 'sanity' | 'narrative' | 'resource'
- * - storyContext: optional structured story state injected from Electron/front-end
- * - narrativeStallLevel: simple counter to detect long-term narrative stalling
- */
 const KPState = Annotation.Root({
+  insanityChecks:      Annotation<InsanityCheck[]>({ reducer: (_, r) => r, default: () => [] }),
   messages:            Annotation<KpMessage[]>({ reducer: (_, r: unknown) => (Array.isArray(r) ? r : [r]), default: () => [] }),
   playerIntent:        Annotation<string>({ reducer: (_: unknown, r: string) => r, default: () => 'narrative' }),
   requiredTools:       Annotation<string[]>({ reducer: (_: unknown, r: string[]) => r, default: () => [] }),
@@ -121,6 +110,7 @@ const KPState = Annotation.Root({
 
 /** The typed shape of the graph state (mirrors KPState). */
 export interface KpAgentState {
+  insanityChecks: InsanityCheck[]
   messages: KpMessage[]
   playerIntent: string
   requiredTools: string[]
@@ -189,166 +179,23 @@ function parseIntent(raw: string | null | undefined): string {
   return 'narrative'
 }
 
-/**
- * Rule-first intent classification (perf: skips the classifier LLM call when
- * a deterministic keyword match exists). This is the single source of the
- * intent word table: services/mockAi.ts calls this function so MOCK_AI=1 and
- * the real LLM path agree — do not copy the word faces elsewhere. Falls back
- * to the classifier LLM in analyzeInput when no rule matches.
- */
-/* ================================================================== */
-/*  Text-simulation detection (rules live in shared/tools/kpValidation) */
-/* ================================================================== */
-
-/* ================================================================== */
-/*  Tool-continuation analysis                                         */
-/* ================================================================== */
-
-/**
- * Combat skills whose successful skill_check chains into roll_dice
- * (used by analyzeToolContinuation below). Single source:
- * services/mockAi.ts imports this table for its deterministic
- * tool-continuation script — do not copy the array elsewhere.
- */
-/**
- * Parse the JSON payload out of a tool-result message. The client prepends a
- * `【结果摘要】…` head to tool results (kpSessionService perf A4) before
- * echoing them back, so the JSON body starts at the first `{` — parse from
- * there instead of requiring the whole content to be JSON.
- */
-export function parseToolResultContent(content: string | null | undefined): Record<string, unknown> | null {
-  const s = String(content ?? '').trim()
-  if (!s) return null
-  const jsonStart = s.indexOf('{')
-  const candidate = jsonStart >= 0 ? s.slice(jsonStart) : s
-  try {
-    const v = JSON.parse(candidate) as unknown
-    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
-  } catch {
-    return null
-  }
-}
-
-function analyzeToolContinuation(messages: KpMessage[]): { isContinuation: boolean; followUpTools: string[] } {
-  const toolResults: KpMessage[] = []
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role === 'tool') toolResults.unshift(messages[i])
-    else break
-  }
-  if (toolResults.length === 0) return { isContinuation: false, followUpTools: [] }
-
-  const followUp: string[] = []
-  for (let j = 0; j < toolResults.length; j++) {
-    try {
-      const data = parseToolResultContent(toolResults[j].content)
-      if (!data) continue
-      if (data.success === true && data.skillName) {
-        let isCombat = false
-        for (let k = 0; k < COMBAT_SKILLS.length; k++) {
-          if ((String(data.skillName) || '').indexOf(COMBAT_SKILLS[k]) >= 0) { isCombat = true; break }
-        }
-        if (isCombat) followUp.push('roll_dice')
-      }
-      if (data.roll !== undefined && data.sides !== undefined && !data.skillName && !data.currentSan) {
-        followUp.push('adjust_hp')
-      }
-    } catch {
-      /* ignore parse errors */
-    }
-  }
-  return { isContinuation: true, followUpTools: followUp }
-}
-
-/* ================================================================== */
-/*  SAN state extraction from message history                          */
-/* ================================================================== */
-
-/**
- * Reconstruct the player's current SAN state from the trailing tool results
- * (the client no longer sends a structured storyContext, so the graph reads
- * the san_check results that are already part of the conversation).
- * Returns null when no san_check result exists in the recent history.
- */
-export interface SanState {
-  currentSan: number
-  totalSanLost: number
-}
-
-export function extractSanStateFromHistory(messages: KpMessage[]): SanState | null {
-  let currentSan: number | null = null
-  let totalSanLost = 0
-  // Walk the whole history: SAN is cumulative state, so every san_check
-  // result counts (not just the last turn's chain).
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]
-    if (m.role === 'tool') {
-      try {
-        const data = parseToolResultContent(m.content)
-        if (data && typeof data.currentSan === 'number' && currentSan === null) currentSan = data.currentSan
-        if (data && typeof data.sanLost === 'number') totalSanLost += Math.max(0, data.sanLost)
-      } catch {
-        /* ignore parse errors */
-      }
-    }
-  }
-  if (currentSan === null && totalSanLost === 0) return null
-  return { currentSan: currentSan ?? 99, totalSanLost }
-}
-
-/**
- * Matches the client sanityHandler thresholds: a single loss >= 5 warrants a
- * temporary-insanity INT check; cumulative daily loss >= 1/5 of current SAN
- * warrants indefinite insanity.
- */
-export function shouldTriggerInsanity(state: SanState | null): boolean {
-  if (!state) return false
-  const oneFifth = Math.floor(state.currentSan / 5)
-  return state.totalSanLost >= 5 || (oneFifth > 0 && state.totalSanLost >= oneFifth)
-}
-
-/* ================================================================== */
-/*  Narrative progress analysis                                       */
-/* ================================================================== */
-
-/**
- * Stall detection over the message history.
- *
- * The counter-based approach in the original was broken: each kp:invoke runs
- * a fresh graph instance (stallLevel always starts at 0) and planTools runs
- * BEFORE generate (it can never see the current turn's toolCalls). Counting
- * is therefore derived from the conversation itself — the number of
- * consecutive recent assistant turns that produced no narrative-progress tool.
- *
- * Progress tools are grant_clue / transition_scene only: a lone skill_check
- * does NOT reset the counter, so "searching with checks but never receiving a
- * clue" escalates exactly as REPORT.md recommends (force grant_clue after 2
- * such turns, force transition_scene after 4).
- * Dossier story-lookup tools (scene_list / scene_dossier / lexical_search /
- * verify_original) are also progress: the KP actively verifying story facts
- * is not stalling.
- */
 const STALL_PROGRESS_TOOLS = ['grant_clue', 'transition_scene', 'scene_list', 'scene_dossier', 'lexical_search', 'verify_original']
 
 export function computeStallLevelFromHistory(messages: KpMessage[]): number {
   let stall = 0
+  let hasReply = false
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
+    if (m.role === 'system') break
     if (m.role === 'assistant') {
-      const tcs = Array.isArray(m.tool_calls) ? m.tool_calls : []
-      let hasProgress = false
-      for (let j = 0; j < tcs.length; j++) {
-        const name = tcs[j]?.function?.name
-        if (name && STALL_PROGRESS_TOOLS.indexOf(name) >= 0) { hasProgress = true; break }
-      }
-      if (hasProgress) break
-      stall += 1
-    } else if (m.role === 'system') {
-      break
+      hasReply = true
+      if (!Array.isArray(m.tool_calls)) break
+      if (m.tool_calls.some(tc => STALL_PROGRESS_TOOLS.includes(tc.function?.name ?? ''))) break
+    } else if (m.role === 'user' && hasReply) {
+      if (++stall === 10) break
+      hasReply = false
     }
-    // tool / user / other roles are skipped: tool results belong to the
-    // previous assistant turn, user turns are the current prompt.
   }
-  if (stall > 10) stall = 10
   return stall
 }
 
@@ -357,15 +204,11 @@ export function computeStallLevelFromHistory(messages: KpMessage[]): number {
 /* ================================================================== */
 
 function createAnalyzeNode(invokeLLM: InvokeLLM) {
-  return async function analyzeInput(state: KpAgentState) {
+  return async function analyzeInput(state: KpAgentState, { context }: Runtime<typeof KPContext.State>) {
     const msgs = state.messages || []
-
-    const continuation = analyzeToolContinuation(msgs)
-    if (continuation.isContinuation) {
-      return {
-        playerIntent: 'tool_continuation',
-        retryCount: 0,
-      }
+    const insanityChecks = pendingInsanity(msgs, context?.resolveTarget, context?.readSanity)
+    if (msgs.at(-1)?.role === 'tool') {
+      return { playerIntent: 'tool_continuation', insanityChecks, retryCount: 0 }
     }
 
     let lastUser: KpMessage | null = null
@@ -384,14 +227,12 @@ function createAnalyzeNode(invokeLLM: InvokeLLM) {
       }
     }
 
-    // 2) Recent SAN loss above the insanity threshold → san_encounter intent
-    //    (planTools will force trigger_insanity).
-    const sanState = extractSanStateFromHistory(msgs)
-    if (shouldTriggerInsanity(sanState)) {
+    if (insanityChecks.length) {
       return {
         playerIntent: 'san_encounter',
+        insanityChecks,
         retryCount: 0,
-        _traceEvents: [{ span: 'kp_agent', type: 'intent_classified', data: { intent: 'san_encounter', rawLLMOutput: '', source: 'sanHistory', sanState } }],
+        _traceEvents: [{ span: 'kp_agent', type: 'intent_classified', data: { intent: 'san_encounter', rawLLMOutput: '', source: 'sanHistory' } }],
       }
     }
 
@@ -437,14 +278,7 @@ function createAnalyzeNode(invokeLLM: InvokeLLM) {
 function createRouteByIntentNode() {
   return async function routeByIntent(state: KpAgentState) {
     const intent = state.playerIntent || 'narrative'
-    let agent = 'generic'
-    if (intent === 'combat') agent = 'combat'
-    else if (intent === 'san_encounter') agent = 'sanity'
-    else if (intent === 'investigate' || intent === 'explore' || intent === 'talk_npc' || intent === 'move' || intent === 'tool_continuation' || intent === 'narrative' || intent === 'endgame') {
-      agent = 'narrative'
-    } else if (intent === 'use_item') {
-      agent = 'resource'
-    }
+    const agent = routeByIntentEdge(state)
     return {
       agentType: agent,
       _traceEvents: [{ span: 'kp_agent', type: 'agent_routed', data: { agentType: agent, intent: intent } }],
@@ -459,10 +293,8 @@ function createRouteByIntentNode() {
 const TOOL_PLANS: Record<string, { required: string[]; plan: string }> = {
   combat: {
     required: ['skill_check'],
-    plan: '战斗行动。你必须调用 skill_check 工具进行攻击/防御检定。' +
-      '命中后必须调用 roll_dice 投伤害骰，然后调用 adjust_hp 扣除伤害。' +
-      'NPC 攻击调查员时同样必须完整调用工具链。' +
-      '禁止在文字中编造任何骰子数字或 HP 变化。',
+    plan: '战斗行动。必须用工具结算，近战优先 melee_attack，远程优先 ranged_attack。' +
+      '分步结算时近战先用 opposed_check，远程先用 skill_check。仅命中后投伤害骰，按护甲减免后结算伤害并检查重伤。',
   },
   skill_check: {
     required: ['skill_check'],
@@ -503,10 +335,7 @@ const TOOL_PLANS: Record<string, { required: string[]; plan: string }> = {
   },
   tool_continuation: {
     required: [],
-    plan: '上一轮工具调用的结果已返回。根据结果继续叙事。' +
-      '如果战斗中 skill_check 成功，你必须调用 roll_dice 投伤害骰。' +
-      '如果 roll_dice 返回了伤害数字，你必须调用 adjust_hp 扣除伤害。' +
-      '禁止在文字中编造任何数值，只能使用工具返回的真实结果。',
+    plan: '上一轮工具调用的结果已返回。请依据真实结果继续叙事，不要重复已完成的结算。随机事件投骰不造成伤害。',
   },
   endgame: {
     required: ['end_game'],
@@ -517,69 +346,32 @@ const TOOL_PLANS: Record<string, { required: string[]; plan: string }> = {
   },
 }
 
+function insanityHint(checks: InsanityCheck[]) {
+  return '根据已返回的 SAN 损失，对以下调查员各调用一次 trigger_insanity，不要重复 san_check：' + JSON.stringify(checks)
+}
+
 function createPlanNode(agentKind: string, userId?: number) {
   return async function planTools(state: KpAgentState) {
     const intent = state.playerIntent || 'narrative'
     const plan = TOOL_PLANS[intent] || TOOL_PLANS.narrative
 
-    const continuation = analyzeToolContinuation(state.messages || [])
-
-    // Progress signal for the stall detector: the tools executed in the last
-    // turn (assistant tool_calls) plus the follow-ups this turn must continue.
-    let lastTurnProgressTools: string[] = []
-    {
-      const msgs = state.messages || []
-      for (let i = msgs.length - 1; i >= 0; i--) {
-        const m = msgs[i]
-        if (m.role === 'assistant' && Array.isArray(m.tool_calls) && m.tool_calls.length > 0) {
-          lastTurnProgressTools = m.tool_calls
-            .map((tc) => tc?.function?.name)
-            .filter((n): n is string => typeof n === 'string')
-          break
-        }
-        if (m.role === 'user') break
-      }
-      for (const f of continuation.followUpTools) {
-        if (lastTurnProgressTools.indexOf(f) < 0) lastTurnProgressTools.push(f)
-      }
-    }
-
-    let stallInfo: { nextStallLevel: number; shouldForceClue: boolean; shouldForceScene: boolean } | null = null
-    if (agentKind === 'narrative' || agentKind === 'generic') {
-      const stallLevel = computeStallLevelFromHistory(state.messages || [])
-      stallInfo = {
-        nextStallLevel: stallLevel,
-        shouldForceClue: stallLevel >= 2,
-        shouldForceScene: stallLevel >= 4,
-      }
-    }
-
-    let required = plan.required.slice()
-    if (continuation.isContinuation && continuation.followUpTools.length > 0) {
-      for (let i = 0; i < continuation.followUpTools.length; i++) {
-        if (required.indexOf(continuation.followUpTools[i]) < 0) {
-          required.push(continuation.followUpTools[i])
-        }
-      }
-    }
-
-    // Continuation hint: tell the LLM which tools the previous turn already
-    // ran, so long tool chains don't re-run or drop steps (perf + reliability).
+    const continuing = intent === 'tool_continuation'
+    const stallLevel = !continuing && agentKind === 'narrative' ? computeStallLevelFromHistory(state.messages) : 0
+    let required = continuing ? combatFollowUps(state.messages) : plan.required.slice()
     let continuationHint = ''
-    if (continuation.isContinuation) {
-      const prevCalls = lastTurnProgressTools
-      if (prevCalls.length > 0) {
-        continuationHint = `【工具续接】上一轮已调用：${prevCalls.join('、')}。请依据其工具结果继续推进叙事；如流程需要后续步骤（如伤害骰、HP 扣除）再调用对应工具，不要重复调用已完成的工具。`
-      }
+    if (continuing) {
+      const previous = [...state.messages].reverse().find(m => m.role === 'assistant')?.tool_calls
+      if (previous?.length) continuationHint = '【工具续接】上一轮已调用：' + previous.map(tc => tc.function?.name).join('、') + '。'
+    }
+    if (state.insanityChecks.length) {
+      required = required.filter(name => name !== 'san_check')
+      required.push('trigger_insanity')
+      continuationHint += insanityHint(state.insanityChecks)
     }
 
-    // Phase 2: narrative/generic hard constraints based on stall analysis
-    if (stallInfo && intent !== 'endgame') {
-      if (stallInfo.shouldForceScene && agentKind === 'narrative') {
-        if (required.indexOf('transition_scene') < 0) required.push('transition_scene')
-      } else if (stallInfo.shouldForceClue) {
-        if (required.indexOf('grant_clue') < 0) required.push('grant_clue')
-      }
+    if (intent !== 'endgame') {
+      if (stallLevel >= 4) required.push('transition_scene')
+      else if (stallLevel >= 2) required.push('grant_clue')
     }
 
     // Phase 2.4: endgame intent — end_game is mandatory (programmatic).
@@ -588,39 +380,15 @@ function createPlanNode(agentKind: string, userId?: number) {
     }
 
     // Phase 2.5: narrative/generic SAN auto-check hint from storyContext
-    if ((agentKind === 'narrative' || agentKind === 'generic') && state.storyContext && (state.storyContext.sanity as Record<string, unknown> | undefined)?.autoCheck) {
+    if (!continuing && (agentKind === 'narrative' || agentKind === 'generic') && (state.storyContext?.sanity as Record<string, unknown> | undefined)?.autoCheck) {
       if (required.indexOf('san_check') < 0) required.push('san_check')
     }
 
     // Phase 2.6: external anti-stall force transition flag (renderer side)
-    if (agentKind === 'narrative' && state.storyContext && state.storyContext.forceTransitionScene) {
+    if (!continuing && agentKind === 'narrative' && state.storyContext?.forceTransitionScene) {
       if (required.indexOf('transition_scene') < 0) required.push('transition_scene')
     }
 
-    // Phase 3: sanityAgent flow based on simple sanity context
-    if (agentKind === 'sanity' && intent === 'san_encounter') {
-      const sanityCtx = state.storyContext && (state.storyContext.sanity as Record<string, unknown> | undefined) ? state.storyContext.sanity as Record<string, unknown> : null
-      if (sanityCtx) {
-        const currentSan = typeof sanityCtx.currentSan === 'number' ? sanityCtx.currentSan : null
-        const dailyLoss = typeof sanityCtx.dailySanLoss === 'number' ? sanityCtx.dailySanLoss : null
-        const potentialLoss = typeof sanityCtx.potentialLoss === 'number' ? sanityCtx.potentialLoss : null
-
-        const shouldConsiderTrigger =
-          (potentialLoss !== null && potentialLoss >= 5) ||
-          (currentSan !== null && currentSan > 0 && dailyLoss !== null && potentialLoss !== null &&
-            (dailyLoss + potentialLoss) >= Math.floor(currentSan / 5))
-
-        if (shouldConsiderTrigger && required.indexOf('trigger_insanity') < 0) {
-          required.push('trigger_insanity')
-        }
-      }
-
-      // Server-side fallback: the client no longer sends storyContext, so
-      // derive the same threshold from the san_check results in history.
-      if (required.indexOf('trigger_insanity') < 0 && shouldTriggerInsanity(extractSanStateFromHistory(state.messages || []))) {
-        required.push('trigger_insanity')
-      }
-    }
 
     // Phase 3: resourceAgent structured tool mapping
     if (agentKind === 'resource' && intent === 'use_item') {
@@ -677,6 +445,8 @@ function createPlanNode(agentKind: string, userId?: number) {
             (typeof state.storyContext.sceneId === 'string' && state.storyContext.sceneId) ||
             ''
           const currentScene = currentSceneName ? findScene(scriptCtx, currentSceneName) : null
+          const available = currentScene ? getAvailableClues(currentScene, obtainedIds, scriptCtx) : []
+          if (currentScene && !available.length) required = required.filter(name => name !== 'grant_clue')
 
           // 1) Move-target gate: the player's text names a script scene that
           //    is NOT the current one → lock check + transition guard.
@@ -702,7 +472,6 @@ function createPlanNode(agentKind: string, userId?: number) {
           } else if (currentScene) {
             // 2) Exploration gate: list the scene's obtainable clues so the
             //    LLM stops defaulting to skill_check-only turns.
-            const available = getAvailableClues(currentScene, obtainedIds, scriptCtx)
             const blocked = getBlockedClues(currentScene, obtainedIds, scriptCtx)
             const hints: string[] = []
             if (available.length > 0) {
@@ -725,10 +494,6 @@ function createPlanNode(agentKind: string, userId?: number) {
               hints.push(`以下未获得线索暂时锁定：\n${explanations.join('\n')}`)
             }
             gatingHint = hints.length > 0 ? `【门控】${hints.join('\n\n')}` : ''
-            if (available.length === 0 && blocked.length > 0) {
-              const idx = required.indexOf('grant_clue')
-              if (idx >= 0) required.splice(idx, 1)
-            }
           }
         }
       } catch {
@@ -746,15 +511,14 @@ function createPlanNode(agentKind: string, userId?: number) {
       required = filtered
     }
 
-    let finalPlan = plan.plan
+    let finalPlan = state.insanityChecks.length && !continuing ? TOOL_PLANS.tool_continuation.plan : plan.plan
     if (continuationHint) finalPlan += `\n\n${continuationHint}`
     if (gatingHint) finalPlan += `\n\n${gatingHint}`
-    const nextStallLevel = stallInfo ? stallInfo.nextStallLevel : (state.narrativeStallLevel || 0)
     return {
       requiredTools: required,
       toolPlan: finalPlan,
-      narrativeStallLevel: nextStallLevel,
-      _traceEvents: [{ span: 'kp_agent', type: 'tool_plan_created', data: { requiredTools: required, plan: finalPlan, stallLevel: nextStallLevel, gatingHint: gatingHint || undefined } }],
+      narrativeStallLevel: stallLevel,
+      _traceEvents: [{ span: 'kp_agent', type: 'tool_plan_created', data: { requiredTools: required, plan: finalPlan, stallLevel, gatingHint: gatingHint || undefined } }],
     }
   }
 }
@@ -775,7 +539,10 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
       toolInstruction = '\n\n### 本次必须调用的工具\n' +
         '你在本次回复中 **必须** 调用以下工具（不调用将被系统拒绝）:\n'
       for (let i = 0; i < requiredTools.length; i++) {
-        toolInstruction += '- ' + requiredTools[i] + '\n'
+        const label = state.playerIntent === 'combat' && requiredTools[i] === 'skill_check'
+          ? 'melee_attack / ranged_attack（或分步 opposed_check / skill_check）'
+          : requiredTools[i]
+        toolInstruction += '- ' + label + '\n'
       }
       toolInstruction += '先调用工具，然后写简短的过渡叙事。不要在文字中编造工具应该返回的数值。\n'
     }
@@ -790,11 +557,19 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
       if (typeof sc.act === 'string') {
         storyContextBlock += '- 当前幕次/阶段: ' + sc.act + '\n'
       }
-      if (Array.isArray(sc.openClues) && sc.openClues.length > 0) {
-        storyContextBlock += '- 未解决线索:\n'
-        for (let oc = 0; oc < sc.openClues.length; oc++) {
-          storyContextBlock += '  - ' + String(sc.openClues[oc]) + '\n'
-        }
+      if (Array.isArray(sc.openClues)) {
+        const clues = sc.openClues
+          .map((c: unknown) => {
+            if (typeof c === 'string') return c
+            if (c && typeof c === 'object') {
+              const rec = c as { description?: unknown; id?: unknown }
+              if (typeof rec.description === 'string' && rec.description.trim()) return rec.description
+              if (typeof rec.id === 'string' && rec.id.trim()) return rec.id
+            }
+            return ''
+          })
+          .filter(c => c.trim())
+        if (clues.length) storyContextBlock += '- 已获线索:\n  - ' + clues.join('\n  - ') + '\n'
       }
       if (Array.isArray(sc.activeNPCs) && sc.activeNPCs.length > 0) {
         storyContextBlock += '- 场景中重要 NPC:\n'
@@ -811,7 +586,7 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
     let agentHint = ''
     if (agentKind === 'combat') {
       agentHint =
-        '\n\n【战斗守则】所有攻击/防御/伤害必须通过工具链完成（skill_check → roll_dice → adjust_hp）。' +
+        '\n\n【战斗守则】整合攻击工具已处理伤害和重伤，不要重复投骰或扣血。NPC 攻击调查员也必须通过工具结算。' +
         '禁止在文字中编造命中结果、伤害点数或 HP 变化。'
     } else if (agentKind === 'sanity') {
       agentHint =
@@ -879,7 +654,11 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
 
 function missingToolsFor(state: KpAgentState) {
   const names = (state.toolCalls ?? []).map(call => call.name)
-  return coversRequiredTools(names, state.requiredTools).missing
+  const missing = coversRequiredTools(names, state.requiredTools).missing
+  if (state.playerIntent === 'combat' && names.includes('opposed_check')) {
+    return missing.filter(name => name !== 'skill_check')
+  }
+  return missing
 }
 
 function createValidateNode() {
@@ -943,9 +722,16 @@ function retryIdentity({ name, id, arguments: raw }: KpToolCall, resolveTarget?:
   }
 }
 
-function mergeRetryCalls(first: KpToolCall[], retry: KpToolCall[], missing: string[], resolveTarget?: ResolveTarget) {
+function mergeRetryCalls(
+  first: KpToolCall[],
+  retry: KpToolCall[],
+  missing: string[],
+  resolveTarget?: ResolveTarget,
+  playerIntent?: string,
+) {
   const entries = first.map((call) => ({ call, identity: retryIdentity(call, resolveTarget), fromFirst: true }))
-  const requested = new Set([...missing, ...first.map((call) => call.name)])
+  const acceptsOpposed = playerIntent === 'combat' && missing.includes('skill_check')
+  const requested = new Set([...missing, ...first.map((call) => call.name), ...(acceptsOpposed ? ['opposed_check'] : [])])
   const ids = new Set(first.map((call) => call.id))
   for (const call of retry) {
     const equivs = TOOL_EQUIVALENTS[call.name]
@@ -954,7 +740,10 @@ function mergeRetryCalls(first: KpToolCall[], retry: KpToolCall[], missing: stri
     const next = retryIdentity(call, resolveTarget)
     if (next && entries.some(({ identity: prior, fromFirst }) => {
       if (!prior || prior.target !== next.target) return false
-      if (prior.name !== next.name) return !!TOOL_EQUIVALENTS[prior.name]?.includes(next.name)
+      if (prior.name !== next.name) {
+        if (TOOL_EQUIVALENTS[prior.name]?.includes(next.name)) return true
+        return acceptsOpposed && next.name === 'opposed_check' && !!TOOL_EQUIVALENTS[prior.name]?.includes('skill_check')
+      }
       if (next.check !== undefined) return fromFirst ? prior.check === next.check : prior.id === next.id
       if (SETTLEMENT_TOOLS.has(next.name)) return true
       return prior.argsKey === next.argsKey
@@ -962,7 +751,9 @@ function mergeRetryCalls(first: KpToolCall[], retry: KpToolCall[], missing: stri
     if (next && satisfiesMissing && equivs) {
       for (let i = entries.length - 1; i >= 0; i--) {
         const prior = entries[i].identity
-        if (!prior || prior.target !== next.target || !equivs.includes(prior.name)) continue
+        if (!prior || prior.target !== next.target) continue
+        const supersededOpposed = acceptsOpposed && !entries[i].fromFirst && prior.name === 'opposed_check'
+        if (!equivs.includes(prior.name) && !supersededOpposed) continue
         if (!entries[i].fromFirst || prior.name === 'adjust_hp') entries.splice(i, 1)
       }
     }
@@ -987,7 +778,9 @@ function createForceToolNode(invokeLLM: InvokeLLM) {
       '规则:\n' +
       '1. 只输出工具调用，不要输出任何叙事文字\n' +
       '2. 只补充上述缺失工具，根据对话中的角色技能信息确定参数，不要重复已完成的结算。\n' +
-      (missing.includes('skill_check') ? '从角色技能表找到对应技能值。\n' : '') +
+      (missing.includes('skill_check') && state.playerIntent === 'combat'
+        ? '近战优先 melee_attack，远程优先 ranged_attack，也可分步调用 opposed_check / skill_check。\n'
+        : missing.includes('skill_check') ? '从角色技能表找到对应技能值。\n' : '') +
       (missing.includes('roll_dice') ? '根据武器/情境确定骰子面数。\n' : '') +
       (missing.includes('adjust_hp') ? '使用之前的伤害骰结果作为负数 delta。\n' : '')
 
@@ -1042,7 +835,7 @@ function createForceToolNode(invokeLLM: InvokeLLM) {
 
     const first = state.toolCalls ?? []
     const retry = typeof result === 'string' ? [] : result?.toolCalls ?? []
-    const merged = mergeRetryCalls(first, retry, missing, context?.resolveTarget)
+    const merged = mergeRetryCalls(first, retry, missing, context?.resolveTarget, state.playerIntent)
 
     return {
       toolCalls: merged.length > 0 ? merged : undefined,
@@ -1060,7 +853,7 @@ function routeByIntentEdge(state: KpAgentState): string {
   const intent = state.playerIntent || 'narrative'
   if (intent === 'combat') return 'combat'
   if (intent === 'san_encounter') return 'sanity'
-  if (intent === 'investigate' || intent === 'explore' || intent === 'talk_npc' || intent === 'move' || intent === 'tool_continuation' || intent === 'narrative' || intent === 'endgame') return 'narrative'
+  if (['skill_check', 'investigate', 'explore', 'talk_npc', 'move', 'tool_continuation', 'narrative', 'endgame'].includes(intent)) return 'narrative'
   if (intent === 'use_item') return 'resource'
   return 'generic'
 }
@@ -1143,13 +936,14 @@ export async function invokeKPAgent(
   userId?: number,
   graph?: ReturnType<typeof createKPGraph>,
   resolveTarget?: ResolveTarget,
+  readSanity?: ReadSanity,
 ): Promise<KpGraphResult> {
   const instance = graph ?? createKPGraph(invokeLLM, userId)
   const initialState: Partial<KpAgentState> = { messages: messages }
   if (storyContext !== undefined && storyContext !== null) {
     initialState.storyContext = storyContext
   }
-  const result = (await instance.invoke(initialState as KpAgentState, { context: { resolveTarget } })) as KpAgentState
+  const result = (await instance.invoke(initialState as KpAgentState, { context: { resolveTarget, readSanity } })) as KpAgentState
   return {
     content: result.response || '',
     toolCalls: (result.toolCalls && result.toolCalls.length > 0) ? result.toolCalls : undefined,

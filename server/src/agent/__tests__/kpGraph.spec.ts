@@ -128,7 +128,14 @@ describe('server/agent/kpGraph', () => {
     const llm = vi.fn<InvokeLLM>()
       .mockResolvedValueOnce({ content: '碎石落下。' })
       .mockResolvedValueOnce({ toolCalls: [a, { ...a, id: 'duplicate' }, b] })
-    const result = await invokeKPAgent([{ role: 'tool', content: '{"roll":2,"sides":6}' }], llm)
+    const result = await invokeKPAgent([
+      { role: 'user', content: '敌人向我们开枪。' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'hit', function: { name: 'skill_check' } }] },
+      { role: 'tool', tool_call_id: 'hit', content: '{"success":true,"skillName":"射击"}' },
+      { role: 'assistant', content: '', tool_calls: [{ id: 'roll', function: { name: 'roll_dice' } }] },
+      { role: 'tool', tool_call_id: 'roll', content: '{"roll":2,"sides":6}' },
+    ], llm)
+    expect(llm.mock.calls[1][0].at(-1)?.content).toContain('以下工具: adjust_hp。')
     expect(result.toolCalls).toEqual([a, b])
   })
 
@@ -163,10 +170,17 @@ describe('server/agent/kpGraph', () => {
       .mockResolvedValueOnce({ toolCalls: position === 'before' ? [hp, attack] : [attack, hp] })
     const result = await createKPGraph(llm).invoke({
       messages: [
-        { role: 'tool', content: '{"success":true,"skillName":"格斗"}' },
-        { role: 'tool', content: '{"roll":4,"sides":6}' },
+        { role: 'user', content: '两个敌人同时开枪。' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'first', function: { name: 'skill_check' } }] },
+        { role: 'tool', tool_call_id: 'first', content: '{"success":true,"skillName":"射击"}' },
+        { role: 'assistant', content: '', tool_calls: [
+          { id: 'second', function: { name: 'skill_check' } }, { id: 'roll', function: { name: 'roll_dice' } },
+        ] },
+        { role: 'tool', tool_call_id: 'second', content: '{"success":true,"skillName":"射击"}' },
+        { role: 'tool', tool_call_id: 'roll', content: '{"roll":4,"sides":6}' },
       ],
     })
+    expect(result.requiredTools).toEqual(['roll_dice', 'adjust_hp'])
     expect(result.validationResult).toBe('valid')
     expect(result.toolCalls).toEqual([attack])
   })
@@ -181,14 +195,25 @@ describe('server/agent/kpGraph', () => {
     const result = await createKPGraph(llm).invoke({
       messages: [
         { role: 'user', content: '我观察房间。' },
-        { role: 'assistant', content: '房间很暗。' },
+        { role: 'assistant', content: '房间很暗。', tool_calls: [] },
         { role: 'user', content: '我再看看书桌。' },
-        { role: 'assistant', content: '桌上落满灰尘。' },
+        { role: 'assistant', content: '桌上落满灰尘。', tool_calls: [] },
         { role: 'user', content: '我仔细翻找抽屉。' },
       ],
     })
     expect(result.validationResult).toBe('valid')
     expect(result.toolCalls).toEqual([clueA, clueB])
+  })
+
+  it.each(['before', 'after'])('supersedes retry opposed_check %s melee_attack on the same combat target', async (position) => {
+    const opposed = { id: 'opp', name: 'opposed_check', arguments: '{"characterId":"a","sideAName":"甲","sideBName":"敌"}' }
+    const attack = { id: 'hit', name: 'melee_attack', arguments: '{"characterId":"a","investigatorSide":"B"}' }
+    const llm = vi.fn<InvokeLLM>()
+      .mockResolvedValueOnce({ content: '你挥拳迎上。' })
+      .mockResolvedValueOnce({ toolCalls: position === 'before' ? [opposed, attack] : [attack, opposed] })
+    const result = await createKPGraph(llm).invoke({ messages: [{ role: 'user', content: '我攻击他' }] })
+    expect(result.validationResult).toBe('valid')
+    expect(result.toolCalls).toEqual([attack])
   })
 
   it('strips nested simulated damage in narrative output without retrying', async () => {
