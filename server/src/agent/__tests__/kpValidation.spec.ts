@@ -9,6 +9,8 @@ describe('KP narrative validation', () => {
     '伤害 1d6', '伤害 1d6 + 2', '目标值 45', '目标≤45',
     '**d100: 45**', '（1d8 = 4）', 'd100: 45 / 目标≤50 → 成功', '**d100: 45** → 成功',
     '**侦查检定（d100: 45 / 目标≤50）→ 成功**',
+    '受到 3 点（d100: 45）伤害', 'SAN 下降了d100: 45 4 点',
+    '（受到 3 点）伤害', '（受到 3 点）来自远古怪物的精神伤害',
   ])('removes %s without dropping the next sentence', (simulation) => {
     const raw = simulation + ' 你命中了。'
     expect(hasTextSimulation(raw)).toBe(true)
@@ -42,6 +44,7 @@ describe('KP narrative validation', () => {
     expect(cleanTextSimulation('SAN 损失：3 点。')).toBe(cleanTextSimulation('SAN 减少 3'))
     expect(cleanTextSimulation('你推开了门 d100: 45，然后灯灭了。')).toBe('你推开了门，然后灯灭了。')
     expect(cleanTextSimulation('d100: 45 → 成功之门打开了。')).toBe('→ 成功之门打开了。')
+    expect(cleanTextSimulation('你躲闪不及，（受到 3 点）伤害。')).toBe('你躲闪不及。')
   })
 
   it('evaluates long whitespace after 目标值 in linear time', () => {
