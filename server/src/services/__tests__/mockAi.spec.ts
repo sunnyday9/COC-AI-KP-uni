@@ -146,18 +146,33 @@ describe('MOCK_AI=1 — chatForAgent deterministic script', () => {
     expect(result.toolCalls![0].name).toBe('roll_dice')
   })
 
-  it('continuation: roll_dice result → adjust_hp (-2)', async () => {
+  it('continuation: combat damage roll → adjust_hp (-2)', async () => {
     stubMockEnv()
     const result = await chatForAgent(999, {
       messages: [
         { role: 'system', content: 'sys' },
         { role: 'user', content: '我发起攻击！' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'hit', function: { name: 'skill_check', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'hit', content: JSON.stringify({ skillName: '格斗', success: true }) },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', function: { name: 'roll_dice', arguments: '{}' } }] },
         { role: 'tool', tool_call_id: 'tc1', content: JSON.stringify({ roll: 5, sides: 6 }) },
       ],
     })
     expect(result.toolCalls).toHaveLength(1)
     expect(result.toolCalls![0].name).toBe('adjust_hp')
     expect(JSON.parse(result.toolCalls![0].arguments)).toMatchObject({ delta: -2 })
+  })
+
+  it('does not deduct HP for a random event roll', async () => {
+    stubMockEnv()
+    const result = await chatForAgent(999, {
+      messages: [
+        { role: 'user', content: '查看随机事件表' },
+        { role: 'assistant', content: '', tool_calls: [{ id: 'tc1', function: { name: 'roll_dice', arguments: '{}' } }] },
+        { role: 'tool', tool_call_id: 'tc1', content: '{"roll":5,"sides":6}' },
+      ],
+    })
+    expect(result.toolCalls ?? []).toEqual([])
   })
 
   it('continuation: non-combat skill check result → grant_clue', async () => {
