@@ -8,7 +8,25 @@
 import type { AIProviderConfig } from '../../../../shared/constants/providers.js'
 import { BadRequestError } from '../../utils/errors.js'
 import { safeOutboundFetch } from '../../utils/safeOutboundFetch.js'
+import { pairToolBatch, parseObjectArgs, readSseData, toolCallId } from './toolCalls.js'
 import type { ChatMessage, ChatTool, LLMCallParams, LLMResult, ToolCallResult } from './types.js'
+
+interface GeminiPart {
+  text?: string
+  functionCall?: { id?: string; name?: string; args?: unknown }
+  thoughtSignature?: unknown
+}
+
+function toGeminiToolCall(part: GeminiPart): ToolCallResult {
+  const fc = part.functionCall!
+  const tc: ToolCallResult = {
+    id: toolCallId(fc.id),
+    name: fc.name ?? '',
+    arguments: JSON.stringify(parseObjectArgs(fc.args)),
+  }
+  if (part.thoughtSignature) tc._thoughtSignature = String(part.thoughtSignature)
+  return tc
+}
 
 function toGeminiTools(openaiTools?: ChatTool[]): unknown[] | null {
   if (!openaiTools?.length) return null
@@ -74,41 +92,54 @@ export async function googleAdapter(config: AIProviderConfig, params: LLMCallPar
 
   const baseURL = (config.baseUrl || 'https://generativelanguage.googleapis.com').replace(/\/$/, '')
 
-  const systemMsg = messages.find((m) => m.role === 'system')
+  const systemTexts = messages.filter((m) => m.role === 'system' && m.content).map((m) => m.content)
   const other = messages.filter((m) => m.role !== 'system')
   const contents: { role: string; parts: Record<string, unknown>[] }[] = []
-  let pendingToolNames: string[] = []
-  for (const m of other) {
+  for (let i = 0; i < other.length; i++) {
+    const m = other[i]
     if (m.role === 'assistant' && m.tool_calls?.length) {
-      pendingToolNames = m.tool_calls.map((tc) => tc.function?.name ?? '')
+      const modelParts: Record<string, unknown>[] = []
+      if (m.content) modelParts.push({ text: m.content })
       for (const tc of m.tool_calls) {
-        let args: unknown = {}
-        try {
-          args = typeof tc.function?.arguments === 'string' ? JSON.parse(tc.function.arguments) : (tc.function?.arguments ?? {})
-        } catch {
-          /* ignore */
-        }
         const partObj: Record<string, unknown> = {
           functionCall: {
             name: tc.function?.name ?? '',
-            args,
+            args: parseObjectArgs(tc.function?.arguments),
           },
         }
-        // _thoughtSignature passthrough — restored from original aiHandlers.cjs
         if (tc._thoughtSignature) partObj.thoughtSignature = tc._thoughtSignature
-        contents.push({ role: 'model', parts: [partObj] })
+        modelParts.push(partObj)
       }
-      if (m.content) {
-        contents.push({ role: 'model', parts: [{ text: m.content }] })
+      contents.push({ role: 'model', parts: modelParts })
+
+      const toolMsgs: ChatMessage[] = []
+      while (i + 1 < other.length && other[i + 1].role === 'tool') {
+        toolMsgs.push(other[++i])
+      }
+      if (toolMsgs.length > 0) {
+        const { results } = pairToolBatch(m.tool_calls, toolMsgs)
+        const ordered = results
+          .map((pair, idx) => ({ pair, msg: toolMsgs[idx] }))
+          .filter((entry) => entry.pair.callIndex >= 0)
+          .sort((a, b) => a.pair.callIndex - b.pair.callIndex)
+        const extras = results
+          .map((pair, idx) => ({ pair, msg: toolMsgs[idx] }))
+          .filter((entry) => entry.pair.callIndex < 0)
+        const responseParts = [...ordered, ...extras].map(({ pair, msg }) => ({
+          functionResponse: {
+            name: pair.name || 'unknown',
+            response: { content: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '') },
+          },
+        }))
+        contents.push({ role: 'user', parts: responseParts })
       }
     } else if (m.role === 'tool') {
-      const name = pendingToolNames.shift() ?? 'unknown'
       contents.push({
-        role: 'function',
+        role: 'user',
         parts: [
           {
             functionResponse: {
-              name,
+              name: 'unknown',
               response: { content: typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '') },
             },
           },
@@ -116,10 +147,8 @@ export async function googleAdapter(config: AIProviderConfig, params: LLMCallPar
       })
     } else if (m.role === 'user') {
       contents.push({ role: 'user', parts: [{ text: m.content ?? '' }] })
-      pendingToolNames = []
-    } else if (m.role === 'assistant' && m.content && !m.tool_calls?.length) {
+    } else if (m.role === 'assistant' && m.content) {
       contents.push({ role: 'model', parts: [{ text: m.content }] })
-      pendingToolNames = []
     }
   }
 
@@ -130,8 +159,8 @@ export async function googleAdapter(config: AIProviderConfig, params: LLMCallPar
       maxOutputTokens: maxTokens ?? 2048,
     },
   }
-  if (systemMsg?.content) {
-    body.systemInstruction = { parts: [{ text: systemMsg.content }] }
+  if (systemTexts.length > 0) {
+    body.systemInstruction = { parts: [{ text: systemTexts.join('\n\n') }] }
   }
   const geminiTools = toGeminiTools(tools)
   if (geminiTools) body.tools = geminiTools
@@ -163,44 +192,24 @@ export async function googleAdapter(config: AIProviderConfig, params: LLMCallPar
     const chunks: string[] = []
     let fullText = ''
     const geminiToolCalls: ToolCallResult[] = []
-    const reader = res.body?.getReader()
-    if (!reader) return { stream: true, chunks, content: fullText }
-    const decoder = new TextDecoder()
-    let sseBuffer = ''
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      sseBuffer += decoder.decode(value, { stream: true })
-      const lines = sseBuffer.split('\n')
-      sseBuffer = lines.pop() || ''
-      for (const line of lines) {
-        if (!line.startsWith('data: ')) continue
-        const raw = line.slice(6).trim()
-        if (!raw || raw === '[DONE]') continue
-        let obj: { candidates?: { content?: { parts?: { text?: string; functionCall?: { name?: string; args?: unknown }; thoughtSignature?: unknown }[] } }[] }
-        try {
-          obj = JSON.parse(raw)
-        } catch {
-          continue
+    if (!res.body) return { stream: true, chunks, content: fullText }
+    for await (const raw of readSseData(res.body)) {
+      let obj: { candidates?: { content?: { parts?: GeminiPart[] } | { parts?: GeminiPart[] }[] }[] }
+      try {
+        obj = JSON.parse(raw)
+      } catch {
+        continue
+      }
+      const content = obj.candidates?.[0]?.content
+      const contentObj = Array.isArray(content) ? content[0] : content
+      for (const part of contentObj?.parts ?? []) {
+        if (part.text) {
+          fullText += part.text
+          chunks.push(part.text)
+          if (onChunk) onChunk(part.text)
         }
-        const content = obj.candidates?.[0]?.content
-        const contentObj = Array.isArray(content) ? content[0] : content
-        for (const part of contentObj?.parts ?? []) {
-          if (part.text) {
-            fullText += part.text
-            chunks.push(part.text)
-            if (onChunk) onChunk(part.text)
-          }
-          if (part.functionCall) {
-            const tc: ToolCallResult = {
-              id: `gemini_tc_${geminiToolCalls.length}`,
-              name: part.functionCall.name ?? '',
-              arguments: JSON.stringify(part.functionCall.args ?? {}),
-            }
-            // _thoughtSignature capture — restored from original aiHandlers.cjs
-            if (part.thoughtSignature) tc._thoughtSignature = String(part.thoughtSignature)
-            geminiToolCalls.push(tc)
-          }
+        if (part.functionCall) {
+          geminiToolCalls.push(toGeminiToolCall(part))
         }
       }
     }
@@ -213,7 +222,7 @@ export async function googleAdapter(config: AIProviderConfig, params: LLMCallPar
   }
 
   const data = (await res.json()) as {
-    candidates?: { content?: { parts?: { text?: string; functionCall?: { name?: string; args?: unknown }; thoughtSignature?: unknown }[] } }[]
+    candidates?: { content?: { parts?: GeminiPart[] } | { parts?: GeminiPart[] }[] }[]
   }
   const content = data.candidates?.[0]?.content
   const contentObj = Array.isArray(content) ? content[0] : content
@@ -223,14 +232,7 @@ export async function googleAdapter(config: AIProviderConfig, params: LLMCallPar
   for (const part of parts) {
     if (part.text) text += part.text
     if (part.functionCall) {
-      const tc: ToolCallResult = {
-        id: `gemini_tc_${geminiToolCalls.length}`,
-        name: part.functionCall.name ?? '',
-        arguments: JSON.stringify(part.functionCall.args ?? {}),
-      }
-      // _thoughtSignature capture — restored from original aiHandlers.cjs
-      if (part.thoughtSignature) tc._thoughtSignature = String(part.thoughtSignature)
-      geminiToolCalls.push(tc)
+      geminiToolCalls.push(toGeminiToolCall(part))
     }
   }
   return {
