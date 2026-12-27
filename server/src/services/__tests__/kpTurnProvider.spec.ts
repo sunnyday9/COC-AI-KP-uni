@@ -73,3 +73,33 @@ it('echoes each Gemini signature on its original call across two tool rounds', a
   expect(samples).toHaveLength(1)
   expect(JSON.stringify({ end, samples })).not.toContain('fixture-signature-')
 }, 30_000)
+
+type ChatRequest = {
+  messages: { role: string; tool_call_id?: string; tool_calls?: { id: string; function: { name: string; arguments: string } }[] }[]
+}
+const chatSse = (...deltas: object[]) => sse(deltas.map(delta => ({ choices: [{ index: 0, delta }] })))
+
+it('preserves OpenAI Chat call IDs and names across blank SSE fragments', async () => {
+  const { requests, end } = await play<ChatRequest>('openai_chat', [
+    chatSse(
+      { tool_calls: [
+        { index: 0, id: 'call_given', function: { name: 'roll_dice', arguments: '{"sides":' } },
+        { index: 1, id: '', function: { name: 'roll_dice', arguments: '{"sides":8}' } },
+      ] },
+      { tool_calls: [{ index: 0, id: '', function: { name: '', arguments: '6}' } }] },
+    ),
+    chatSse({ tool_calls: [{ index: 0, function: { name: 'roll_dice', arguments: '{}' } }] }),
+    chatSse({ content: '风停了。' }),
+  ])
+  expect(requests).toHaveLength(3)
+  expect(end.content).toBe('风停了。')
+  expect(end.toolCalls).toEqual([
+    { id: 'call_given', name: 'roll_dice', arguments: '{"sides":6}' },
+    { id: expect.stringMatching(/\S/), name: 'roll_dice', arguments: '{"sides":8}' },
+    { id: expect.stringMatching(/\S/), name: 'roll_dice', arguments: '{}' },
+  ])
+  const ids = end.toolCalls.map(call => call.id)
+  expect(new Set(ids).size).toBe(3)
+  expect(requests[1].messages.flatMap(message => message.tool_calls?.map(call => call.id) ?? [])).toEqual(ids.slice(0, 2))
+  expect(requests[2].messages.filter(message => message.role === 'tool').map(message => message.tool_call_id)).toEqual(ids)
+}, 30_000)
