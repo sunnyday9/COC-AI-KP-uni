@@ -487,7 +487,10 @@ export async function runKpTurn(
       {
         role: 'assistant',
         content: iterFinal,
-        tool_calls: toolCalls.map(toOpenAiToolCall),
+        tool_calls: toolCalls.map((call) => ({
+          ...toOpenAiToolCall(call),
+          ...(call._thoughtSignature ? { _thoughtSignature: call._thoughtSignature } : {}),
+        })),
       },
       ...wireToolMessages,
     ]

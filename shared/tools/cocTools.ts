@@ -398,9 +398,62 @@ const toolDefinitions = [
       parameters: {
         type: 'object',
         properties: {
-          participants: { type: 'array', description: 'Participants: [{name, mov, dex, actionPoints, location}]' },
-          map: { type: 'array', description: 'Locations: [{id, hazard?, obstacle?}] where hazard = {skill, damageExpr, difficulty} and obstacle = {durability}' },
-          actions: { type: 'array', description: 'Actions this round: [{name, action: "move"|"attack"|"cast"|"other", targetLocation?, skillName?, skillValue?, difficulty?}]' },
+          participants: {
+            type: 'array',
+            description: 'Participants: [{name, mov, dex, actionPoints, location}]',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                mov: { type: 'integer' },
+                dex: { type: 'integer' },
+                actionPoints: { type: 'integer' },
+                location: { type: 'integer' },
+              },
+              required: ['name', 'mov', 'dex', 'actionPoints', 'location'],
+            },
+          },
+          map: {
+            type: 'array',
+            description: 'Locations: [{id, hazard?, obstacle?}] where hazard = {skill, damageExpr, difficulty} and obstacle = {durability}',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'integer' },
+                hazard: {
+                  type: 'object',
+                  properties: {
+                    skill: { type: 'string' },
+                    damageExpr: { type: 'string' },
+                    difficulty: { type: 'string' },
+                  },
+                },
+                obstacle: {
+                  type: 'object',
+                  properties: {
+                    durability: { type: 'integer' },
+                  },
+                },
+              },
+              required: ['id'],
+            },
+          },
+          actions: {
+            type: 'array',
+            description: 'Actions this round: [{name, action: "move"|"attack"|"cast"|"other", targetLocation?, skillName?, skillValue?, difficulty?}]',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                action: { type: 'string', enum: ['move', 'attack', 'cast', 'other'] },
+                targetLocation: { type: 'integer' },
+                skillName: { type: 'string' },
+                skillValue: { type: 'integer' },
+                difficulty: { type: 'string' },
+              },
+              required: ['name', 'action'],
+            },
+          },
           speedChecksDone: { type: 'boolean', description: 'True once the opening CON/drive speed checks (MOV ±1, start 2 locations apart) were made. Omit on the first round.' },
         },
         required: ['participants', 'map', 'actions'],
@@ -432,7 +485,18 @@ const toolDefinitions = [
       parameters: {
         type: 'object',
         properties: {
-          growthSkills: { type: 'array', description: 'Skills marked for growth: [{name, value}] (value = current skill value 0-99)' },
+          growthSkills: {
+            type: 'array',
+            description: 'Skills marked for growth: [{name, value}] (value = current skill value 0-99)',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                value: { type: 'integer' },
+              },
+              required: ['name', 'value'],
+            },
+          },
           cthulhuMythosGain: { type: 'integer', description: 'Optional Cthulhu Mythos gain from tomes/encounters (added directly, no roll)' },
         },
         required: ['growthSkills'],
