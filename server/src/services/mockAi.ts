@@ -48,7 +48,7 @@ const TOOL_ARGS: Record<string, Record<string, unknown>> = {
   transition_scene: { sceneName: '旧图书馆' },
   san_check: { currentSan: 60, successLoss: '1', failureLoss: '1d6' },
   opposed_check: { sideAName: '调查员格斗', sideAValue: 60, sideBName: 'NPC闪避', sideBValue: 45, tieBreaker: 'attacker' },
-  melee_attack: { sideAName: '调查员格斗', sideAValue: 60, sideBName: 'NPC闪避', sideBValue: 45, tieBreaker: 'attacker', damageExpr: '1d4+2', investigatorSide: 'B' },
+  melee_attack: { sideAName: '调查员格斗', sideAValue: 60, sideBName: 'NPC闪避', sideBValue: 45, tieBreaker: 'attacker', damageExpr: '1d4+2', investigatorSide: 'A' },
   ranged_attack: { skillName: '手枪', skillValue: 60, difficulty: 'regular', damageExpr: '1d10', targetIsInvestigator: false },
   first_aid: { success: true },
   medicine: { success: true, healExpr: '1d3' },

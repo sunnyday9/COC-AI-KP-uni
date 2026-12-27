@@ -153,33 +153,62 @@ const TERMINAL_COMPLETION_SIGNALS = [
   { phrase: /(?:结束冒险|冒险完结|故事结束|故事完结|调查结束|终止游戏|到此为止)/, metadata: /结束|完结|结局|终止|封存/, outcome: 'unknown' },
 ] as const
 
-const PREMATURE_ENDING_PREFIX = /(?:没有成功|还没有|并没有|并未|从未|未曾|不曾|没能|未能|尚未|还没|没有|不可能|无法|不能|未|没|不|准备|打算|计划|尝试|试图|希望|想(?:要)?|要(?:去)?|必须|需要|如果|未完成)$/
-const PREMATURE_ENDING_SUFFIX = /^(?:(?:(?:但是|不过|可是|但|却|而)(?:还是|依然|仍然|最终|终究)?\s*)?(?:(?:没有|没能|没|未能|未|无法|不能|不可能)(?:成功)?|失败|未遂)|[^，,；;。.\n!?！？]{0,8}[，,；;]\s*(?:但是|不过|可是|但|却|而)(?:还是|依然|仍然|最终|终究)?\s*(?:(?:没有|没能|没|未能|未|无法|不能|不可能)(?:成功)?|失败|未遂))/
+const ENDING_NEGATION_CORE = '(?:还没有|并没有|并未|尚未|仍未|还没|没能|未能|没有|不可能|无法|不能|没|未)'
+const ENDING_CONTRASTIVE_CONNECTOR = '(?:但是|然而|不过|可是|但|却)'
+const ENDING_SUFFIX_ADVERB = '(?:还是|依然|仍然|最终|终究|仍|还)?'
+const PREMATURE_ENDING_PREFIX = new RegExp(`(?:没有成功|${ENDING_NEGATION_CORE}|从未|未曾|不曾|不|准备|打算|计划|尝试|试图|希望|想(?:要)?|要(?:去)?|必须|需要|如果|未完成)$`)
+const IMMEDIATE_PREMATURE_SUFFIX = new RegExp(`^(?:(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后|而)?${ENDING_SUFFIX_ADVERB}\\s*)?(?:${ENDING_NEGATION_CORE}(?!失败)(?:成功)?|失败|未遂)`)
+const CLAUSE_CONTRASTIVE_NEGATION = new RegExp(`^\\s*(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后|而)${ENDING_SUFFIX_ADVERB}\\s*(?:${ENDING_NEGATION_CORE}(?!失败)(?:成功)?|失败|未遂)`)
+const CLAUSE_BARE_NEGATION = new RegExp(`^\\s*${ENDING_SUFFIX_ADVERB}\\s*(?:${ENDING_NEGATION_CORE}(?!失败)成功|失败了?|未遂)(?:$|\\s)`)
+const NEXT_SENTENCE_NEGATION = new RegExp(`^\\s*(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后)${ENDING_SUFFIX_ADVERB}\\s*(?:${ENDING_NEGATION_CORE}(?!失败)(?:成功)?|失败|未遂)`)
 const HYPOTHETICAL_ENDING_PREFIX = /(?:如果|假如|假设|假使|要是|倘若|万一|就算|即使|哪怕)/
 const TERMINAL_CLAUSE_SEPARATORS = ['，', ',', '。', '.', '；', ';', '：', ':', '\n'] as const
-const TERMINAL_SENTENCE_SEPARATORS = ['。', '.', '!', '！', '?', '？', '\n'] as const
+const TERMINAL_CLAUSE_SPLIT = /[^，,；;：:。！？!?\n.]+|[，,；;：:。！？!?\n.]+/g
 const QUESTION_ENDING_PREFIX = /(?:想知道|想问|请问|怎样|怎么|如何|是否|能否|能不能|可否|可不可以)[^，,。.;；：:\n]{0,8}$/
 const QUESTION_ENDING_SUFFIX = /^(?:[^，,。.;；：:\n]{0,8}(?:需要|要满足|需要满足|必须满足|得满足|要|得|具备|满足)[^，,。.;；：:\n]{0,6}(?:什么|哪些|哪种|何种|条件|要求|办法|方法)|[^，,。.;；：:\n]{0,8}(?:吗|呢)(?:[?？])?)/
 
-function getTerminalMatchClause(userText: string, start: number, end: number): { prefix: string; suffix: string; negationSuffix: string } {
+function getTerminalMatchClause(userText: string, start: number, end: number): { prefix: string; suffix: string } {
   let clauseStart = 0
   let clauseEnd = userText.length
-  let sentenceEnd = userText.length
   for (const separator of TERMINAL_CLAUSE_SEPARATORS) {
     const previous = userText.lastIndexOf(separator, start)
     const next = userText.indexOf(separator, end)
     if (previous >= 0) clauseStart = Math.max(clauseStart, previous + separator.length)
     if (next >= 0) clauseEnd = Math.min(clauseEnd, next)
   }
-  for (const separator of TERMINAL_SENTENCE_SEPARATORS) {
-    const next = userText.indexOf(separator, end)
-    if (next >= 0) sentenceEnd = Math.min(sentenceEnd, next)
-  }
   return {
     prefix: userText.slice(clauseStart, start),
     suffix: userText.slice(end, clauseEnd),
-    negationSuffix: userText.slice(end, sentenceEnd),
   }
+}
+
+function hasTrailingEndingNegation(tail: string): boolean {
+  const sameSentence: string[] = []
+  let nextSentence: string | null = null
+  let inNextSentence = false
+  let current = ''
+  for (const token of tail.match(TERMINAL_CLAUSE_SPLIT) ?? []) {
+    if (!/^[，,；;：:。！？!?\n.]+$/.test(token)) {
+      current = token
+      continue
+    }
+    if (inNextSentence) {
+      nextSentence = current
+      break
+    }
+    sameSentence.push(current)
+    current = ''
+    if (/[。！？!?\n.]/.test(token)) inNextSentence = true
+  }
+  if (!inNextSentence) sameSentence.push(current)
+  else if (nextSentence === null) nextSentence = current || null
+
+  if (sameSentence[0] && IMMEDIATE_PREMATURE_SUFFIX.test(sameSentence[0])) return true
+  for (let i = 1; i < sameSentence.length; i++) {
+    const clause = sameSentence[i]!
+    if (CLAUSE_CONTRASTIVE_NEGATION.test(clause) || CLAUSE_BARE_NEGATION.test(clause)) return true
+  }
+  return nextSentence !== null && NEXT_SENTENCE_NEGATION.test(nextSentence)
 }
 
 function findStructuredTerminalEnding(
@@ -200,10 +229,11 @@ function findStructuredTerminalEnding(
     for (const signal of TERMINAL_COMPLETION_SIGNALS) {
       const match = signal.phrase.exec(userText)
       if (!match || !signal.metadata.test(metadata)) continue
-      const { prefix, suffix, negationSuffix } = getTerminalMatchClause(userText, match.index, match.index + match[0].length)
+      const matchEnd = match.index + match[0].length
+      const { prefix, suffix } = getTerminalMatchClause(userText, match.index, matchEnd)
       if (
         PREMATURE_ENDING_PREFIX.test(prefix.slice(-14))
-        || PREMATURE_ENDING_SUFFIX.test(negationSuffix.slice(0, 32))
+        || hasTrailingEndingNegation(userText.slice(matchEnd))
         || HYPOTHETICAL_ENDING_PREFIX.test(prefix)
         || QUESTION_ENDING_PREFIX.test(prefix)
         || QUESTION_ENDING_SUFFIX.test(suffix)
