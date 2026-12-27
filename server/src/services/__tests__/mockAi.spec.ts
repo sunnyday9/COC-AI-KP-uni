@@ -226,7 +226,10 @@ describe('MOCK_AI=1 — chatForAgent deterministic script', () => {
     stubMockEnv()
     const toolNames = new Set(COC_KP_TOOLS.map((t) => t.function.name))
     const requiredByName = new Map(
-      COC_KP_TOOLS.map((t) => [t.function.name, (t.function.parameters.required as string[] | undefined) ?? []]),
+      COC_KP_TOOLS.map((t) => {
+        const req = t.function.parameters.required
+        return [t.function.name, Array.isArray(req) ? req.filter((v): v is string => typeof v === 'string') : []]
+      }),
     )
     const namesToCheck = [
       'melee_attack', 'ranged_attack', 'first_aid', 'medicine',
@@ -241,12 +244,14 @@ describe('MOCK_AI=1 — chatForAgent deterministic script', () => {
     expect(calls.some((c) => c.name === 'investigation_progress')).toBe(false)
     for (const c of calls) {
       expect(toolNames.has(c.name)).toBe(true)
-      const parsed = JSON.parse(c.arguments) as Record<string, unknown>
+      const parsed: unknown = JSON.parse(c.arguments)
+      expect(parsed && typeof parsed === 'object' && !Array.isArray(parsed)).toBe(true)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
       for (const req of requiredByName.get(c.name) ?? []) {
         expect(parsed).toHaveProperty(req)
       }
       if (c.name === 'medicine' || c.name === 'first_aid') {
-        expect(typeof parsed.success).toBe('boolean')
+        expect('success' in parsed && typeof parsed.success === 'boolean').toBe(true)
       }
     }
     expect(calls.map((c) => c.name)).toEqual([

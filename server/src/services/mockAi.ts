@@ -48,17 +48,16 @@ const TOOL_ARGS: Record<string, Record<string, unknown>> = {
   transition_scene: { sceneName: '旧图书馆' },
   san_check: { currentSan: 60, successLoss: '1', failureLoss: '1d6' },
   opposed_check: { sideAName: '调查员格斗', sideAValue: 60, sideBName: 'NPC闪避', sideBValue: 45, tieBreaker: 'attacker' },
-  melee_attack: { weapon: '匕首', damage: '1d4+2' },
-  ranged_attack: { weapon: '手枪', damage: '1d10' },
-  first_aid: { target: '自己' },
-  medicine: { target: '自己' },
-  apply_major_wound: {},
-  trigger_insanity: {},
+  melee_attack: { sideAName: '调查员格斗', sideAValue: 60, sideBName: 'NPC闪避', sideBValue: 45, tieBreaker: 'attacker', damageExpr: '1d4+2', investigatorSide: 'B' },
+  ranged_attack: { skillName: '手枪', skillValue: 60, difficulty: 'regular', damageExpr: '1d10', targetIsInvestigator: false },
+  first_aid: { success: true },
+  medicine: { success: true, healExpr: '1d3' },
+  apply_major_wound: { hpMax: 10, damageDealt: 5, hpAfter: 5 },
+  trigger_insanity: { sanLost: 5, intValue: 50 },
   spend_luck: { amount: 5 },
   adjust_mp: { delta: -1 },
   adjust_san: { delta: -1 },
   end_game: { outcome: 'survival', title: '真相大白', summary: '调查员揭开了真相。' },
-  investigation_progress: {},
 }
 
 /* ═══════════════════ Helpers ═══════════════════ */

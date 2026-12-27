@@ -1326,6 +1326,7 @@ export class RoomService {
       content: '',
       ownerChanged: false,
       failed: false,
+      errorMessageId: null as string | null,
     } : null
     let checkpointChunkCount = 0
     let checkpointChunkBytes = 0
@@ -1430,12 +1431,12 @@ export class RoomService {
             }
           },
           onError: () => {
-            if (draft) draft.failed = true
-            // 回合失败可见化：系统消息进流（同时供客户端清除「KP 推进中」占位）
-            append(
-              { id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, timestamp: Date.now(), role: 'system', content: 'KP 回合失败，请稍后重试。' },
-              'system',
-            )
+            const message: Message = { id: `sys_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, timestamp: Date.now(), role: 'system', content: 'KP 回合失败，请稍后重试。' }
+            if (draft) {
+              draft.failed = true
+              draft.errorMessageId = message.id
+            }
+            append(message, 'system')
           },
         },
       },
@@ -1448,21 +1449,28 @@ export class RoomService {
       if (this.disposed || !isOwnerCurrent()) return false
       execution?.signal.throwIfAborted()
       const snapshot = this.snapshot()
-      const sceneChanged = draft.scene !== snapshot.scene
-      const ended = draft.ending !== null
-      const events = draft.events.flatMap((event): RoomEvent[] => {
-        if (event.type === 'state_patch' && event.payload.path === 'ending') {
-          return [event, { type: 'room_meta', payload: {
-            phase: 'ended', turnWindowMs: snapshot.turnWindowMs, members: this.members,
-          } }]
-        }
-        return [event]
-      })
-      snapshot.phase = ended ? 'ended' : snapshot.phase
-      snapshot.ending = ended ? draft.ending : snapshot.ending
-      snapshot.scene = draft.scene
-      snapshot.clues = draft.clues
-      for (const id of draft.changedCharacters) snapshot.characters[id] = draft.characters[id]!
+      const discardDraft = draft.failed
+      const sceneChanged = !discardDraft && draft.scene !== snapshot.scene
+      const ended = !discardDraft && draft.ending !== null
+      const events = discardDraft
+        ? draft.events.filter((event) =>
+            event.type === 'message_appended' && event.payload.message.id === draft.errorMessageId,
+          )
+        : draft.events.flatMap((event): RoomEvent[] => {
+            if (event.type === 'state_patch' && event.payload.path === 'ending') {
+              return [event, { type: 'room_meta', payload: {
+                phase: 'ended', turnWindowMs: snapshot.turnWindowMs, members: this.members,
+              } }]
+            }
+            return [event]
+          })
+      if (!discardDraft) {
+        snapshot.phase = ended ? 'ended' : snapshot.phase
+        snapshot.ending = ended ? draft.ending : snapshot.ending
+        snapshot.scene = draft.scene
+        snapshot.clues = draft.clues
+        for (const id of draft.changedCharacters) snapshot.characters[id] = draft.characters[id]!
+      }
       snapshot.messages = [...snapshot.messages, ...events.flatMap((event) =>
         event.type === 'message_appended' ? [event.payload.message] : [],
       )]
@@ -1474,7 +1482,7 @@ export class RoomService {
         snapshot.openingCheckpointed = !retryableOpeningFailure
         if (snapshot.openingCheckpointed) snapshot.openingRequired = undefined
       }
-      const checkpointMemory = draft.content
+      const checkpointMemory = !discardDraft && draft.content
         ? this.appendFallbackTurnMemory(draft.content)
         : this.kpMemory
       snapshot.kpMemory = checkpointMemory
@@ -1512,7 +1520,7 @@ export class RoomService {
         this.kpMemory = checkpointMemory
         if (ended) this.clearTurnWindow()
       }, actionUpdates, turn)
-      if (draft.content) {
+      if (!discardDraft && draft.content) {
         this.recordCompletedTurn()
         void this.refineSharedTurnMemory(ownerUserId, draft.content, checkpointMemory)
       }

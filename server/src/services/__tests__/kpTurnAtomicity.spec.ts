@@ -30,7 +30,7 @@ vi.mock('../ragService.js', () => ({
   listStories: vi.fn(() => [{ storyId: 'story_atom', name: '古宅', chunkCount: 1, indexedAt: 0 }]),
 }))
 
-import { invokeKPAgent, type KpMessage } from '../../agent/kpGraph.js'
+import { invokeKPAgent } from '../../agent/kpGraph.js'
 import type { ScriptContext } from '../../agent/scriptContext.js'
 import { createCharacterMutatorFactory } from '../../rule-engine/characterMutators.js'
 import { getDb } from '../../db/index.js'
@@ -96,7 +96,7 @@ describe('PR-9 runKpTurn atomicity and guards', () => {
 
     const onEnd = vi.fn<KpTurnHandlers['onEnd']>()
     const onError = vi.fn<KpTurnHandlers['onError']>()
-    const characters = { a: makeSheet() }
+    const characters: Record<string, COCCharacterSheet> = { a: makeSheet() }
 
     await runKpTurn(
       1,
@@ -131,7 +131,7 @@ describe('PR-9 runKpTurn atomicity and guards', () => {
 
     const onEnd = vi.fn<KpTurnHandlers['onEnd']>()
     const onError = vi.fn<KpTurnHandlers['onError']>()
-    const characters = { a: makeSheet() }
+    const characters: Record<string, COCCharacterSheet> = { a: makeSheet() }
 
     await runKpTurn(
       1,
@@ -179,15 +179,20 @@ describe('PR-9 runKpTurn atomicity and guards', () => {
 
     const beforeMemory = room.snapshot().kpMemory
     const beforeHp = room.snapshot().characters.char_a!.derived.hp
+    const beforeClues = room.snapshot().clues
 
     invokeKPAgentMock
       .mockResolvedValueOnce({
         content: '暗箭射中了你。',
-        toolCalls: [{ id: 'hp_err', name: 'adjust_hp', arguments: '{"characterId":"char_a","delta":-4}' }],
+        toolCalls: [
+          { id: 'sc_err', name: 'transition_scene', arguments: '{"sceneName":"地下室"}' },
+          { id: 'cl_err', name: 'grant_clue', arguments: '{"description":"祭坛符号","clueId":"altar"}' },
+          { id: 'hp_err', name: 'adjust_hp', arguments: '{"characterId":"char_a","delta":-4}' },
+        ],
       })
       .mockRejectedValueOnce(new Error('upstream 500'))
 
-    await room.submitPlayerChat(userId, '推开木门', 'act_c7_1')
+    await room.submitPlayerChat(userId, '推开木门')
     await vi.waitFor(() => {
       const msgs = room.snapshot().messages
       expect(msgs.some((m) => m.content.includes('KP 回合失败'))).toBe(true)
@@ -197,6 +202,7 @@ describe('PR-9 runKpTurn atomicity and guards', () => {
     const snap = room.snapshot()
     expect(snap.characters.char_a!.derived.hp).toBe(beforeHp)
     expect(snap.scene).toBe('书房')
+    expect(snap.clues).toEqual(beforeClues)
     expect(snap.kpMemory).toEqual(beforeMemory)
     expect(snap.messages.some((m) => m.content.includes('守密人正在思考'))).toBe(false)
     expect(snap.messages.some((m) => m.content.includes('暗箭射中了你'))).toBe(false)
@@ -229,7 +235,7 @@ describe('PR-9 runKpTurn atomicity and guards', () => {
       },
     )
 
-    const nextMessages = invokeKPAgentMock.mock.calls[1][0] as KpMessage[]
+    const nextMessages = invokeKPAgentMock.mock.calls[1][0]
     const assistantMsg = nextMessages.find((m) => m.role === 'assistant')
     expect(assistantMsg?.tool_calls?.map((tc) => tc.function?.arguments)).toEqual([
       '{}',
