@@ -352,6 +352,17 @@ describe('kpTurnService (MOCK_AI 服务端图内循环)', () => {
     { userText: '我们破坏了仪式但是未得手于他的计划', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏了仪式，但是失败了两次并带着失败的教徒撤退了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏了仪式。但是未完成他的计划', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式失败收场了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式失败告终了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式未遂而终了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式失败后撤退了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式失败三次', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式未能阻止他', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式未有结果', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式但是未完成他的伟大的计划', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式但是未完成他的人民的计划', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式但是未完成他的宏伟的计划', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
+    { userText: '我们破坏了仪式，但是失败了两次却带着失败的教徒撤退了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
     { userText: '我们破坏了仪式。\r\n但是失败了', ending: { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' } },
   ])('否定完成措辞不能触发结构化终局：$userText', async ({ userText, ending }) => {
     const result = await runTurnWithTerminalEndings(userText, [ending])
@@ -418,6 +429,9 @@ describe('kpTurnService (MOCK_AI 服务端图内循环)', () => {
     '我们破坏了仪式未完全理解发生了什么',
     '我们破坏了仪式失败了两次的教徒逃走了',
     '我们破坏了仪式未完成的法阵失去了光芒',
+    '我们破坏了仪式，但是未完成并被放弃的法阵失去了光芒',
+    '我们破坏了仪式。但是未完成并被放弃的法阵失去了光芒',
+    '我们破坏了仪式，但是未完成而且被放弃的法阵失去了光芒',
   ])('C-8: 非否定完成后的分句不阻止结构化终局：%s', async (userText) => {
     const result = await runTurnWithTerminalEndings(userText, [
       { name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止。' },
