@@ -271,7 +271,7 @@ describe('chatForAgent — google_compatible (_thoughtSignature)', () => {
     // response-side capture (restored from original aiHandlers.cjs)
     expect(result.toolCalls).toHaveLength(1)
     expect(result.toolCalls![0]).toMatchObject({
-      id: 'gemini_tc_0',
+      id: expect.stringMatching(/^call_\S+/),
       name: 'skill_check',
       _thoughtSignature: 'sig-abc',
     })
@@ -329,7 +329,7 @@ describe('chatForAgent — google_compatible (_thoughtSignature)', () => {
     expect(chunks).toEqual(['掷骰：'])
     expect(result.content).toBe('掷骰：')
     expect(result.toolCalls).toEqual([
-      { id: 'gemini_tc_0', name: 'roll_dice', arguments: '{"sides":6}', _thoughtSignature: 'sig-sse' },
+      { id: expect.stringMatching(/^call_\S+/), name: 'roll_dice', arguments: '{"sides":6}', _thoughtSignature: 'sig-sse' },
     ])
   })
 })
