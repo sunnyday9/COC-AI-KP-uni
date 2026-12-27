@@ -35,6 +35,7 @@ function mockRolls(values: Array<[value: number, sides: number]>) {
 
 afterEach(() => {
   vi.restoreAllMocks()
+  vi.unstubAllEnvs()
 })
 
 describe('toolContextFactory rollD100WithModifiers', () => {
@@ -71,5 +72,22 @@ describe('toolContextFactory parseDiceExpr', () => {
     vi.restoreAllMocks()
     mockRolls([[1, 4]])
     expect(makeRealCtx().parseDiceExpr('1d4-5')).toBe(0)
+  })
+})
+
+describe('toolContextFactory MOCK_AI determinism', () => {
+  it('returns deterministic rolls when MOCK_AI=1 and uses Math.random when MOCK_AI=0', () => {
+    vi.spyOn(Math, 'random').mockReturnValue(0.999)
+    vi.stubEnv('MOCK_AI', '1')
+    const mockCtx = makeRealCtx()
+    expect(mockCtx.rollD(100)).toBe(25)
+    expect(mockCtx.rollD(6)).toBe(2)
+    expect(mockCtx.parseDiceExpr('1d6')).toBe(2)
+    expect(mockCtx.rollD100WithModifiers(1, 0)).toBe(25)
+
+    vi.stubEnv('MOCK_AI', '0')
+    const realCtx = makeRealCtx()
+    expect(realCtx.rollD(100)).toBe(100)
+    expect(realCtx.rollD(6)).toBe(6)
   })
 })
