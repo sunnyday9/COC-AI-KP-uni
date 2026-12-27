@@ -109,6 +109,50 @@ describe('room transient queue pressure recovery (#126)', () => {
     vi.unstubAllEnvs()
   })
 
+  it('joins archived and live history once, excluding a pending echo across the cutoff', async () => {
+    const roomId = 'room_archive_boundary'
+    seedRoomRow(roomId, 36, { hasNarrative: true, turnWindowMs: 60_000 })
+    const room = (await roomServiceModule.joinRoom(roomId, 36, 'user_36'))!
+    const author = { userId: 36, roleName: 'KP' }
+    room.appendMessage({ id: 'old', timestamp: 1, role: 'kp', content: 'Old clue' }, author)
+    await room.queuePlayerChat(36, 'Examine the map', 'map-action')
+    for (let i = 0; i < 40; i++) {
+      room.appendMessage({ id: 'log-' + i, timestamp: i + 2, role: 'system', content: 'roll' }, author)
+    }
+    room.appendMessage({ id: 'new', timestamp: 42, role: 'kp', content: 'New clue' }, author)
+    const archived = [...room.getMessages()]
+    vi.spyOn(roomStorage, 'readArchivedTurnHistory').mockImplementation(async (_, before, excluded) =>
+      archived.slice(0, archived.findIndex(m => m.id === before))
+        .filter(m => m.role !== 'system' && !excluded.has(m.id)))
+    await room.persistSnapshot()
+    const saved = JSON.parse(snapshots.at(-1)!)
+    expect(saved.messages).toHaveLength(40)
+    expect.soft(room.getMessages()).toHaveLength(saved.messages.length)
+    await room.flushTurn()
+    const messages = vi.mocked(kpTurnService.runKpTurn).mock.calls[0]![1].messages as { content: string }[]
+    expect(messages.slice(1).map(m => m.content)).toEqual(['Old clue', 'New clue', expect.stringContaining('Examine the map')])
+  })
+
+  it('allows a failed opening to retry on rejoin in the same worker and checkpoints success once', async () => {
+    const roomId = 'room_open_retry'
+    seedRoomRow(roomId, 37, { openingRequired: true, hasNarrative: true })
+    vi.mocked(kpTurnService.runKpTurn).mockImplementationOnce(async (_, __, turn) => {
+      turn.handlers.onError('temporary failure')
+    })
+    const room = (await roomServiceModule.joinRoom(roomId, 37, 'user_37'))!
+    await expect.poll(() => room.isIdle()).toBe(true)
+    expect(JSON.parse(snapshots.at(-1)!)).toMatchObject({ openingRequired: true, openingCheckpointed: false })
+    expect(kpTurnService.runKpTurn).toHaveBeenCalledTimes(1)
+    expect(await roomServiceModule.joinRoom(roomId, 37, 'user_37')).toBe(room)
+    await expect.poll(() => room.isIdle()).toBe(true)
+    expect(room.snapshot().openingCheckpointed).toBe(true)
+    expect(room.snapshot().openingRequired).toBeUndefined()
+    await roomServiceModule.joinRoom(roomId, 37, 'user_37')
+    expect(room.isIdle()).toBe(true)
+    expect(kpTurnService.runKpTurn).toHaveBeenCalledTimes(2)
+    expect(room.getMessages().filter(m => m.role === 'kp')).toHaveLength(1)
+  })
+
   it('retries queue_full with backoff instead of pausing or dropping the accepted action', async () => {
     vi.mocked(kpTurnService.runKpTurn).mockClear()
     admission.acquire
