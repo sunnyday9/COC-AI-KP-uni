@@ -40,5 +40,14 @@ describe('KP narrative validation', () => {
     expect(cleanTextSimulation('HP 变为：7/10，房门震动。')).toBe('房门震动。')
     expect(cleanTextSimulation('你翻开书。受到 3 点 灼烧 伤害。门开了。')).toBe('你翻开书。门开了。')
     expect(cleanTextSimulation('SAN 损失：3 点。')).toBe(cleanTextSimulation('SAN 减少 3'))
+    expect(cleanTextSimulation('你推开了门 d100: 45，然后灯灭了。')).toBe('你推开了门，然后灯灭了。')
+    expect(cleanTextSimulation('d100: 45 → 成功之门打开了。')).toBe('→ 成功之门打开了。')
+  })
+
+  it('evaluates long whitespace after 目标值 in linear time', () => {
+    const pathological = '目标值' + ' '.repeat(25_000) + 'x'
+    const started = performance.now()
+    expect(hasTextSimulation(pathological)).toBe(false)
+    expect(performance.now() - started).toBeLessThan(100)
   })
 })

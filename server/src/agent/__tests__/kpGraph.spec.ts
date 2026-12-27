@@ -131,4 +131,63 @@ describe('server/agent/kpGraph', () => {
     const result = await invokeKPAgent([{ role: 'tool', content: '{"roll":2,"sides":6}' }], llm)
     expect(result.toolCalls).toEqual([a, b])
   })
+
+  it('replaces a first-pass adjust_hp on the same target when retry supplies melee_attack', async () => {
+    const hpA = { id: 'hpA', name: 'adjust_hp', arguments: '{"characterId":"a","delta":-2}' }
+    const sanA = { id: 'sanA', name: 'adjust_san', arguments: '{"characterId":"a","delta":-1}' }
+    const attackA = { id: 'hitA', name: 'melee_attack', arguments: '{"characterId":"a","investigatorSide":"B"}' }
+    const llm = vi.fn<InvokeLLM>()
+      .mockResolvedValueOnce({ content: '你扑上去。', toolCalls: [hpA, sanA] })
+      .mockResolvedValueOnce({ toolCalls: [attackA] })
+    const result = await createKPGraph(llm).invoke({ messages: [{ role: 'user', content: '我攻击他' }] })
+    expect(result.validationResult).toBe('valid')
+    expect(result.toolCalls).toEqual([sanA, attackA])
+  })
+
+  it('keeps first-pass adjust_hp for another investigator when retry supplies melee_attack', async () => {
+    const hpA = { id: 'hpA', name: 'adjust_hp', arguments: '{"characterId":"a","delta":-2}' }
+    const attackB = { id: 'hitB', name: 'melee_attack', arguments: '{"characterId":"b","investigatorSide":"B"}' }
+    const llm = vi.fn<InvokeLLM>()
+      .mockResolvedValueOnce({ content: '混战爆发。', toolCalls: [hpA] })
+      .mockResolvedValueOnce({ toolCalls: [attackB] })
+    const result = await createKPGraph(llm).invoke({ messages: [{ role: 'user', content: '我攻击他' }] })
+    expect(result.validationResult).toBe('valid')
+    expect(result.toolCalls).toEqual([hpA, attackB])
+  })
+
+  it.each(['before', 'after'])('supersedes retry adjust_hp %s melee_attack when both roll_dice and adjust_hp are missing', async (position) => {
+    const attack = { id: 'hit', name: 'melee_attack', arguments: '{"characterId":"a","investigatorSide":"B"}' }
+    const hp = { id: 'hp', name: 'adjust_hp', arguments: '{"characterId":"a","delta":-2}' }
+    const llm = vi.fn<InvokeLLM>()
+      .mockResolvedValueOnce({ content: '刀锋落下。' })
+      .mockResolvedValueOnce({ toolCalls: position === 'before' ? [hp, attack] : [attack, hp] })
+    const result = await createKPGraph(llm).invoke({
+      messages: [
+        { role: 'tool', content: '{"success":true,"skillName":"格斗"}' },
+        { role: 'tool', content: '{"roll":4,"sides":6}' },
+      ],
+    })
+    expect(result.validationResult).toBe('valid')
+    expect(result.toolCalls).toEqual([attack])
+  })
+
+  it('preserves distinct grant_clue calls while deduplicating identical ones in a retry', async () => {
+    const clueA = { id: 'c1', name: 'grant_clue', arguments: '{"description":"泛黄的日记"}' }
+    const clueB = { id: 'c2', name: 'grant_clue', arguments: '{"description":"生锈的铜钥匙"}' }
+    const clueADup = { id: 'c3', name: 'grant_clue', arguments: '{"description":"泛黄的日记"}' }
+    const llm = vi.fn<InvokeLLM>()
+      .mockResolvedValueOnce({ content: '你翻开抽屉。' })
+      .mockResolvedValueOnce({ toolCalls: [clueA, clueB, clueADup] })
+    const result = await createKPGraph(llm).invoke({
+      messages: [
+        { role: 'user', content: '我观察房间。' },
+        { role: 'assistant', content: '房间很暗。' },
+        { role: 'user', content: '我再看看书桌。' },
+        { role: 'assistant', content: '桌上落满灰尘。' },
+        { role: 'user', content: '我仔细翻找抽屉。' },
+      ],
+    })
+    expect(result.validationResult).toBe('valid')
+    expect(result.toolCalls).toEqual([clueA, clueB])
+  })
 })
