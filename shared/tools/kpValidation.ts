@@ -1,48 +1,58 @@
-/**
- * KP 回合输出校验规则 — SINGLE SOURCE OF TRUTH（T3 #39）。
- *
- * 这组规则在产品里是质量门槛（server/src/agent/kpGraph.ts 的 validate 节点：
- * 缺 required 工具 → forceTools 重试；文字模拟骰子 → 清洗/重试），同时也是
- * 三层评测的客观评测器（spec #36 / ADR-0006：格式遵循率的判定基础，由
- * training/eval 的评测 harness 复用）。规则必须单源——两处各写一份必然漂移。
- *
- * 从 kpGraph.ts 原样搬出（内容逐字保留，行为不变）；kpGraph 从这里导入。
- */
+const target = /目标(?:值\s*[:：=≤]?|≤)\s*\d+\b/
+const outcome = /→\s*(?:大?成功|大?失败|极难成功|困难成功)/
+const statChange = /\b(?:HP|MP|SAN)\s*(?:下降|降低?|变[成化]?|减少?|损失?|失去|消耗?|耗费?|低|[至为到])[至到为掉]?了?[:：=]?\s*/
+const statValue = /\d+(?:d\d+)?\b(?:\s*\/\s*\d+(?:d\d+)?\b)?(?:\s*点)?/
 
-/** 文字模拟检测：叙事正文里出现这些模式 = 在文字里编造骰子/数值变化。 */
 export const TEXT_SIMULATION_PATTERNS: RegExp[] = [
-  /\bd\d+\s*[:=：]\s*\d+/i,
-  /\d+d\d+\s*[:=：]\s*\d+/i,
-  /投骰[结果]*\s*[:：]\s*\d+/,
-  /HP\s*[降变至为低到].{0,8}\d+/,
-  /SAN\s*[降损失至为低到].{0,8}\d+/,
-  /MP\s*[降消耗至为低到].{0,8}\d+/,
-  /受到\s*\d+\s*点.{0,4}伤害/,
-  /伤害\s*\d+d\d+/,
-  /d100\s*[:：]?\s*\d+/i,
-  /目标[值≤]\s*\d+/,
+  /(?:(?:投骰(?:结果)?|伤害)[:：]?\s*)?\b(?:\d*d\d+\s*[:=：]\s*|d100[ \t]+)\d+\b/i,
+  /投骰(?:结果)?\s*[:：=]\s*\d+\b/,
+  new RegExp(statChange.source + statValue.source, 'i'),
+  /(?:损失|消耗|失去)\s*\d+\s*(?:点\s*)?\b(?:HP|MP|SAN)\b/i,
+  /受到\s*\d+\s*点[ \tA-Za-z()（）\u4e00-\u9fff]{0,24}?伤害[，,]?/,
+  /伤害\s*\d+d\d+\b(?:[ \t]*[+-][ \t]*\d+\b)?/i,
+  target,
 ]
 
+const simulation = new RegExp(TEXT_SIMULATION_PATTERNS.map(pattern => pattern.source).join('|'), 'i')
+const rollSuffix = new RegExp('^(?:[ \\t]*/[ \\t]*' + target.source + ')?(?:[ \\t]*' + outcome.source + ')?')
+const wrapped = /\*\*([^*]+)\*\*|（([^（）]+)）|\(([^()]+)\)/
+const spans = new RegExp(wrapped.source + '|' + simulation.source, 'gi')
+
 export function hasTextSimulation(text: string | null | undefined): boolean {
-  if (!text) return false
-  for (let i = 0; i < TEXT_SIMULATION_PATTERNS.length; i++) {
-    if (TEXT_SIMULATION_PATTERNS[i].test(text)) return true
+  return !!text && simulation.test(text)
+}
+
+function stripSimulation(text: string): string {
+  let cleaned = ''
+  let start = 0
+  for (const match of text.matchAll(spans)) {
+    if (match.index < start) continue
+    const [span, bold, wide, narrow] = match
+    const body = bold ?? wide ?? narrow
+    if (body && !hasTextSimulation(body)) continue
+    cleaned += text.slice(start, match.index)
+    start = match.index + span.length
+    if (body) {
+      const rest = stripSimulation(body)
+      const heading = /^(?:检定|伤害结算)[:：]?$/.test(rest) ||
+        (/^[A-Z\u4e00-\u9fff]{1,5}检定[:：]?$/.test(rest) && (target.test(body) || outcome.test(body)))
+      if (rest && !(heading && body.trimStart().startsWith(rest))) {
+        cleaned += span.replace(body, () => rest)
+        continue
+      }
+    }
+    start += text.slice(start).match(rollSuffix)?.[0].length ?? 0
+    const punctuation = text.slice(start).match(/^[ \t]*[，。！？；,.!?;]/)
+    if (!punctuation) continue
+    if (!cleaned.trim() || /[。！？.!?]\s*$/.test(cleaned)) start += punctuation[0].length
+    else cleaned = cleaned.replace(/[，,][ \t]*$/, '')
   }
-  return false
+  return (cleaned + text.slice(start)).trim()
 }
 
 export function cleanTextSimulation(text: string | null | undefined): string {
-  if (!text) return ''
-  const cleaned = text
-    .replace(/\*\*[^*]*(?:检定|伤害结算|d\d+|投骰|目标值)[^*]*\*\*/g, '')
-    .replace(/[（(][^)）]*d\d+[^)）]*[)）]/g, '')
-    .replace(/→\s*(?:成功|失败|大成功|大失败|极难成功|困难成功)/g, '')
-    .replace(/HP\s*[降变至为].{0,15}\d+\/\d+/g, '')
-    .replace(/SAN\s*[降损失].{0,15}\d+/g, '')
-    .replace(/受到\s*\d+\s*点.{0,4}伤害[，。]?/g, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-  return cleaned || text
+  if (!text || !hasTextSimulation(text)) return text ?? ''
+  return stripSimulation(text).replace(/\n{3,}/g, '\n\n') || '…'
 }
 
 /**

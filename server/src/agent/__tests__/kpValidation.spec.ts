@@ -5,8 +5,10 @@ describe('KP narrative validation', () => {
   it.each([
     'd100: 45', 'D100 45', '1d8 = 4', '投骰: 45', '投骰结果：45',
     'HP 降至 4', 'HP 变为 4/10', 'SAN 损失 2', 'SAN 减少 3', 'MP 消耗 2',
-    '受到 3 点来自远古怪物的精神伤害', '伤害 1d6', '目标值 45', '目标≤45',
-    '**d100: 45**', '（1d8 = 4）', 'd100: 45 / 目标≤50 → 成功',
+    'SAN 下降了 4 点', '受到 3 点来自远古怪物的精神伤害', '受到 3 点（灼烧）伤害',
+    '伤害 1d6', '伤害 1d6 + 2', '目标值 45', '目标≤45',
+    '**d100: 45**', '（1d8 = 4）', 'd100: 45 / 目标≤50 → 成功', '**d100: 45** → 成功',
+    '**侦查检定（d100: 45 / 目标≤50）→ 成功**',
   ])('removes %s without dropping the next sentence', (simulation) => {
     const raw = simulation + ' 你命中了。'
     expect(hasTextSimulation(raw)).toBe(true)
@@ -23,6 +25,7 @@ describe('KP narrative validation', () => {
     '你记下**检定规则**，又读了一遍（需要 d100）。',
     'SAN 损失很惨重。第 3 扇门开了。',
     '代号 id100: 45 仍然可见。',
+    '你看见路线图上的“起点 → 成功之门”。',
   ])('preserves prose around a separate simulated roll in %s', (text) => {
     expect(hasTextSimulation(text)).toBe(false)
     expect(cleanTextSimulation(text)).toBe(text)
@@ -31,5 +34,11 @@ describe('KP narrative validation', () => {
 
   it('keeps the words inside mixed bold and parenthetical spans', () => {
     expect(cleanTextSimulation('**门开了。d100: 45**（HP 降至 4风停了。）')).toBe('**门开了。**（风停了。）')
+  })
+
+  it('preserves sentence boundaries when the removed effect has punctuation', () => {
+    expect(cleanTextSimulation('HP 变为：7/10，房门震动。')).toBe('房门震动。')
+    expect(cleanTextSimulation('你翻开书。受到 3 点 灼烧 伤害。门开了。')).toBe('你翻开书。门开了。')
+    expect(cleanTextSimulation('SAN 损失：3 点。')).toBe(cleanTextSimulation('SAN 减少 3'))
   })
 })

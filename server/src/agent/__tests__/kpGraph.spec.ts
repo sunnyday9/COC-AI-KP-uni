@@ -68,14 +68,15 @@ describe('server/agent/kpGraph', () => {
     expect(result.toolCalls ?? []).toEqual(calls)
   })
 
-  it('requests only the missing tool and keeps first-pass checks in order', async () => {
-    const checks = ['a', 'b'].map(id => ({ id, name: 'skill_check', arguments: '{"skillName":"侦查"}' }))
+  it('requests only the missing tool and keeps distinct checks in order', async () => {
+    const checks = ['gemini_tc_0', 'gemini_tc_1'].map(id => ({ id, name: 'skill_check', arguments: '{"skillName":"侦查"}' }))
+    const listen = { id: 'gemini_tc_1', name: 'skill_check', arguments: '{"skillName":"聆听"}' }
     const loss = { id: 'san', name: 'san_check', arguments: '{"characterId":"alice"}' }
     const move = { id: 'move', name: 'transition_scene', arguments: '{"sceneName":"书房"}' }
     const llm = vi.fn<InvokeLLM>()
       .mockResolvedValueOnce({ content: '你推开了门。', toolCalls: [...checks, loss] })
       .mockResolvedValueOnce({ content: 'HP 降至 4', toolCalls: [
-        { ...checks[0], id: 'again' }, { ...loss, id: 'duplicate' }, move, move,
+        { ...checks[0], id: 'again' }, listen, { ...loss, id: 'duplicate' }, move, move,
       ] })
     const result = await invokeKPAgent([{ role: 'user', content: '查看走廊' }], llm,
       { sanity: { autoCheck: true }, forceTransitionScene: true })
@@ -84,7 +85,8 @@ describe('server/agent/kpGraph', () => {
     expect(retry.at(-1)?.content).toContain('以下工具: transition_scene。')
     expect(retry[0].content).not.toContain('san_check')
     expect(result.content).toBe('你推开了门。')
-    expect(result.toolCalls).toEqual([...checks, loss, move])
+    expect(result.toolCalls).toEqual([...checks, loss, { ...listen, id: expect.any(String) }, move])
+    expect(new Set(result.toolCalls?.map(call => call.id)).size).toBe(5)
   })
 
   it('stops after a failed retry and keeps the cleaned narrative and first calls', async () => {
@@ -109,13 +111,12 @@ describe('server/agent/kpGraph', () => {
     expect(result.toolCalls).toEqual([roll])
   })
 
-  it('accepts an equivalent attack on retry without also applying its HP change twice', async () => {
+  it.each(['before', 'after'])('accepts the attack without the extra HP change %s it', async (position) => {
     const attack = { id: 'hit', name: 'melee_attack', arguments: '{"characterId":"a","investigatorSide":"B"}' }
+    const hp = { id: 'hp', name: 'adjust_hp', arguments: '{"characterId":"a","delta":-2}' }
     const llm = vi.fn<InvokeLLM>()
       .mockResolvedValueOnce({ content: '你拔出刀。' })
-      .mockResolvedValueOnce({ toolCalls: [
-        attack, { id: 'hp', name: 'adjust_hp', arguments: '{"characterId":"a","delta":-2}' },
-      ] })
+      .mockResolvedValueOnce({ toolCalls: position === 'before' ? [hp, attack] : [attack, hp] })
     const result = await createKPGraph(llm).invoke({ messages: [{ role: 'user', content: '我攻击他' }] })
     expect(result.validationResult).toBe('valid')
     expect(result.toolCalls).toEqual([attack])
