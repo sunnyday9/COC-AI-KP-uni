@@ -1,5 +1,5 @@
 import type { KpMessage } from './kpGraph.js'
-import { classifyIntentByRules, COMBAT_SKILLS } from './kpIntent.js'
+import { COMBAT_SKILLS } from './kpIntent.js'
 
 export type ResolveTarget = (name: string, args: Record<string, unknown>) => string | null
 export type ReadSanity = (id: string) => { sanAfter: number; dailySanLoss: number; intValue: number } | undefined
@@ -17,6 +17,15 @@ export function parseToolResultContent(content: string | null | undefined): Reco
   }
 }
 
+function isToolError(content: string): boolean {
+  const trimmed = content.trimStart()
+  if (trimmed.startsWith('error:')) return true
+  const firstLine = trimmed.split('\n', 1)[0]
+  if (firstLine.startsWith('【结果摘要】') && /(?:^】|；)error:/.test(firstLine.slice('【结果摘要】'.length - 1))) return true
+  const data = parseToolResultContent(content)
+  return typeof data?.error === 'string' && data.error.trim().length > 0
+}
+
 function* toolBatches(messages: KpMessage[]) {
   for (let i = 0; i < messages.length; i++) {
     const assistant = messages[i]
@@ -26,7 +35,7 @@ function* toolBatches(messages: KpMessage[]) {
     while (messages[i + 1]?.role === 'tool') {
       const { tool_call_id: id, content } = messages[++i]
       const fn = id && calls.get(id)
-      if (!fn || !fn.name || content.startsWith('error:')) continue
+      if (!fn || !fn.name || isToolError(content)) continue
       calls.delete(id)
       results.push({ name: fn.name, args: fn.arguments, content })
     }
@@ -37,9 +46,9 @@ function* toolBatches(messages: KpMessage[]) {
 export function combatFollowUps(messages: KpMessage[]): string[] {
   let user = messages.length - 1
   while (user >= 0 && messages[user].role !== 'user') user--
-  if (user < 0 || classifyIntentByRules(messages[user].content) !== 'combat') return []
   let previousHit = false
   for (const { results, last } of toolBatches(messages.slice(user + 1))) {
+    const hasIntegratedAttack = results.some(r => r.name === 'melee_attack' || r.name === 'ranged_attack')
     const hit = results.some(({ name, content }) => {
       const data = parseToolResultContent(content)
       if (name === 'opposed_check') return data?.winner === 'A'
@@ -47,12 +56,13 @@ export function combatFollowUps(messages: KpMessage[]): string[] {
         COMBAT_SKILLS.some(skill => String(data.skillName).includes(skill))
     })
     if (last) {
+      if (hasIntegratedAttack) return []
       const tools = hit ? ['roll_dice'] : []
       if (previousHit && results.some(r => r.name === 'roll_dice' && typeof parseToolResultContent(r.content)?.roll === 'number')
           && !results.some(r => r.name === 'adjust_hp')) tools.push('adjust_hp')
       return tools
     }
-    previousHit = hit
+    previousHit = hit && !hasIntegratedAttack
   }
   return []
 }

@@ -740,7 +740,10 @@ function mergeRetryCalls(
     const next = retryIdentity(call, resolveTarget)
     if (next && entries.some(({ identity: prior, fromFirst }) => {
       if (!prior || prior.target !== next.target) return false
-      if (prior.name !== next.name) return !!TOOL_EQUIVALENTS[prior.name]?.includes(next.name)
+      if (prior.name !== next.name) {
+        if (TOOL_EQUIVALENTS[prior.name]?.includes(next.name)) return true
+        return acceptsOpposed && next.name === 'opposed_check' && !!TOOL_EQUIVALENTS[prior.name]?.includes('skill_check')
+      }
       if (next.check !== undefined) return fromFirst ? prior.check === next.check : prior.id === next.id
       if (SETTLEMENT_TOOLS.has(next.name)) return true
       return prior.argsKey === next.argsKey
@@ -748,7 +751,9 @@ function mergeRetryCalls(
     if (next && satisfiesMissing && equivs) {
       for (let i = entries.length - 1; i >= 0; i--) {
         const prior = entries[i].identity
-        if (!prior || prior.target !== next.target || !equivs.includes(prior.name)) continue
+        if (!prior || prior.target !== next.target) continue
+        const supersededOpposed = acceptsOpposed && !entries[i].fromFirst && prior.name === 'opposed_check'
+        if (!equivs.includes(prior.name) && !supersededOpposed) continue
         if (!entries[i].fromFirst || prior.name === 'adjust_hp') entries.splice(i, 1)
       }
     }

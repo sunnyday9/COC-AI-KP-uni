@@ -29,6 +29,7 @@
 import type { ChatBody, ChatMessage, ChatResult, ToolCallResult } from './aiService.js'
 import type { ModelOption } from '../../../shared/constants/providers.js'
 import { classifyIntentByRules, COMBAT_SKILLS } from '../agent/kpIntent.js'
+import { combatFollowUps } from '../agent/kpToolHistory.js'
 
 /* ═══════════════════ Constants ═══════════════════ */
 
@@ -145,7 +146,7 @@ function mockContinuation(messages: ChatMessage[]): { content: string; toolCalls
       return { content: '', toolCalls: [makeToolCall('roll_dice', TOOL_ARGS.roll_dice ?? { sides: 6 }, 0)] }
     }
     if (typeof parsed.roll === 'number' && typeof parsed.sides === 'number' && !skillName && parsed.currentSan === undefined) {
-      if (classifyIntentByRules(findLastUserText(messages)) !== 'combat') return { content: MOCK_NARRATIVE }
+      if (!combatFollowUps(messages).includes('adjust_hp')) return { content: MOCK_NARRATIVE }
       return { content: '', toolCalls: [makeToolCall('adjust_hp', TOOL_ARGS.adjust_hp ?? { delta: -2 }, 0)] }
     }
     if (skillName) {
