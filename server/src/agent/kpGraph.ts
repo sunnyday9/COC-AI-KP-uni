@@ -903,43 +903,75 @@ function createValidateNode() {
 /*  Node 5: Force Tool Call (tool-only LLM call)                       */
 /* ================================================================== */
 
-function retryIdentity({ name, id, arguments: raw }: KpToolCall, resolveTarget?: ResolveTarget) {
+const SETTLEMENT_TOOLS = new Set([
+  'adjust_hp', 'adjust_san', 'adjust_mp', 'spend_luck',
+  'san_check', 'trigger_insanity', 'reset_day',
+  'melee_attack', 'ranged_attack', 'apply_major_wound', 'first_aid', 'medicine',
+  'cast_spell', 'read_tome', 'environment_damage', 'development_phase',
+  'end_game', 'chase_turn',
+])
+
+function stableStringify(value: unknown): string {
+  if (!value || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return '[' + value.map(stableStringify).join(',') + ']'
+  const pairs = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))
+  return '{' + pairs.map(([k, v]) => JSON.stringify(k) + ':' + stableStringify(v)).join(',') + '}'
+}
+
+type RetryIdentity = {
+  name: string
+  id: string
+  target: unknown
+  check?: string
+  argsKey: string
+}
+
+function retryIdentity({ name, id, arguments: raw }: KpToolCall, resolveTarget?: ResolveTarget): RetryIdentity | null {
   try {
-    const args: Record<string, unknown> = JSON.parse(raw || '{}')
-    const target = resolveTarget ? resolveTarget(name, args) : args.characterId ?? null
+    const args: unknown = JSON.parse(raw || '{}')
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+    const record = args as Record<string, unknown>
+    const target = resolveTarget ? resolveTarget(name, record) : record.characterId ?? null
     let check: string | undefined
-    if (name === 'skill_check') check = JSON.stringify([args.skillName, !!args.isPush])
-    if (name === 'opposed_check') check = JSON.stringify([args.sideAName, args.sideBName])
-    if (name === 'roll_dice') check = String(args.sides ?? 100)
-    return { name, id, target, check }
+    if (name === 'skill_check') check = JSON.stringify([record.skillName, !!record.isPush])
+    if (name === 'opposed_check') check = JSON.stringify([record.sideAName, record.sideBName])
+    if (name === 'inspiration_check') check = JSON.stringify([record.clueDescription])
+    if (name === 'roll_dice') check = String(record.sides ?? 100)
+    return { name, id, target, check, argsKey: stableStringify(record) }
   } catch {
     return null
   }
 }
 
 function mergeRetryCalls(first: KpToolCall[], retry: KpToolCall[], missing: string[], resolveTarget?: ResolveTarget) {
-  const merged = first.slice()
-  const requested = new Set([...missing, ...first.map(call => call.name)])
-  const ids = new Set(first.map(call => call.id))
-  const seen = first.map(call => retryIdentity(call, resolveTarget))
+  const entries = first.map((call) => ({ call, identity: retryIdentity(call, resolveTarget), fromFirst: true }))
+  const requested = new Set([...missing, ...first.map((call) => call.name)])
+  const ids = new Set(first.map((call) => call.id))
   for (const call of retry) {
-    if (!requested.has(call.name) && !TOOL_EQUIVALENTS[call.name]?.some(name => missing.includes(name))) continue
+    const equivs = TOOL_EQUIVALENTS[call.name]
+    const satisfiesMissing = !!equivs?.some((name) => missing.includes(name))
+    if (!requested.has(call.name) && !satisfiesMissing) continue
     const next = retryIdentity(call, resolveTarget)
-    if (next && seen.some((prior, index) => {
+    if (next && entries.some(({ identity: prior, fromFirst }) => {
       if (!prior || prior.target !== next.target) return false
-      if (prior.name !== next.name) {
-        return TOOL_EQUIVALENTS[prior.name]?.includes(next.name) || TOOL_EQUIVALENTS[next.name]?.includes(prior.name)
-      }
-      if (next.check === undefined) return true
-      return index < first.length ? prior.check === next.check : prior.id === next.id
+      if (prior.name !== next.name) return !!TOOL_EQUIVALENTS[prior.name]?.includes(next.name)
+      if (next.check !== undefined) return fromFirst ? prior.check === next.check : prior.id === next.id
+      if (SETTLEMENT_TOOLS.has(next.name)) return true
+      return prior.argsKey === next.argsKey
     })) continue
-    seen.push(next)
+    if (next && satisfiesMissing && equivs) {
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const prior = entries[i].identity
+        if (!prior || prior.target !== next.target || !equivs.includes(prior.name)) continue
+        if (!entries[i].fromFirst || prior.name === 'adjust_hp') entries.splice(i, 1)
+      }
+    }
     let id = call.id
     while (ids.has(id)) id += '_retry'
     ids.add(id)
-    merged.push(id === call.id ? call : { ...call, id })
+    entries.push({ call: id === call.id ? call : { ...call, id }, identity: next, fromFirst: false })
   }
-  return merged
+  return entries.map((entry) => entry.call)
 }
 
 function createForceToolNode(invokeLLM: InvokeLLM) {
@@ -1015,7 +1047,7 @@ function createForceToolNode(invokeLLM: InvokeLLM) {
     return {
       toolCalls: merged.length > 0 ? merged : undefined,
       retryCount: retryCount + 1,
-      _traceEvents: [{ span: 'kp_agent', type: 'force_tools_invoked', data: { requiredTools: missing, newToolCount: merged.length - first.length } }],
+      _traceEvents: [{ span: 'kp_agent', type: 'force_tools_invoked', data: { requiredTools: missing, newToolCount: merged.filter((call) => !first.includes(call)).length } }],
     }
   }
 }

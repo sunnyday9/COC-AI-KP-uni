@@ -1,5 +1,5 @@
-const target = /目标(?:值\s*[:：=≤]?|≤)\s*\d+\b/
-const outcome = /→\s*(?:大?成功|大?失败|极难成功|困难成功)/
+const target = /目标(?:值\s*(?:[:：=≤]\s*)?|≤\s*)\d+\b/
+const outcome = /→\s*(?:大?成功|大?失败|极难成功|困难成功)(?=$|[\s，。！？；,.!?;*）)])/
 const statChange = /\b(?:HP|MP|SAN)\s*(?:下降|降低?|变[成化]?|减少?|损失?|失去|消耗?|耗费?|低|[至为到])[至到为掉]?了?[:：=]?\s*/
 const statValue = /\d+(?:d\d+)?\b(?:\s*\/\s*\d+(?:d\d+)?\b)?(?:\s*点)?/
 
@@ -45,7 +45,7 @@ function stripSimulation(text: string): string {
     const punctuation = text.slice(start).match(/^[ \t]*[，。！？；,.!?;]/)
     if (!punctuation) continue
     if (!cleaned.trim() || /[。！？.!?]\s*$/.test(cleaned)) start += punctuation[0].length
-    else cleaned = cleaned.replace(/[，,][ \t]*$/, '')
+    else cleaned = cleaned.replace(/[，,]?[ \t]*$/, '')
   }
   return (cleaned + text.slice(start)).trim()
 }
