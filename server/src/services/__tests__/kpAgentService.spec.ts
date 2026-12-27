@@ -4,6 +4,10 @@ import { createApp } from '../../app.js'
 import { register } from '../authService.js'
 import { saveSettings } from '../settingsService.js'
 import { invokeKp, invokeKpStream } from '../kpAgentService.js'
+import { chatForAgent } from '../aiService.js'
+import { runKpTurn, type KpTurnHandlers } from '../kpTurnService.js'
+import { createCharacterMutatorFactory } from '../../rule-engine/characterMutators.js'
+import type { COCCharacterSheet } from '../../../../shared/types/character.js'
 import { BadRequestError, UpstreamError } from '../../utils/errors.js'
 
 /**
@@ -75,6 +79,54 @@ async function createUser(username: string): Promise<number> {
 beforeEach(() => {
   state.calls.length = 0
   state.failGenerate = false
+})
+
+describe('runKpTurn force-tools recovery', () => {
+  it('applies HP and SAN once per investigator and keeps independent checks', async () => {
+    const userId = await createUser('kp_recovery')
+    const sheet = (playerName: string): COCCharacterSheet => ({
+      playerName, occupationId: 'doctor', occupationName: '医生',
+      attributes: { str: 50, con: 50, siz: 50, dex: 50, app: 50, int: 50, pow: 60, edu: 50, luck: 50 },
+      skills: {}, occupationSkillKeys: [], personalInterestKeys: [],
+      derived: { hp: 10, hpMax: 10, mp: 12, mpMax: 12, san: 60, sanMax: 99 },
+    })
+    const characters: Record<string, COCCharacterSheet> = { a: sheet('甲'), b: sheet('乙'), c: sheet('丙') }
+    const check = { name: 'skill_check', arguments: '{"characterId":"a","skillName":"侦查","skillValue":50,"difficulty":"regular"}' }
+    const chat = vi.mocked(chatForAgent).mockClear()
+    chat.mockResolvedValueOnce({ content: 'HP 降至 8 房门震动。', toolCalls: [
+      { id: 'gemini_tc_0', name: 'adjust_hp', arguments: '{"delta":-2}' },
+      { id: 'san', name: 'adjust_san', arguments: '{"characterId":"a","delta":-3}' },
+    ] }).mockResolvedValueOnce({ content: '', toolCalls: [
+      { id: 'gemini_tc_0', ...check },
+      { id: 'check2', ...check },
+      { id: 'hp2', name: 'adjust_hp', arguments: '{"delta":-2,"characterId":"a"}' },
+      { id: 'san2', name: 'adjust_san', arguments: '{"delta":-3}' },
+      { id: 'hp3', name: 'adjust_hp', arguments: '{"characterId":"b","delta":-2}' },
+      { id: 'san3', name: 'adjust_san', arguments: '{"characterId":"b","delta":-3}' },
+      { id: 'hp4', name: 'adjust_hp', arguments: '{"characterId":"c","delta":-2}' },
+    ] }).mockResolvedValueOnce({ content: '脚步声停了。' })
+    const onEnd = vi.fn<KpTurnHandlers['onEnd']>()
+    const onToolExecuted = vi.fn<NonNullable<KpTurnHandlers['onToolExecuted']>>()
+    const onError = vi.fn()
+    await runKpTurn(userId, { messages: [{ role: 'user', content: '我攻击他' }] }, {
+      characters, activeCharacterId: 'a', allowedCharacterIds: new Set(['a', 'b']),
+      mutatorFactory: createCharacterMutatorFactory({ resolveSheet: id => id ? characters[id] : null }),
+      handlers: { onChunk: vi.fn(), onToolExecuted, onEnd, onError },
+    })
+
+    expect(onError).not.toHaveBeenCalled()
+    expect(chat).toHaveBeenCalledTimes(3)
+    expect(characters.a.derived).toMatchObject({ hp: 8, san: 57 })
+    expect(characters.b.derived).toMatchObject({ hp: 8, san: 57 })
+    expect(characters.c.derived).toMatchObject({ hp: 10, san: 60 })
+    expect([characters.a.dailySanLoss, characters.b.dailySanLoss]).toEqual([3, 3])
+    expect(onToolExecuted.mock.calls.map(([event]) => event.name)).toEqual([
+      'adjust_hp', 'adjust_san', 'skill_check', 'skill_check', 'adjust_hp', 'adjust_san',
+    ])
+    const end = onEnd.mock.calls[0][0]
+    expect(end.content).toBe('房门震动。\n\n脚步声停了。')
+    expect(new Set(end.toolCalls.map(call => call.id)).size).toBe(6)
+  }, REAL_GRAPH_TIMEOUT_MS)
 })
 
 describe('invokeKp (REST path)', () => {
