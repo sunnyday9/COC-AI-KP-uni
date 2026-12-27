@@ -103,3 +103,67 @@ it('preserves OpenAI Chat call IDs and names across blank SSE fragments', async 
   expect(requests[1].messages.flatMap(message => message.tool_calls?.map(call => call.id) ?? [])).toEqual(ids.slice(0, 2))
   expect(requests[2].messages.filter(message => message.role === 'tool').map(message => message.tool_call_id)).toEqual(ids)
 }, 30_000)
+
+type AnthropicRequest = {
+  messages: { role: string; content: unknown }[]
+}
+const anthropicSse = (...events: object[]) => sse(events)
+
+it('pairs Anthropic tool blocks across two rounds when IDs are omitted and events interleave', async () => {
+  const { requests, end } = await play<AnthropicRequest>('anthropic_messages', [
+    anthropicSse(
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: '', name: 'roll_dice' } },
+      { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: '', name: 'roll_dice' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"sides":6}' } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"sides":8}' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_stop', index: 1 },
+    ),
+    anthropicSse(
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: '', name: 'roll_dice' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '' } },
+      { type: 'content_block_stop', index: 0 },
+    ),
+    anthropicSse(
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '钟声落定。' } },
+    ),
+  ])
+  expect(requests).toHaveLength(3)
+  expect(end.content).toBe('钟声落定。')
+  expect(end.toolCalls.map((call) => call.name)).toEqual(['roll_dice', 'roll_dice', 'roll_dice'])
+  expect(end.toolCalls.map((call) => call.arguments)).toEqual(['{"sides":6}', '{"sides":8}', '{}'])
+  const ids = end.toolCalls.map((call) => call.id)
+  expect(ids.every((id) => id.trim().length > 0)).toBe(true)
+  expect(new Set(ids).size).toBe(3)
+  const round2Uses = (requests[2].messages
+    .flatMap((m) => Array.isArray(m.content) ? m.content : []) as { type?: string; id?: string }[])
+    .filter((b) => b.type === 'tool_use')
+    .map((b) => b.id)
+  const round2Results = (requests[2].messages
+    .flatMap((m) => Array.isArray(m.content) ? m.content : []) as { type?: string; tool_use_id?: string }[])
+    .filter((b) => b.type === 'tool_result')
+    .map((b) => b.tool_use_id)
+  expect(round2Uses).toEqual(ids)
+  expect(round2Results).toEqual(ids)
+}, 30_000)
+
+type ResponsesRequest = {
+  input: { type?: string; call_id?: string; arguments?: string }[]
+}
+
+it('pairs Responses tool calls across two rounds when call IDs are missing', async () => {
+  const { requests, end } = await play<ResponsesRequest>('openai_responses', [
+    sse([{ type: 'response.output_item.done', item: { type: 'function_call', call_id: '', name: 'roll_dice', arguments: '{"sides":6}' } }]),
+    sse([{ type: 'response.output_item.done', item: { type: 'function_call', call_id: '', name: 'roll_dice', arguments: '' } }]),
+    sse([{ type: 'response.output_text.delta', delta: '烛火摇曳。' }]),
+  ])
+  expect(requests).toHaveLength(3)
+  expect(end.content).toBe('烛火摇曳。')
+  expect(end.toolCalls.map((call) => call.name)).toEqual(['roll_dice', 'roll_dice'])
+  expect(end.toolCalls[1].arguments).toBe('{}')
+  const ids = end.toolCalls.map((call) => call.id)
+  expect(ids.every((id) => id.trim().length > 0)).toBe(true)
+  expect(new Set(ids).size).toBe(2)
+  expect(requests[2].input.filter((item) => item.type === 'function_call').map((item) => item.call_id)).toEqual(ids)
+  expect(requests[2].input.filter((item) => item.type === 'function_call_output').map((item) => item.call_id)).toEqual(ids)
+}, 30_000)
