@@ -1,5 +1,5 @@
 import type { KpMessage } from './kpGraph.js'
-import { COMBAT_SKILLS } from './kpIntent.js'
+import { classifyIntentByRules, COMBAT_SKILLS } from './kpIntent.js'
 
 export type ResolveTarget = (name: string, args: Record<string, unknown>) => string | null
 export type ReadSanity = (id: string) => { sanAfter: number; dailySanLoss: number; intValue: number } | undefined
@@ -43,15 +43,28 @@ function* toolBatches(messages: KpMessage[]) {
   }
 }
 
+function parseObjectArgs(args: unknown): Record<string, unknown> | null {
+  try {
+    const parsed: unknown = typeof args === 'string' ? JSON.parse(args) : args ?? {}
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
 export function combatFollowUps(messages: KpMessage[]): string[] {
   let user = messages.length - 1
   while (user >= 0 && messages[user].role !== 'user') user--
+  const userCombat = user >= 0 && classifyIntentByRules(messages[user].content) === 'combat'
   let previousHit = false
   for (const { results, last } of toolBatches(messages.slice(user + 1))) {
     const hasIntegratedAttack = results.some(r => r.name === 'melee_attack' || r.name === 'ranged_attack')
-    const hit = results.some(({ name, content }) => {
+    const hit = results.some(({ name, args, content }) => {
       const data = parseToolResultContent(content)
-      if (name === 'opposed_check') return data?.winner === 'A'
+      if (name === 'opposed_check') {
+        const sideAName = parseObjectArgs(args)?.sideAName
+        return data?.winner === 'A' && (userCombat || (typeof sideAName === 'string' && COMBAT_SKILLS.some(skill => sideAName.includes(skill))))
+      }
       return name === 'skill_check' && data?.success === true &&
         COMBAT_SKILLS.some(skill => String(data.skillName).includes(skill))
     })
@@ -86,16 +99,10 @@ function sanHistory(messages: KpMessage[], resolveTarget?: ResolveTarget) {
   const states = new Map<string | null, { state: SanState; loss: number }>()
   for (const { results } of toolBatches(messages)) {
     for (const { name, args, content } of results) {
-      let id: string | null
       if (name !== 'san_check' && name !== 'reset_day' && name !== 'trigger_insanity') continue
-      try {
-        const parsed: unknown = typeof args === 'string' ? JSON.parse(args) : args ?? {}
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
-        const params = parsed as Record<string, unknown>
-        id = resolveTarget ? resolveTarget(name, params) : typeof params.characterId === 'string' ? params.characterId : null
-      } catch {
-        continue
-      }
+      const params = parseObjectArgs(args)
+      if (!params) continue
+      const id = resolveTarget ? resolveTarget(name, params) : typeof params.characterId === 'string' ? params.characterId : null
       if (name !== 'san_check') {
         states.delete(id)
         continue
