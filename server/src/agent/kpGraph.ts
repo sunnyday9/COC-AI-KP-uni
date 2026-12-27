@@ -19,11 +19,12 @@
  * verbatim; only type annotations were added. Known quirks/bugs of the
  * original are intentionally kept (see task-3-report.md).
  */
-import { StateGraph, Annotation, START, END } from '@langchain/langgraph'
+import { StateGraph, Annotation, START, END, type Runtime } from '@langchain/langgraph'
 import {
   cleanTextSimulation,
   coversRequiredTools,
   hasTextSimulation,
+  TOOL_EQUIVALENTS,
 } from '../../../shared/tools/kpValidation.js'
 import {
   findScene,
@@ -66,6 +67,12 @@ export type InvokeLLMResult = string | { content?: string; toolCalls?: KpToolCal
 
 /** The LLM function injected by the caller (kpAgentService builds it). */
 export type InvokeLLM = (msgs: KpMessage[]) => Promise<InvokeLLMResult>
+
+type ResolveTarget = (name: string, args: Record<string, unknown>) => string | null
+
+const KPContext = Annotation.Root({
+  resolveTarget: Annotation<ResolveTarget | undefined>(),
+})
 
 export interface KpTraceEvent {
   span: string
@@ -869,48 +876,25 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
 /* ================================================================== */
 /*  Node 4: Validate (programmatic — no LLM call)                      */
 /* ================================================================== */
-// Unidirectional: calling the key tool implicitly satisfies all value tools.
-// e.g. melee_attack internally performs skill_check + roll_dice + adjust_hp.
-// Reverse does NOT hold — calling skill_check+roll_dice+adjust_hp won't satisfy melee_attack.
-// (TOOL_EQUIVALENTS + coversRequiredTools live in shared/tools/kpValidation.ts)
+
+function missingToolsFor(state: KpAgentState) {
+  const names = (state.toolCalls ?? []).map(call => call.name)
+  return coversRequiredTools(names, state.requiredTools).missing
+}
 
 function createValidateNode() {
   return async function validate(state: KpAgentState) {
-    const response = state.response || ''
-    const toolCalls = state.toolCalls
-    const required = state.requiredTools || []
-    const retryCount = state.retryCount || 0
-
-    const calledNames: string[] = []
-    if (toolCalls && toolCalls.length > 0) {
-      for (let i = 0; i < toolCalls.length; i++) {
-        calledNames.push(toolCalls[i].name || '')
-      }
-    }
-
-    const { missing: missingTools } = coversRequiredTools(calledNames, required)
-
+    const { response, retryCount } = state
+    const missingTools = missingToolsFor(state)
     const simulated = hasTextSimulation(response)
-
-    const traceData: KpTraceEvent = { span: 'kp_agent', type: 'validation_result', data: { result: 'valid', hasSimulation: simulated, missingTools: missingTools, retryCount: retryCount } }
-
-    if (missingTools.length === 0 && !simulated) {
-      traceData.data.result = 'valid'
-      return { validationResult: 'valid', _traceEvents: [traceData] }
-    }
-
-    if (retryCount >= 1) {
-      const cleanedResponse = simulated ? cleanTextSimulation(response) : response
-      traceData.data.result = 'max_retries'
-      return { validationResult: 'max_retries', response: cleanedResponse, _traceEvents: [traceData] }
-    }
-
-    const cleanedForRetry = simulated ? cleanTextSimulation(response) : response
-    traceData.data.result = 'missing_tools'
+    const result = missingTools.length === 0 ? 'valid' : retryCount >= 1 ? 'max_retries' : 'missing_tools'
     return {
-      validationResult: 'missing_tools',
-      response: cleanedForRetry,
-      _traceEvents: [traceData],
+      validationResult: result,
+      response: simulated ? cleanTextSimulation(response) : response,
+      _traceEvents: [{
+        span: 'kp_agent', type: 'validation_result',
+        data: { result, hasSimulation: simulated, missingTools, retryCount },
+      }],
     }
   }
 }
@@ -919,22 +903,93 @@ function createValidateNode() {
 /*  Node 5: Force Tool Call (tool-only LLM call)                       */
 /* ================================================================== */
 
+const SETTLEMENT_TOOLS = new Set([
+  'adjust_hp', 'adjust_san', 'adjust_mp', 'spend_luck',
+  'san_check', 'trigger_insanity', 'reset_day',
+  'melee_attack', 'ranged_attack', 'apply_major_wound', 'first_aid', 'medicine',
+  'cast_spell', 'read_tome', 'environment_damage', 'development_phase',
+  'end_game', 'chase_turn',
+])
+
+function stableStringify(value: unknown): string {
+  if (!value || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return '[' + value.map(stableStringify).join(',') + ']'
+  const pairs = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))
+  return '{' + pairs.map(([k, v]) => JSON.stringify(k) + ':' + stableStringify(v)).join(',') + '}'
+}
+
+type RetryIdentity = {
+  name: string
+  id: string
+  target: unknown
+  check?: string
+  argsKey: string
+}
+
+function retryIdentity({ name, id, arguments: raw }: KpToolCall, resolveTarget?: ResolveTarget): RetryIdentity | null {
+  try {
+    const args: unknown = JSON.parse(raw || '{}')
+    if (!args || typeof args !== 'object' || Array.isArray(args)) return null
+    const record = args as Record<string, unknown>
+    const target = resolveTarget ? resolveTarget(name, record) : record.characterId ?? null
+    let check: string | undefined
+    if (name === 'skill_check') check = JSON.stringify([record.skillName, !!record.isPush])
+    if (name === 'opposed_check') check = JSON.stringify([record.sideAName, record.sideBName])
+    if (name === 'inspiration_check') check = JSON.stringify([record.clueDescription])
+    if (name === 'roll_dice') check = String(record.sides ?? 100)
+    return { name, id, target, check, argsKey: stableStringify(record) }
+  } catch {
+    return null
+  }
+}
+
+function mergeRetryCalls(first: KpToolCall[], retry: KpToolCall[], missing: string[], resolveTarget?: ResolveTarget) {
+  const entries = first.map((call) => ({ call, identity: retryIdentity(call, resolveTarget), fromFirst: true }))
+  const requested = new Set([...missing, ...first.map((call) => call.name)])
+  const ids = new Set(first.map((call) => call.id))
+  for (const call of retry) {
+    const equivs = TOOL_EQUIVALENTS[call.name]
+    const satisfiesMissing = !!equivs?.some((name) => missing.includes(name))
+    if (!requested.has(call.name) && !satisfiesMissing) continue
+    const next = retryIdentity(call, resolveTarget)
+    if (next && entries.some(({ identity: prior, fromFirst }) => {
+      if (!prior || prior.target !== next.target) return false
+      if (prior.name !== next.name) return !!TOOL_EQUIVALENTS[prior.name]?.includes(next.name)
+      if (next.check !== undefined) return fromFirst ? prior.check === next.check : prior.id === next.id
+      if (SETTLEMENT_TOOLS.has(next.name)) return true
+      return prior.argsKey === next.argsKey
+    })) continue
+    if (next && satisfiesMissing && equivs) {
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const prior = entries[i].identity
+        if (!prior || prior.target !== next.target || !equivs.includes(prior.name)) continue
+        if (!entries[i].fromFirst || prior.name === 'adjust_hp') entries.splice(i, 1)
+      }
+    }
+    let id = call.id
+    while (ids.has(id)) id += '_retry'
+    ids.add(id)
+    entries.push({ call: id === call.id ? call : { ...call, id }, identity: next, fromFirst: false })
+  }
+  return entries.map((entry) => entry.call)
+}
+
 function createForceToolNode(invokeLLM: InvokeLLM) {
-  return async function forceTools(state: KpAgentState) {
+  return async function forceTools(state: KpAgentState, { context }: Runtime<typeof KPContext.State>) {
     const msgs = state.messages || []
-    const required = state.requiredTools || []
+    const missing = missingToolsFor(state)
     const retryCount = state.retryCount || 0
 
-    const toolList = required.join(', ')
+    const toolList = missing.join(', ')
     const forcePrompt =
       '你是 COC 7th 守密人 AI 的工具调度模块。\n' +
       '你必须根据当前对话上下文调用以下工具: ' + toolList + '\n\n' +
       '规则:\n' +
       '1. 只输出工具调用，不要输出任何叙事文字\n' +
-      '2. 根据对话中的角色技能信息确定参数\n' +
-      '3. 如果需要 skill_check，从角色技能表找到对应技能值\n' +
-      '4. 如果需要 roll_dice，根据武器/情境确定骰子面数\n' +
-      '5. 如果需要 adjust_hp，使用之前 roll_dice 的结果作为负数 delta\n'
+      '2. 只补充上述缺失工具，根据对话中的角色技能信息确定参数，不要重复已完成的结算。\n' +
+      (missing.includes('skill_check') ? '从角色技能表找到对应技能值。\n' : '') +
+      (missing.includes('roll_dice') ? '根据武器/情境确定骰子面数。\n' : '') +
+      (missing.includes('adjust_hp') ? '使用之前的伤害骰结果作为负数 delta。\n' : '')
 
     const forceMsgs: KpMessage[] = []
     for (let i = 0; i < msgs.length; i++) {
@@ -976,7 +1031,7 @@ function createForceToolNode(invokeLLM: InvokeLLM) {
     } catch (err) {
       logger.error('kpGraph forceTools LLM call failed', {
         error: err instanceof Error ? err.message || String(err) : String(err),
-        requiredTools: required,
+        requiredTools: missing,
         retryCount,
       })
       return {
@@ -985,19 +1040,14 @@ function createForceToolNode(invokeLLM: InvokeLLM) {
       }
     }
 
-    const newToolCalls = (typeof result === 'object' && result && result.toolCalls) ? result.toolCalls : undefined
-
-    const merged: KpToolCall[] = state.toolCalls ? state.toolCalls.slice() : []
-    if (newToolCalls && newToolCalls.length > 0) {
-      for (let j = 0; j < newToolCalls.length; j++) {
-        merged.push(newToolCalls[j])
-      }
-    }
+    const first = state.toolCalls ?? []
+    const retry = typeof result === 'string' ? [] : result?.toolCalls ?? []
+    const merged = mergeRetryCalls(first, retry, missing, context?.resolveTarget)
 
     return {
       toolCalls: merged.length > 0 ? merged : undefined,
       retryCount: retryCount + 1,
-      _traceEvents: [{ span: 'kp_agent', type: 'force_tools_invoked', data: { requiredTools: required, newToolCount: newToolCalls ? newToolCalls.length : 0 } }],
+      _traceEvents: [{ span: 'kp_agent', type: 'force_tools_invoked', data: { requiredTools: missing, newToolCount: merged.filter((call) => !first.includes(call)).length } }],
     }
   }
 }
@@ -1026,7 +1076,7 @@ function routeAfterValidation(state: KpAgentState): string {
 /* ================================================================== */
 
 export function createKPGraph(invokeLLM: InvokeLLM, userId?: number) {
-  const graph = new StateGraph(KPState)
+  const graph = new StateGraph(KPState, { context: KPContext })
     .addNode('analyzeInput', createAnalyzeNode(invokeLLM))
     .addNode('routeByIntent', createRouteByIntentNode())
     // generic agent
@@ -1092,13 +1142,14 @@ export async function invokeKPAgent(
   storyContext?: Record<string, unknown> | null,
   userId?: number,
   graph?: ReturnType<typeof createKPGraph>,
+  resolveTarget?: ResolveTarget,
 ): Promise<KpGraphResult> {
   const instance = graph ?? createKPGraph(invokeLLM, userId)
   const initialState: Partial<KpAgentState> = { messages: messages }
   if (storyContext !== undefined && storyContext !== null) {
     initialState.storyContext = storyContext
   }
-  const result = (await instance.invoke(initialState as KpAgentState)) as KpAgentState
+  const result = (await instance.invoke(initialState as KpAgentState, { context: { resolveTarget } })) as KpAgentState
   return {
     content: result.response || '',
     toolCalls: (result.toolCalls && result.toolCalls.length > 0) ? result.toolCalls : undefined,

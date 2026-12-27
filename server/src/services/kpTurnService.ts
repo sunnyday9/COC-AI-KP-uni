@@ -387,6 +387,7 @@ export async function runKpTurn(
         graphStoryContext,
         userId,
         await getSharedGraph(invokeLLM, userId, isKpChunkStreamEnabled()),
+        (name, args) => resolveToolCharacter(turn, name, args).characterId,
       )
     } catch (err) {
       if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
