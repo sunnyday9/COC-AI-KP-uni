@@ -152,6 +152,10 @@ function detectEndgameIntent(userText: string): boolean {
   return false
 }
 
+function hasStructuredTerminalEndings(storyContext: Record<string, unknown> | null): boolean {
+  return Array.isArray(storyContext?.terminalEndings) && storyContext.terminalEndings.length > 0
+}
+
 const INTENT_CLASSIFIER_PROMPT =
   '你是一个 COC 7th 跑团意图分类器。根据玩家最新一条消息，从以下意图中选出最匹配的，只回复一个英文关键词。\n\n' +
   '意图类型:\n' +
@@ -217,9 +221,7 @@ function createAnalyzeNode(invokeLLM: InvokeLLM) {
     }
     const userText = (lastUser && lastUser.content) ? lastUser.content.trim() : ''
 
-    // Programmatic short-circuits (skip the classifier LLM call):
-    // 1) Explicit end-game expressions → endgame intent (end_game required).
-    if (detectEndgameIntent(userText)) {
+    if (!hasStructuredTerminalEndings(state.storyContext) && detectEndgameIntent(userText)) {
       return {
         playerIntent: 'endgame',
         retryCount: 0,
@@ -374,8 +376,7 @@ function createPlanNode(agentKind: string, userId?: number) {
       else if (stallLevel >= 2) required.push('grant_clue')
     }
 
-    // Phase 2.4: endgame intent — end_game is mandatory (programmatic).
-    if (intent === 'endgame' && required.indexOf('end_game') < 0) {
+    if (intent === 'endgame' && !hasStructuredTerminalEndings(state.storyContext) && required.indexOf('end_game') < 0) {
       required.push('end_game')
     }
 

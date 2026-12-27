@@ -120,15 +120,19 @@ export interface KpTurnDeps {
   handlers: KpTurnHandlers
 }
 
+function getClueId(clue: unknown): string | undefined {
+  if (typeof clue === 'string') return clue || undefined
+  if (clue && typeof clue === 'object' && 'id' in clue && typeof clue.id === 'string' && clue.id) return clue.id
+  return undefined
+}
+
 function getObtainedClueIds(storyContext: Record<string, unknown> | null | undefined): string[] {
   const openClues = storyContext?.openClues
   if (!Array.isArray(openClues)) return []
   const ids: string[] = []
   for (const clue of openClues) {
-    const id = typeof clue === 'string'
-      ? clue
-      : clue && typeof clue === 'object' ? (clue as { id?: unknown }).id : undefined
-    if (typeof id === 'string' && id) ids.push(id)
+    const id = getClueId(clue)
+    if (id) ids.push(id)
   }
   return ids
 }
@@ -149,10 +153,21 @@ const TERMINAL_COMPLETION_SIGNALS = [
   { phrase: /(?:结束冒险|冒险完结|故事结束|故事完结|调查结束|终止游戏|到此为止)/, metadata: /结束|完结|结局|终止|封存/, outcome: 'unknown' },
 ] as const
 
-const PREMATURE_ENDING_PREFIX = /(?:没有成功|还没有|并没有|并未|从未|未曾|不曾|没能|未能|尚未|还没|没有|不可能|无法|不能|未|没|不|准备|打算|计划|尝试|试图|希望|想(?:要)?|要(?:去)?|必须|需要|如果|未完成)$/
-const PREMATURE_ENDING_SUFFIX = /^(?:(?:但是|不过|可是|但|却|而)?(?:没有|没能|没|未能|未|无法|不能|不可能)(?:成功)?|失败|未遂)/
+const ENDING_NEGATION_CORE = '(?:还没有|并没有|并未|尚未|仍未|还没|没能|未能|没有|不可能|无法|不能|没|未)'
+const ENDING_COMPLETION_VERB = '(?:成功|完成|奏效|生效|达成|实现|做到|得手|得逞|见效|如愿|阻止|有结果)'
+const ENDING_CONTRASTIVE_CONNECTOR = '(?:但是|然而|不过|可是|但|却)'
+const ENDING_SUFFIX_ADVERB = '(?:还是|依然|仍然|最终|终究|仍|还)?'
+const ENDING_POSSESSIVE_PREFIX = /^(?:于)?(?:我们|你们|他们|她们|它们|我|你|他|她|它|其|自己)的/
+const ENDING_TAIL_BREAK = new RegExp(`(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后|(?:而且|并|且)(?![被遭]))`)
+const ENDING_SUFFIX_ADVERB_PREFIX = new RegExp(`^${ENDING_SUFFIX_ADVERB}\\s*`)
+const CLAUSE_CONNECTOR_PREFIX = new RegExp(`^\\s*(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后|而)${ENDING_SUFFIX_ADVERB}\\s*`)
+const NEXT_SENTENCE_CONNECTOR_PREFIX = new RegExp(`^\\s*(?:${ENDING_CONTRASTIVE_CONNECTOR}|然后)${ENDING_SUFFIX_ADVERB}\\s*`)
+const ENDING_NEGATION_PREDICATE_BODY = new RegExp(`^(?:${ENDING_NEGATION_CORE}(${ENDING_COMPLETION_VERB})|${ENDING_NEGATION_CORE}(?=$|\\s)|未果\\s*$|失败(了|收场了?|告终了?|过\\s*$|(?=$|\\s))|未遂(了|而终了?|(?=$|\\s)))`)
+const PREMATURE_ENDING_PREFIX = new RegExp(`(?:没有成功|${ENDING_NEGATION_CORE}|从未|未曾|不曾|不|准备|打算|计划|尝试|试图|希望|想(?:要)?|要(?:去)?|必须|需要|如果|未完成)$`)
+const CLAUSE_BARE_NEGATION = new RegExp(`^\\s*${ENDING_SUFFIX_ADVERB}\\s*(?:${ENDING_NEGATION_CORE}${ENDING_COMPLETION_VERB}|未果|失败(?:了|收场了?|告终了?|过)?|未遂(?:了|而终了?)?)\\s*$`)
 const HYPOTHETICAL_ENDING_PREFIX = /(?:如果|假如|假设|假使|要是|倘若|万一|就算|即使|哪怕)/
 const TERMINAL_CLAUSE_SEPARATORS = ['，', ',', '。', '.', '；', ';', '：', ':', '\n'] as const
+const TERMINAL_CLAUSE_SPLIT = /[^，,；;：:。！？!?\r\n.]+|[，,；;：:。！？!?\r\n.]+/g
 const QUESTION_ENDING_PREFIX = /(?:想知道|想问|请问|怎样|怎么|如何|是否|能否|能不能|可否|可不可以)[^，,。.;；：:\n]{0,8}$/
 const QUESTION_ENDING_SUFFIX = /^(?:[^，,。.;；：:\n]{0,8}(?:需要|要满足|需要满足|必须满足|得满足|要|得|具备|满足)[^，,。.;；：:\n]{0,6}(?:什么|哪些|哪种|何种|条件|要求|办法|方法)|[^，,。.;；：:\n]{0,8}(?:吗|呢)(?:[?？])?)/
 
@@ -169,6 +184,70 @@ function getTerminalMatchClause(userText: string, start: number, end: number): {
     prefix: userText.slice(clauseStart, start),
     suffix: userText.slice(end, clauseEnd),
   }
+}
+
+function isRelativeClauseTail(tail: string): boolean {
+  if (ENDING_POSSESSIVE_PREFIX.test(tail)) return false
+  const head = tail.split(ENDING_TAIL_BREAK)[0] ?? tail
+  const cleaned = head.replace(/(?:我们|你们|他们|她们|它们|我|你|他|她|它|其|自己)的/g, '')
+  return cleaned.includes('的')
+}
+
+function matchesEndingNegationPredicate(text: string): boolean {
+  const match = ENDING_NEGATION_PREDICATE_BODY.exec(text)
+  if (!match) return false
+  const tail = text.slice(match[0].length)
+  if (!tail) return true
+  if (match[1] || match[2] === '了' || match[3] === '了') {
+    return !isRelativeClauseTail(tail)
+  }
+  return true
+}
+
+function isNegatedAfterConnector(clause: string, connectorPrefix: RegExp): boolean {
+  const match = connectorPrefix.exec(clause)
+  return match !== null && matchesEndingNegationPredicate(clause.slice(match[0].length))
+}
+
+function isImmediateEndingNegation(clause: string): boolean {
+  const trimmed = clause.trimStart()
+  if (CLAUSE_CONNECTOR_PREFIX.test(trimmed)) {
+    return isNegatedAfterConnector(trimmed, CLAUSE_CONNECTOR_PREFIX)
+  }
+  const withoutAdverb = trimmed.replace(ENDING_SUFFIX_ADVERB_PREFIX, '')
+  if (/^(?:失败|未遂)/.test(withoutAdverb) && !isRelativeClauseTail(withoutAdverb.replace(/^(?:失败|未遂)(?:了|过)?/, ''))) {
+    return true
+  }
+  return matchesEndingNegationPredicate(withoutAdverb)
+}
+
+function hasTrailingEndingNegation(tail: string): boolean {
+  const sameSentence: string[] = []
+  let nextSentence: string | null = null
+  let inNextSentence = false
+  let current = ''
+  for (const token of tail.match(TERMINAL_CLAUSE_SPLIT) ?? []) {
+    if (!/^[，,；;：:。！？!?\r\n.]+$/.test(token)) {
+      current = token
+      continue
+    }
+    if (inNextSentence) {
+      nextSentence = current
+      break
+    }
+    sameSentence.push(current)
+    current = ''
+    if (/[。！？!?\r\n.]/.test(token)) inNextSentence = true
+  }
+  if (!inNextSentence) sameSentence.push(current)
+  else if (nextSentence === null) nextSentence = current || null
+
+  if (sameSentence[0] && isImmediateEndingNegation(sameSentence[0])) return true
+  for (let i = 1; i < sameSentence.length; i++) {
+    const clause = sameSentence[i]!
+    if (isNegatedAfterConnector(clause, CLAUSE_CONNECTOR_PREFIX) || CLAUSE_BARE_NEGATION.test(clause)) return true
+  }
+  return nextSentence !== null && isNegatedAfterConnector(nextSentence, NEXT_SENTENCE_CONNECTOR_PREFIX)
 }
 
 function findStructuredTerminalEnding(
@@ -189,10 +268,11 @@ function findStructuredTerminalEnding(
     for (const signal of TERMINAL_COMPLETION_SIGNALS) {
       const match = signal.phrase.exec(userText)
       if (!match || !signal.metadata.test(metadata)) continue
-      const { prefix, suffix } = getTerminalMatchClause(userText, match.index, match.index + match[0].length)
+      const matchEnd = match.index + match[0].length
+      const { prefix, suffix } = getTerminalMatchClause(userText, match.index, matchEnd)
       if (
         PREMATURE_ENDING_PREFIX.test(prefix.slice(-14))
-        || PREMATURE_ENDING_SUFFIX.test(suffix.slice(0, 10))
+        || hasTrailingEndingNegation(userText.slice(matchEnd))
         || HYPOTHETICAL_ENDING_PREFIX.test(prefix)
         || QUESTION_ENDING_PREFIX.test(prefix)
         || QUESTION_ENDING_SUFFIX.test(suffix)
@@ -209,15 +289,25 @@ function findStructuredTerminalEnding(
   return unique.length === 1 ? unique[0]! : null
 }
 
-function structuredEndGameCall(ending: StructuredTerminalEnding, outcome: string, id: string): KpToolCall {
+function structuredEndGameCall(ending: StructuredTerminalEnding, outcome: string, id: string): KpToolCall | null {
   const title = typeof ending.name === 'string' && ending.name.trim() ? ending.name.trim() : '结局'
   const summary = typeof ending.outcome === 'string' && ending.outcome.trim()
     ? ending.outcome.trim()
     : typeof ending.condition === 'string' ? ending.condition.trim() : ''
+  if (!summary) return null
   return {
     id,
     name: 'end_game',
     arguments: JSON.stringify({ outcome, title, summary, keyFacts: Array.isArray(ending.relatedTruths) ? ending.relatedTruths : [] }),
+  }
+}
+
+function safeToolCallArguments(raw: string): string {
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? raw : '{}'
+  } catch {
+    return '{}'
   }
 }
 
@@ -276,11 +366,11 @@ export async function runKpTurn(
       return
     }
   }
-  const graphStoryContext = turn.preparedScript
+  let graphStoryContext = turn.preparedScript
     ? { ...body.storyContext, preparedScript: turn.preparedScript }
     : body.storyContext ?? null
   const obtainedClueIds = getObtainedClueIds(body.storyContext)
-  const currentSceneName = typeof body.storyContext?.sceneName === 'string'
+  let currentSceneName = typeof body.storyContext?.sceneName === 'string'
     ? body.storyContext.sceneName
     : typeof body.storyContext?.sceneId === 'string' ? body.storyContext.sceneId : undefined
   // B5：多人模式注入房间内调查员花名册（id + 名称 + 关键属性），LLM 据此用 characterId 调工具
@@ -330,6 +420,7 @@ export async function runKpTurn(
   const wireInitialMessages: KpMessage[] = messages
   const wireIterations: KpWireSampleIteration[] = []
   let graphFailed = false
+  let graphError = ''
   const allDisplayMessages: Message[] = []
   const executedToolCalls: { id: string; name: string; arguments: string }[] = []
   const worldDeltas: {
@@ -347,11 +438,24 @@ export async function runKpTurn(
       generateId,
       addClue: (description, clueId) => {
         worldDeltas.cluesAdded.push({ description, clueId })
-        if (clueId && !obtainedClueIds.includes(clueId)) obtainedClueIds.push(clueId)
+        if (clueId && !obtainedClueIds.includes(clueId)) {
+          obtainedClueIds.push(clueId)
+          if (graphStoryContext) {
+            const openClues = Array.isArray(graphStoryContext.openClues) ? [...graphStoryContext.openClues] : []
+            if (!openClues.some((clue) => getClueId(clue) === clueId)) {
+              openClues.push(clueId)
+              graphStoryContext = { ...graphStoryContext, openClues }
+            }
+          }
+        }
         mutators.addClue(description, clueId)
       },
       transitionToScene: (sceneName) => {
         worldDeltas.sceneChanged = sceneName
+        currentSceneName = sceneName
+        if (graphStoryContext) {
+          graphStoryContext = { ...graphStoryContext, sceneId: sceneName, sceneName }
+        }
         mutators.transitionToScene(sceneName)
       },
       endGame: (ending) => {
@@ -402,6 +506,7 @@ export async function runKpTurn(
       if (providerPause) throw providerPause
       if (turn.execution) logger.warn('kp:turn graph iteration failed', { loop })
       else logger.warn('kp:turn graph iteration failed', { userId, loop, error: errorMessage(err) })
+      graphError = turn.execution ? 'Keeper provider request failed' : errorMessage(err)
       graphFailed = true
       break
     }
@@ -421,7 +526,8 @@ export async function runKpTurn(
       (call) => !hasStructuredTerminalMetadata || call.name !== 'end_game',
     )
     if (terminalEnding) {
-      toolCalls.push(structuredEndGameCall(terminalEnding.ending, terminalEnding.outcome, `terminal_${Date.now()}_${loop}`))
+      const endCall = structuredEndGameCall(terminalEnding.ending, terminalEnding.outcome, `terminal_${Date.now()}_${loop}`)
+      if (endCall) toolCalls.push(endCall)
     }
     // A terminal tool ends this turn. Keep one end_game call and run it last so
     // tool calls returned alongside it cannot execute after the game is ended.
@@ -487,10 +593,17 @@ export async function runKpTurn(
       {
         role: 'assistant',
         content: iterFinal,
-        tool_calls: toolCalls.map((call) => ({
-          ...toOpenAiToolCall(call),
-          ...(call._thoughtSignature ? { _thoughtSignature: call._thoughtSignature } : {}),
-        })),
+        tool_calls: toolCalls.map((call) => {
+          const openAiCall = toOpenAiToolCall(call)
+          return {
+            ...openAiCall,
+            function: {
+              ...openAiCall.function,
+              arguments: safeToolCallArguments(openAiCall.function.arguments),
+            },
+            ...(call._thoughtSignature ? { _thoughtSignature: call._thoughtSignature } : {}),
+          }
+        }),
       },
       ...wireToolMessages,
     ]
@@ -512,6 +625,10 @@ export async function runKpTurn(
       iterations: wireIterations,
       finalContent: fullContent,
     })
+  }
+  if (graphFailed) {
+    turn.handlers.onError(graphError || 'KP turn failed')
+    return
   }
   if (!narrativeProduced) {
     fullContent = '守密人正在思考……请稍候再试，或换一种方式描述你的行动。'
