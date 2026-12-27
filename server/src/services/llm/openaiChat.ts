@@ -10,6 +10,7 @@ import type { AIProviderConfig } from '../../../../shared/constants/providers.js
 import type { ChatMessage, ChatTool, LLMCallParams, LLMResult, ToolCallResult } from './types.js'
 import { normalizeOpenAiChatBaseUrl } from './openaiChatEndpoint.js'
 import { resolveOpencodeSessionHeader } from './opencodeSession.js'
+import { toolCallId } from './toolCalls.js'
 import { safeOutboundFetch } from '../../utils/safeOutboundFetch.js'
 
 export async function openaiChatAdapter(config: AIProviderConfig, params: LLMCallParams): Promise<LLMResult> {
@@ -65,17 +66,17 @@ export async function openaiChatAdapter(config: AIProviderConfig, params: LLMCal
       if (Array.isArray(tcs)) {
         for (const tc of tcs) {
           const idx = tc.index ?? 0
-          const prev = toolCallsByIndex.get(idx) ?? { id: tc.id ?? '', name: '', arguments: '' }
+          const prev = toolCallsByIndex.get(idx) ?? { id: '', name: '', arguments: '' }
           toolCallsByIndex.set(idx, {
-            id: tc.id ?? prev.id,
-            name: tc.function?.name ?? prev.name,
+            id: tc.id?.trim() ? tc.id : prev.id,
+            name: tc.function?.name?.trim() ? tc.function.name : prev.name,
             arguments: (prev.arguments ?? '') + (tc.function?.arguments ?? ''),
           })
         }
       }
     }
-    const toolCalls: ToolCallResult[] = [...toolCallsByIndex.values()].map((tc, idx) => ({
-      id: tc.id ?? `tc_${idx}`,
+    const toolCalls: ToolCallResult[] = [...toolCallsByIndex.values()].map((tc) => ({
+      id: toolCallId(tc.id),
       name: tc.name ?? '',
       arguments: tc.arguments?.trim() ? tc.arguments : '{}',
     }))
@@ -90,7 +91,7 @@ export async function openaiChatAdapter(config: AIProviderConfig, params: LLMCal
   const msg = (res as ChatCompletion).choices?.[0]?.message ?? {}
   const toolCalls: ToolCallResult[] = ((msg as { tool_calls?: { id?: string; function?: { name?: string; arguments?: string } }[] }).tool_calls || []).map(
     (tc) => ({
-      id: tc.id ?? '',
+      id: toolCallId(tc.id),
       name: tc.function?.name ?? '',
       arguments: tc.function?.arguments ?? '{}',
     }),
