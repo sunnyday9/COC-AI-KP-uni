@@ -238,4 +238,36 @@ describe('#54 end_game 落库 phase 列', () => {
     }
     expect((await getRoomRow(roomId))!.phase).toBe('ended')
   })
+
+  it('KP end_game 提交时补齐 endedAt 时间戳（C-16）', async () => {
+    const userId = seedUser('ended_eve')
+    const created = await createSoloRoom(userId, { storyId: 'story_e1', name: '伊芙', sheet: validSheet })
+    expect(created.ok).toBe(true)
+    if (!created.ok) return
+
+    const before = Date.now()
+    runKpTurnMock.mockImplementationOnce(async (_userId: number, _input: unknown, opts: { mutatorFactory: (id: string | null) => { endGame: (ending: typeof ENDING) => void } }) => {
+      opts.mutatorFactory(null).endGame(ENDING)
+      return { ok: true }
+    })
+
+    const room = await getOrCreateRoom(created.roomId, userId, 'ended_eve', 'story_e1')
+    const events: Array<{ type: string; payload?: { path?: string; value?: Record<string, unknown> } }> = []
+    const unsubscribe = room.subscribe((event) => events.push(event as never))
+    try {
+      await room.submitPlayerChat(userId, '结束调查。')
+      await vi.waitFor(() => expect(room.getPhase()).toBe('ended'), { timeout: 3_000 })
+      const after = Date.now()
+      const savedEnding = room.snapshot().ending as Record<string, unknown>
+      expect(savedEnding).toMatchObject(ENDING)
+      expect(typeof savedEnding.endedAt).toBe('number')
+      expect(savedEnding.endedAt as number).toBeGreaterThanOrEqual(before)
+      expect(savedEnding.endedAt as number).toBeLessThanOrEqual(after)
+      const patch = events.find((e) => e.type === 'state_patch' && e.payload?.path === 'ending')
+      expect(patch?.payload?.value?.endedAt).toBe(savedEnding.endedAt)
+    } finally {
+      unsubscribe()
+      room.dispose()
+    }
+  })
 })
