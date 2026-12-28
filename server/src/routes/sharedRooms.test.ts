@@ -31,7 +31,7 @@ type Frame = {
   error?: string
   snapshot?: { phase?: string; turnWindowMs?: number; messages?: { content: string; role?: string }[]; kpMemory?: string[]; transcript?: { before: string | null } }
   eventType?: string
-  payload?: { message?: { role: string; content: string }; content?: string; path?: string; value?: unknown; members?: { userId: number; role: string }[] }
+  payload?: { message?: { id: string; role: string; content: string }; content?: string; path?: string; value?: unknown; members?: { userId: number; role: string }[] }
 }
 type Account = { token: string; user: { id: number; username: string } }
 
@@ -2279,11 +2279,17 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
       method: 'POST', token: originalOwner.token, body: { userId: host.user.id },
     })
     await request(`/api/rooms/${roomId}/start`, { method: 'POST', token: host.token, body: { storyId } })
+    const multiplayerOpening = await ownerSocket.waitFor(isKpMessage)
+    expect((await hostSocket.waitFor(isKpMessage)).seq).toBe(multiplayerOpening.seq)
     await request(`/api/rooms/${roomId}/settings`, { method: 'PUT', token: host.token, body: { turnWindowMs: 0 } })
-    hostSocket.send(chat(roomId, 'Inspect the reading room'))
-    await ownerSocket.waitFor(isKpMessage)
-    await hostSocket.waitFor(isKpMessage)
-    expect(ownerSocket.frames.filter(isKpMessage)).toHaveLength(1)
+    const firstAction = 'Inspect the reading room'
+    hostSocket.send(chat(roomId, firstAction))
+    const firstEcho = await ownerSocket.waitFor((frame) => frame.payload?.message?.role === 'player' &&
+      frame.payload.message.content === firstAction)
+    expect(firstEcho.seq).toBeGreaterThan(multiplayerOpening.seq!)
+    const isFirstReply = (frame: Frame) => isKpMessage(frame) && frame.seq! > firstEcho.seq!
+    const firstReply = await ownerSocket.waitFor(isFirstReply)
+    expect((await hostSocket.waitFor(isFirstReply)).seq).toBe(firstReply.seq)
     await request(`/api/rooms/${roomId}/settings`, { method: 'PUT', token: host.token, body: { turnWindowMs: 60_000 } })
     const pendingAction = 'Open the archive cabinet'
     const pendingActionId = randomUUID()
@@ -2318,6 +2324,10 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
       roomId, ownerId: host.user.id, storyId, phase: 'playing',
       state: { workflow: 'dossier', turnWindowMs: 60_000, pendingTurnMessages: expect.arrayContaining([expect.objectContaining({ authorUserId: host.user.id, characterId: hostCard.id, content: pendingAction, actionId: pendingActionId })]) },
     })
+    const keeperMessageIds = (messages: { role: string; id: string }[]) =>
+      messages.filter((message) => message.role === 'kp').map((message) => message.id)
+    const preRestartKeeperIds = [multiplayerOpening.payload!.message!.id, firstReply.payload!.message!.id]
+    expect(keeperMessageIds(persisted.state.messages)).toEqual(preRestartKeeperIds)
     expect(persisted.members).toHaveLength(2)
     expect(persisted.members).toEqual(expect.arrayContaining([
       expect.objectContaining({ userId: host.user.id, role: 'owner', characterId: hostCard.id, ready: false }),
@@ -2336,7 +2346,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
       expect(frame.snapshot).toMatchObject({ phase: 'playing', turnWindowMs: 60_000 })
       expect(frame.snapshot?.messages?.filter((message) => message.content === pendingAction)).toHaveLength(1)
     }
-    expect((await resumedHost.waitFor(isKpMessage)).seq).toBeGreaterThan(persisted.state.seq)
+    const resumedReply = await resumedHost.waitFor((frame) => isKpMessage(frame) && frame.seq! > persisted.state.seq)
     await expect.poll(async () => (await detail(roomId, host.token)).state.pendingTurnMessages).toEqual([])
     resumedHost.send(pendingFrame)
     expect(await resumedHost.waitFor((frame) => frame.type === 'room:action:result' && frame.actionId === pendingActionId)).toMatchObject({
@@ -2345,7 +2355,7 @@ async function journey(backend: 'local' | 'postgres', scenario?: 'failover' | 'd
     expect(resumedHost.frames.filter((frame) => frame.payload?.message?.content === pendingAction)).toHaveLength(0)
     expect(resumedHost.frames.every((frame) => frame.payload?.message?.content !== 'Review the overflow file')).toBe(true)
     const progressed = await detail(roomId, host.token)
-    expect(progressed.state.messages.filter((message: { role: string }) => message.role === 'kp')).toHaveLength(2)
+    expect(keeperMessageIds(progressed.state.messages)).toEqual([...preRestartKeeperIds, resumedReply.payload!.message!.id])
     expect(progressed.state.seq).toBeGreaterThan(persisted.state.seq)
 
     const resumedSolo = await connect(originalOwner.token)
