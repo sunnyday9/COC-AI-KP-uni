@@ -145,3 +145,126 @@ test('relay forwards x-opencode-session when configured and validates OpenCode G
 
   assert.deepEqual(seenHeaders, [sessionId, undefined])
 })
+
+test('OpenCode Go usage tracking parses tokens, enforces totalTokenCap, and leaves Gemini settlement off', async t => {
+  const validateRelay = async options => {
+    const unexpectedlyStarted = await startByokRelay(options)
+    await unexpectedlyStarted.close()
+  }
+  await assert.rejects(
+    validateRelay({
+      token: 'relay-token',
+      guard: createByokGuard({ durationMs: 1_000, requestLimit: 1, turnLimit: 1, spendCapMicros: 1, requestCostMicros: 1 }),
+      liveUrl: 'https://example.invalid/v1', apiKey: 'synthetic-key', model: 'hy4-flash', opencodeUsageEnabled: true,
+    }),
+    /OpenCode Go base URL/,
+  )
+  await assert.rejects(
+    validateRelay({
+      token: 'relay-token',
+      guard: createByokGuard({ durationMs: 1_000, requestLimit: 1, turnLimit: 1, spendCapMicros: 1, requestCostMicros: 1 }),
+      liveUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+      apiKey: 'synthetic-key', model: 'gemini-3.5-flash-lite', usageEnabled: true, opencodeUsageEnabled: true,
+    }),
+    /mutually exclusive/,
+  )
+
+  const seenBodies = []
+  const responses = [
+    {
+      status: 200,
+      contentType: 'text/event-stream',
+      body: 'data: {"choices":[],"usage":{"prompt_tokens":40,"completion_tokens":10,"total_tokens":60,"completion_tokens_details":{"reasoning_tokens":10}}}\n\ndata: [DONE]\n\n',
+    },
+    {
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ usage: { prompt_tokens: 30, completion_tokens: 15, total_tokens: 45 } }),
+    },
+  ]
+  const guard = createByokGuard({
+    durationMs: 30_000, requestLimit: 5, turnLimit: 5, spendCapMicros: 50, requestCostMicros: 5, totalTokenCap: 100,
+  })
+  const relay = await startByokRelay({
+    token: 'relay-token', guard, liveUrl: 'https://opencode.ai/inference/go/openai/v1',
+    apiKey: 'secret-opencode-key', model: 'hy4-flash', maxOutputTokens: 1024,
+    opencodeUsageEnabled: true, opencodeSession: 'ses_opencode_usage_01',
+    fetchImpl: async (_url, init) => {
+      seenBodies.push(JSON.parse(Buffer.from(init.body).toString('utf8')))
+      const next = responses.shift()
+      return new Response(next.body, { status: next.status, headers: { 'content-type': next.contentType } })
+    },
+  })
+  t.after(() => relay.close())
+
+  const send = stream => fetch(`${relay.url}/v1/chat/completions`, {
+    method: 'POST', headers: { authorization: 'Bearer relay-token', 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'hy4-flash', max_tokens: 256, stream }),
+  })
+  const r1 = await send(true)
+  assert.equal(r1.status, 200)
+  await r1.arrayBuffer()
+  const r2 = await send(false)
+  assert.equal(r2.status, 200)
+  await r2.arrayBuffer()
+  const r3 = await send(false)
+  assert.equal(r3.status, 400)
+  await r3.arrayBuffer()
+
+  assert.equal(seenBodies.length, 2)
+  assert.equal(seenBodies[0].stream_options.include_usage, true)
+  assert.equal(seenBodies[1].stream_options, undefined)
+  assert.equal(guard.reason, 'token_limit')
+  assert.equal(guard.totalTokens, 105)
+  const summary = relay.summary()
+  assert.deepEqual(summary.usage.coverage, {
+    responses: 2, complete: 2, missing: 0, invalid: 0, incomplete: 0, withThinkingTokens: 1,
+  })
+  assert.deepEqual(summary.usage.tokenCounts, { prompt: 70, completion: 25, thinking: 10, total: 105, pricedOutput: 0 })
+  assert.equal(summary.usage.usageEstimateRequests, 0)
+  assert.equal(summary.spending.unknownMicros, 10)
+  assert.equal(summary.blockedReasons.token_limit, 1)
+  assert.equal(JSON.stringify(summary).includes('secret-opencode-key'), false)
+  assert.equal(JSON.stringify(summary).includes('ses_opencode_usage_01'), false)
+})
+
+test('OpenCode Go error shapes classify cleanly without leaking sensitive fields', async t => {
+  const secretKey = 'oc-secret-key-marker'
+  const secretSession = 'ses_secret_marker_01'
+  const responses = [
+    { status: 401, body: { error: { code: 'invalid_api_key', type: 'authentication_error', message: secretKey } } },
+    { status: 404, body: { error: { code: 'model_not_found', message: `unknown model ${secretKey}` } } },
+    { status: 400, body: { error: { code: 'invalid_request_error', message: `missing x-opencode-session header ${secretSession}` } } },
+    { status: 402, body: { error: { code: 'insufficient_quota', message: `quota hit ${secretKey}` } } },
+  ]
+  const guard = createByokGuard({ durationMs: 30_000, requestLimit: 4, turnLimit: 4, spendCapMicros: 4, requestCostMicros: 1 })
+  const relay = await startByokRelay({
+    token: 'relay-token', guard, liveUrl: 'https://opencode.ai/zen/go/v1',
+    apiKey: secretKey, model: 'deepseek-v4.1-flash', opencodeSession: secretSession,
+    fetchImpl: async () => {
+      const next = responses.shift()
+      return new Response(JSON.stringify(next.body), { status: next.status, headers: { 'content-type': 'application/json' } })
+    },
+  })
+  t.after(() => relay.close())
+
+  for (let i = 0; i < 4; i++) {
+    const res = await fetch(`${relay.url}/v1/chat/completions`, {
+      method: 'POST', headers: { authorization: 'Bearer relay-token', 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'deepseek-v4.1-flash', max_tokens: 64, stream: false }),
+    })
+    await res.arrayBuffer()
+  }
+  const summary = relay.summary()
+  assert.deepEqual(summary.providerErrorKinds, {
+    invalid_key: 1,
+    project_or_model_denied: 1,
+    invalid_tool_or_signature: 0,
+    invalid_request: 1,
+    rate_limited: 1,
+    other: 0,
+  })
+  const raw = JSON.stringify(summary)
+  assert.equal(raw.includes(secretKey), false)
+  assert.equal(raw.includes(secretSession), false)
+})

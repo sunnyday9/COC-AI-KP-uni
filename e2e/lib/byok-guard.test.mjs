@@ -55,3 +55,26 @@ test('request settlement is idempotent and preserves unknown reservations', () =
     releasedRequests: 1, committedMicros: 480_425,
   })
 })
+
+test('optional totalTokenCap stops cleanly with token_limit and validates bounds', () => {
+  for (const bad of [0, -1, 1.5, '10']) {
+    assert.throws(
+      () => createByokGuard({ durationMs: 100, requestLimit: 2, turnLimit: 2, spendCapMicros: 10, requestCostMicros: 1, totalTokenCap: bad }),
+      /invalid total token bound/,
+    )
+  }
+  const unlimited = createByokGuard({ durationMs: 100, requestLimit: 2, turnLimit: 2, spendCapMicros: 10, requestCostMicros: 1 })
+  assert.equal(unlimited.recordTokens(5_000), 5_000)
+  assert.equal(unlimited.totalTokens, 5_000)
+  assert.equal(unlimited.reason, null)
+
+  const capped = createByokGuard({
+    durationMs: 100, requestLimit: 5, turnLimit: 5, spendCapMicros: 50, requestCostMicros: 1, totalTokenCap: 100,
+  })
+  assert.equal(capped.recordTokens(60), 60)
+  assert.equal(capped.reason, null)
+  assert.equal(capped.recordTokens(40), 100)
+  assert.equal(capped.reason, 'token_limit')
+  assert.throws(() => capped.requestStarted(), error => error instanceof ByokStop && error.reason === 'token_limit')
+  assert.equal(capped.requests, 0)
+})
