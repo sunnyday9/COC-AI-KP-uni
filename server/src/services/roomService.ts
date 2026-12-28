@@ -28,7 +28,7 @@ import { acquireKpTurn, createKeeperExecution, keeperLane, KeeperPressureError, 
 import { checkStartGate, sanitizeWorkflow } from './startGate.js'
 // rooms.state JSON 文档 codec（#61）：读点容错解析 / 写点序列化单点收口。
 import { parseRoomState, parseRoomStateOr, serializeRoomState } from './roomStateCodec.js'
-import { boundTranscript, isNarrative } from './roomTranscript.js'
+import { boundTranscript, buildSummaryChunks, isNarrative } from './roomTranscript.js'
 import type {
   KpPauseReason,
   RoomActionResult,
@@ -87,6 +87,8 @@ export interface RoomSnapshot {
   kpMemory?: string[]
   /** 长期摘要（ADR-0002 上下文收口，服务端持有）。 */
   longTermSummary?: string
+  /** Last transcript message included in the persisted summary. */
+  summaryThroughMessageId?: string
   /** 每房间近期对话上下文预算（字符数）；旧快照使用当前服务端配置。 */
   contextBudgetChars?: number
   /** Pending player actions survive a paused KP turn and server restart. */
@@ -181,6 +183,7 @@ const MAX_PENDING_PLAYER_ACTIONS = 32
 /** 每 N 个 KP 回合刷新一次长期摘要（场景切换也会触发）。 */
 const LONG_TERM_SUMMARY_EVERY_TURNS = 10
 const ROOM_SUMMARY_SOURCE_MAX_CHARS = 12_000
+const ROOM_SUMMARY_PAGE_SIZE = 64
 
 function isValidContextBudget(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
@@ -259,6 +262,7 @@ export class RoomService {
   private kpMemory: string[] = []
   /** 长期摘要（服务端持有，ADR-0002）。 */
   private longTermSummary = ''
+  private summaryThroughMessageId: string | null = null
   private contextBudgetChars: number
   private turnCount = 0
   private openingStarted = false
@@ -346,6 +350,8 @@ export class RoomService {
       this.workflow = opts.restore.workflow === 'dossier' ? 'dossier' : 'rag'
       this.kpMemory = Array.isArray(opts.restore.kpMemory) ? opts.restore.kpMemory : []
       this.longTermSummary = typeof opts.restore.longTermSummary === 'string' ? opts.restore.longTermSummary : ''
+      this.summaryThroughMessageId = typeof opts.restore.summaryThroughMessageId === 'string'
+        ? opts.restore.summaryThroughMessageId : null
       if (isValidContextBudget(opts.restore.contextBudgetChars)) this.contextBudgetChars = opts.restore.contextBudgetChars
     }
     this.persistedSeq = this.seq
@@ -494,6 +500,7 @@ export class RoomService {
       workflow: this.workflow === 'dossier' ? 'dossier' : 'rag',
       kpMemory: this.kpMemory,
       longTermSummary: this.longTermSummary,
+      summaryThroughMessageId: this.summaryThroughMessageId ?? undefined,
       contextBudgetChars: this.contextBudgetChars,
       pendingTurnMessages: [...this.activeTurnBatch, ...this.turnBuffer],
       pendingPlayerTurn: this.pendingPlayerTurn,
@@ -1617,45 +1624,7 @@ export class RoomService {
       do {
         this.summaryRefreshPending = false
         try {
-          const { summarizeLongTerm } = await import('./roomMemory.js')
-          const recentMessages = this.messages.slice(-20)
-          const recent = recentMessages
-            .filter((message) => message.role === 'kp' || message.role === 'player')
-            .map((m) => `${m.role === 'kp' ? '守密人' : '调查员'}: ${String((m as { content?: unknown }).content ?? '')}`)
-            .join('\n')
-          const recentToolResults = recentMessages
-            .filter((message) => message.role === 'system')
-            .map((message) => {
-              const content = String((message as { content?: unknown }).content ?? '')
-              const result = (message as { result?: { skill?: string; roll?: number; target?: number; outcome?: string } }).result
-              const facts = [
-                result?.skill,
-                typeof result?.roll === 'number' ? `骰值=${result.roll}` : undefined,
-                typeof result?.target === 'number' ? `目标=${result.target}` : undefined,
-                result?.outcome,
-              ].filter((fact): fact is string => typeof fact === 'string' && fact.length > 0)
-              return [content, facts.join(' / ')].filter(Boolean).join('；')
-            })
-            .filter(Boolean)
-            .join('\n')
-          const ownerId = this.ownerId
-          const ownershipVersion = this.ownershipVersion
-          const payload = {
-            recentMessagesText: recent.slice(-ROOM_SUMMARY_SOURCE_MAX_CHARS),
-            recentToolResultsText: recentToolResults.slice(-ROOM_SUMMARY_SOURCE_MAX_CHARS),
-            currentSummary: this.longTermSummary,
-            storyContextText: [
-              `当前场景：${this.scene ?? '未知'}`,
-              `已获线索：${this.clues.map((clue) => clue.description).join('、') || '无'}`,
-            ].join('；'),
-          }
-          const summary = await this.runOptionalKeeperWork(ownerId, (execution) => summarizeLongTerm(ownerId, payload, execution))
-          if (!summary) continue
-          await withRoomCommand(this.roomId, async () => {
-            if (this.disposed || this.ownershipVersion !== ownershipVersion || summary === this.longTermSummary) return
-            await this.writeSnapshot({ ...this.snapshot(), longTermSummary: summary })
-            this.longTermSummary = summary
-          })
+          await this.summarizePendingTranscript()
         } catch {
           // Summary failures are isolated from player turns and keep the old value.
         }
@@ -1663,6 +1632,66 @@ export class RoomService {
     } finally {
       this.summarizing = false
     }
+  }
+
+  private async summarizePendingTranscript(): Promise<void> {
+    const ownerId = this.ownerId
+    const ownershipVersion = this.ownershipVersion
+    const { summarizeLongTerm } = await import('./roomMemory.js')
+    const worker = this.workerLease !== undefined
+    const messages = this.messages
+    const end = messages.length
+    const archivedEnd = worker ? await roomStorage.readRoomSummaryEnd(this.roomId) : null
+    let after = this.summaryThroughMessageId
+    let offset = worker || after === null ? 0 : messages.findIndex(message => message.id === after) + 1
+
+    while (!this.disposed && this.ownershipVersion === ownershipVersion) {
+      const page = worker
+        ? archivedEnd === null ? [] : await roomStorage.readRoomSummaryPage(this.roomId, after, archivedEnd, ROOM_SUMMARY_PAGE_SIZE)
+        : messages.slice(offset, Math.min(offset + ROOM_SUMMARY_PAGE_SIZE, end))
+      const chunks = page.length > 0
+        ? buildSummaryChunks(page, ROOM_SUMMARY_SOURCE_MAX_CHARS)
+        : [{ recentMessagesText: '', recentToolResultsText: '', throughMessageId: after }]
+      for (const { throughMessageId, ...source } of chunks) {
+        if (this.disposed || this.ownershipVersion !== ownershipVersion) return
+        const payload = {
+          ...source,
+          currentSummary: this.longTermSummary,
+          storyContextText: this.summaryStoryContext(),
+        }
+        const summary = await this.runOptionalKeeperWork(ownerId, (execution) => summarizeLongTerm(ownerId, payload, execution))
+        if (!summary) return
+        const committed = await withRoomCommand(this.roomId, async () => {
+          if (this.disposed || this.ownershipVersion !== ownershipVersion) return false
+          if (summary === this.longTermSummary && throughMessageId === this.summaryThroughMessageId) return true
+          const snapshot = {
+            ...this.snapshot(), longTermSummary: summary, summaryThroughMessageId: throughMessageId ?? undefined,
+          }
+          if (!await this.writeSnapshot(snapshot)) return false
+          this.longTermSummary = summary
+          this.summaryThroughMessageId = throughMessageId
+          return true
+        })
+        if (!committed) return
+        after = throughMessageId
+      }
+      offset += page.length
+      if (page.length === 0 || (worker ? after === archivedEnd : offset >= end)) return
+    }
+  }
+
+  private summaryStoryContext(): string {
+    const investigators = [...this.characters.values()].map((sheet) => {
+      const d = sheet.derived
+      const resources = d ? `HP ${d.hp}/${d.hpMax} MP ${d.mp}/${d.mpMax} SAN ${d.san}/${d.sanMax}` : ''
+      return [sheet.playerName, resources, `重伤=${sheet.hasMajorWound ? '是' : '否'}`,
+        `濒死=${sheet.isDying ? '是' : '否'}`, `疯狂状态=${sheet.insanityState ?? 'normal'}`].filter(Boolean).join(' ')
+    })
+    return [
+      `当前场景：${this.scene ?? '未知'}`,
+      `已获线索：${this.clues.map((clue) => clue.description).join('、') || '无'}`,
+      ...investigators,
+    ].join('；')
   }
 
   private async refreshOwnerAiSetupStatus(): Promise<boolean> {

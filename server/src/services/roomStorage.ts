@@ -539,6 +539,26 @@ export function archiveRoomTranscript(
   ], lease)
 }
 
+export async function readRoomSummaryEnd(roomId: string): Promise<string | null> {
+  const row = await readOne<{ message_id: string }>(
+    'SELECT message_id FROM room_transcript WHERE room_id = ? ORDER BY position DESC LIMIT 1', roomId,
+  )
+  return row?.message_id ?? null
+}
+
+export async function readRoomSummaryPage(
+  roomId: string, after: string | null, through: string, limit: number,
+): Promise<Message[]> {
+  const rows = await readAll<{ message: Message }>(
+    `SELECT message FROM room_transcript WHERE room_id = ?
+       AND position > COALESCE((SELECT position FROM room_transcript WHERE room_id = ? AND message_id = ?), 0)
+       AND position <= (SELECT position FROM room_transcript WHERE room_id = ? AND message_id = ?)
+     ORDER BY position LIMIT ?`,
+    roomId, roomId, after, roomId, through, limit,
+  )
+  return rows.map(({ message }) => message)
+}
+
 /** Continue the existing prompt scan into the archive without hydrating the transcript. */
 export async function readArchivedTurnHistory(
   roomId: string, before: string | null, excludedMessageIds: Set<string>, skip: number,
