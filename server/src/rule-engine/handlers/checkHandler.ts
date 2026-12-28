@@ -31,14 +31,15 @@ function handleSkillCheck(args: Record<string, unknown>, ctx: ToolHandlerContext
       ? ` (${bonusDice ? `+${bonusDice}奖励骰` : ''}${penaltyDice ? `${bonusDice ? '/' : ''}${penaltyDice}惩罚骰` : ''})`
       : ''
   const pushLabel = isPush ? ' [孤注一掷]' : ''
+  const outcomeText = ctx.SKILL_CHECK_RESULT_TEXT[outcome] ?? outcome
   const displayMessages = [
     {
       id: ctx.generateId(),
       timestamp: Date.now(),
       role: 'system' as const,
       type: 'dice' as const,
-      content: `${skillName}检定(${diffLabel})${modLabel}${pushLabel} d100: ${roll} / 目标≤${threshold} → ${ctx.SKILL_CHECK_RESULT_TEXT[outcome] ?? outcome}`,
-      result: { roll, target: threshold },
+      content: `${skillName}检定(${diffLabel})${modLabel}${pushLabel} d100: ${roll} / 目标≤${threshold} → ${outcomeText}`,
+      result: { roll, target: threshold, outcome: outcomeText },
     },
   ]
   return { content, displayMessages }
@@ -96,14 +97,15 @@ function handleOpposedCheck(args: Record<string, unknown>, ctx: ToolHandlerConte
     sideBBonusDice || sideBPenaltyDice
       ? ` (${sideBBonusDice ? `+${sideBBonusDice}奖` : ''}${sideBPenaltyDice ? `${sideBBonusDice ? '/' : ''}${sideBPenaltyDice}惩` : ''})`
       : ''
+  const outcomeText = winner === 'A' ? `${sideAName}胜` : winner === 'B' ? `${sideBName}胜` : '平局'
   const displayMessages = [
     {
       id: ctx.generateId(),
       timestamp: Date.now(),
       role: 'system' as const,
       type: 'dice' as const,
-      content: `对抗检定 ${sideAName}(d100:${rollA}→${ctx.SKILL_CHECK_RESULT_TEXT[resA.result]})${modLabelA} vs ${sideBName}(d100:${rollB}→${ctx.SKILL_CHECK_RESULT_TEXT[resB.result]})${modLabelB} → ${winner === 'A' ? sideAName : winner === 'B' ? sideBName : '平局'}胜`,
-      result: { roll: rollA, target: sideAValue },
+      content: `对抗检定 ${sideAName}(d100:${rollA}→${ctx.SKILL_CHECK_RESULT_TEXT[resA.result]})${modLabelA} vs ${sideBName}(d100:${rollB}→${ctx.SKILL_CHECK_RESULT_TEXT[resB.result]})${modLabelB} → ${outcomeText}`,
+      result: { roll: rollA, target: sideAValue, outcome: outcomeText },
     },
   ]
   return { content, displayMessages }

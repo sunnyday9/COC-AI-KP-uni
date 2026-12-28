@@ -50,6 +50,40 @@ describe('ChatMessage 路由', () => {
     expect(wo.find('.dice-roll').attributes('style')).not.toContain('var(--c-blood-400)')
   })
 
+  it('非 d100 投骰显示实际骰面（C-14）', () => {
+    const d6: Message = { id: 'd6', timestamp: 1, role: 'system', type: 'dice', content: '投骰 d6: 4', result: { roll: 4, target: 6 } }
+    const w6 = mount(SystemMessage, { props: { msg: d6 } })
+    expect(w6.find('.dice-roll').text()).toBe('d6: 4')
+
+    const d20: Message = { id: 'd20', timestamp: 1, role: 'system', type: 'dice', content: '投骰 D20：17', result: { roll: 17, target: 20 } }
+    const w20 = mount(SystemMessage, { props: { msg: d20 } })
+    expect(w20.find('.dice-roll').text()).toBe('d20: 17')
+  })
+
+  it('对抗检定优先读取 result.outcome，不被对手失败正文误染红框（C-15）', () => {
+    const won: Message = {
+      id: 'opp-win',
+      timestamp: 1,
+      role: 'system',
+      type: 'dice',
+      content: '对抗检定 甲(d100:30→成功) vs 乙(d100:80→失败) → 甲胜',
+      result: { roll: 30, target: 60, outcome: '甲胜' },
+    }
+    const wWon = mount(SystemMessage, { props: { msg: won } })
+    expect(wWon.find('.dice-roll').attributes('style')).not.toContain('var(--c-blood-400)')
+
+    const tied: Message = {
+      id: 'opp-tie',
+      timestamp: 1,
+      role: 'system',
+      type: 'dice',
+      content: '对抗检定 甲(d100:85→失败) vs 乙(d100:90→失败) → 平局',
+      result: { roll: 85, target: 50, outcome: '平局' },
+    }
+    const wTie = mount(SystemMessage, { props: { msg: tied } })
+    expect(wTie.find('.dice-roll').attributes('style')).not.toContain('var(--c-blood-400)')
+  })
+
   it('system clue 消息渲染左缘绿光条', () => {
     const m = msgOf('system', '获得线索: 书架后的暗格里藏着一把铜钥匙')
     const w = mount(SystemMessage, { props: { msg: m } })

@@ -121,14 +121,14 @@ function handleMeleeAttack(args: Record<string, unknown>, ctx: ToolHandlerContex
     damageDealt,
     investigatorTookDamage: investigatorIsLoser && damageDealt > 0,
   }
-  const winnerName = winner === 'A' ? sideAName : winner === 'B' ? sideBName : '平局'
+  const outcomeText = winner === 'A' ? `${sideAName}胜` : winner === 'B' ? `${sideBName}胜` : '平局'
   displayMessages.push({
     id: ctx.generateId(),
     timestamp: Date.now(),
     role: 'system',
     type: 'dice',
-    content: `近战: ${sideAName} vs ${sideBName} → ${winnerName}胜${damageDealt > 0 ? `，造成 ${damageDealt} 点伤害` : ''}`,
-    result: { roll: rollA, target: sideAValue },
+    content: `近战: ${sideAName} vs ${sideBName} → ${outcomeText}${damageDealt > 0 ? `，造成 ${damageDealt} 点伤害` : ''}`,
+    result: { roll: rollA, target: sideAValue, outcome: outcomeText },
   })
   return { content: JSON.stringify(payload), displayMessages }
 }
@@ -208,7 +208,7 @@ function handleRangedAttack(args: Record<string, unknown>, ctx: ToolHandlerConte
     role: 'system',
     type: 'dice',
     content: `远程: ${skillName}检定 d100:${roll} → ${hitText}${damageDealt > 0 ? `，造成 ${damageDealt} 点伤害` : ''}`,
-    result: { roll, target: threshold },
+    result: { roll, target: threshold, outcome: hitText },
   })
   return { content: JSON.stringify(payload), displayMessages }
 }

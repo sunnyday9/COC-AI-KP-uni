@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import { useRoomStore } from '../../../stores/roomStore'
 import { downloadText } from '../../../utils/downloadText'
@@ -23,6 +23,7 @@ interface EndingView {
 }
 
 const storyName = ref('')
+const routeRoomId = ref('')
 const endingState = computed(() => (roomStore.ending as EndingView | null) ?? null)
 const storyId = computed(() => roomStore.storyId)
 const playerName = computed(() => roomStore.selfName)
@@ -79,7 +80,10 @@ function buildMarkdownReport(): string {
   lines.push(`- **故事**: ${e.storyName || storyName.value || storyId.value || ''}`)
   lines.push(`- **调查员**: ${playerName.value || ''}`)
   lines.push(`- **结局**: ${outcomeLabel.value} (${e.outcome})`)
-  lines.push(`- **结束时间**: ${new Date(e.endedAt).toLocaleString('zh-CN')}`)
+  const endedAtText = typeof e.endedAt === 'number' && Number.isFinite(e.endedAt) && e.endedAt > 0
+    ? new Date(e.endedAt).toLocaleString('zh-CN')
+    : '未知'
+  lines.push(`- **结束时间**: ${endedAtText}`)
   lines.push('')
   lines.push('## 总结')
   lines.push(e.summary)
@@ -136,10 +140,14 @@ function startNew() {
   uni.reLaunch({ url: '/pages/home/index' })
 }
 
-function goGame() {
-  const rid = roomStore.roomId
-  if (rid) uni.redirectTo({ url: `/pages/game/index?roomId=${encodeURIComponent(rid)}&storyName=${encodeURIComponent(storyName.value)}` })
-  else uni.reLaunch({ url: '/pages/home/index' })
+function goGame(review = false) {
+  const rid = roomStore.roomId || routeRoomId.value
+  if (rid) {
+    const query = `roomId=${encodeURIComponent(rid)}&storyName=${encodeURIComponent(storyName.value)}${review ? '&review=1' : ''}`
+    uni.redirectTo({ url: `/pages/game/index?${query}` })
+  } else {
+    uni.reLaunch({ url: '/pages/home/index' })
+  }
 }
 
 function goScripts() {
@@ -158,13 +166,25 @@ onLoad((options) => {
     try { uni.reLaunch({ url: '/pages/home/index' }) } catch { /* 导航失败不抛出 */ }
     return
   }
+  routeRoomId.value = rid
   if (roomStore.roomId !== rid) void roomStore.joinRoom(rid)
 })
-onShow(() => {
-  if (roomStore.roomId && roomStore.phase !== 'ended') {
-    goGame()
+function redirectToGameIfActive(): void {
+  const rid = routeRoomId.value || roomStore.roomId
+  if (!rid || roomStore.roomId !== rid || roomStore.connectionState !== 'joined') return
+  if (roomStore.phase !== 'ended') {
+    goGame(false)
   }
+}
+
+onShow(() => {
+  redirectToGameIfActive()
 })
+
+watch(
+  [() => roomStore.phase, () => roomStore.connectionState, () => roomStore.roomId],
+  () => redirectToGameIfActive(),
+)
 </script>
 
 <template>
@@ -179,7 +199,7 @@ onShow(() => {
             <text class="ending-meta">{{ outcomeLabel }} · {{ storyName || storyId }} · {{ playerName }}</text>
           </view>
           <view class="head-actions">
-            <button class="gothic-btn-secondary head-btn" @click="goGame">回看对话</button>
+            <button class="gothic-btn-secondary head-btn" @click="goGame(true)">回看对话</button>
             <button class="gothic-btn head-btn" :class="{ 'is-disabled': exporting }" @click="exportReport">
               {{ exporting ? '导出中...' : '导出报告' }}
             </button>

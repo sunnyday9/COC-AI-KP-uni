@@ -326,7 +326,8 @@ watch(
       const storyName = encodeURIComponent(displayStoryName.value || '')
       uni.redirectTo({ url: `/pages/game/index?roomId=${encodeURIComponent(roomId.value)}&storyName=${storyName}` })
     } else if (p === 'ended') {
-      uni.redirectTo({ url: '/pages/game/game-end/index' })
+      const storyName = encodeURIComponent(displayStoryName.value || '')
+      uni.redirectTo({ url: `/pages/game/game-end/index?roomId=${encodeURIComponent(roomId.value)}&storyName=${storyName}` })
     }
   },
 )
