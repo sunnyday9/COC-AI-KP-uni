@@ -245,7 +245,7 @@ describe('ending navigation and markdown export (C-4, C-16)', () => {
     }
   })
 
-  it('relaunches home when roomId is empty on game and game-end pages', async () => {
+  it('relaunches home when roomId is empty on game page', () => {
     state.store!.roomId = ''
     const gameWrapper = mount(GamePage, { global: { stubs } })
     try {
@@ -254,9 +254,10 @@ describe('ending navigation and markdown export (C-4, C-16)', () => {
     } finally {
       gameWrapper.unmount()
     }
+  })
 
-    state.uniApi.reLaunch.mockReset()
-    state.onLoad = undefined
+  it('relaunches home when roomId is empty on game-end page', () => {
+    state.store!.roomId = ''
     const endWrapper = mount(GameEndPage, { global: { stubs } })
     try {
       state.onLoad?.({})
