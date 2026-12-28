@@ -137,8 +137,34 @@ describe('ending navigation and markdown export (C-4, C-16)', () => {
     }
   })
 
-  it('redirects from game-end onShow without review=1 when game is not ended', async () => {
+  it('does not bounce game-end on cold reload while joining and redirects only once joined as playing', async () => {
+    state.store!.phase = 'lobby'
+    state.store!.connectionState = 'joining'
+    const wrapper = mount(GameEndPage, { global: { stubs } })
+    try {
+      state.onLoad?.({ roomId: 'room-1', storyName: encodeURIComponent('雾中档案') })
+      await nextTick()
+      state.onShow?.()
+      expect(state.uniApi.redirectTo).not.toHaveBeenCalled()
+
+      state.store!.phase = 'ended'
+      state.store!.connectionState = 'joined'
+      await nextTick()
+      expect(state.uniApi.redirectTo).not.toHaveBeenCalled()
+
+      state.store!.phase = 'playing'
+      await nextTick()
+      expect(state.uniApi.redirectTo).toHaveBeenCalledWith({
+        url: `/pages/game/index?roomId=room-1&storyName=${encodeURIComponent('雾中档案')}`,
+      })
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('redirects from game-end onShow without review=1 when already joined and not ended', async () => {
     state.store!.phase = 'playing'
+    state.store!.connectionState = 'joined'
     const wrapper = mount(GameEndPage, { global: { stubs } })
     try {
       state.onLoad?.({ roomId: 'room-1', storyName: encodeURIComponent('雾中档案') })
@@ -153,7 +179,8 @@ describe('ending navigation and markdown export (C-4, C-16)', () => {
   })
 
   it('suppresses game page redirects when review=1 is set', async () => {
-    state.store!.phase = 'ended'
+    state.store!.phase = 'lobby'
+    state.store!.connectionState = 'joining'
     const wrapper = mount(GamePage, { global: { stubs } })
     try {
       state.onLoad?.({ roomId: 'room-1', storyName: encodeURIComponent('雾中档案'), review: '1' })
@@ -161,9 +188,8 @@ describe('ending navigation and markdown export (C-4, C-16)', () => {
       state.onShow?.()
       expect(state.uniApi.redirectTo).not.toHaveBeenCalled()
 
-      state.store!.phase = 'lobby'
-      await nextTick()
       state.store!.phase = 'ended'
+      state.store!.connectionState = 'joined'
       await nextTick()
       expect(state.uniApi.redirectTo).not.toHaveBeenCalled()
 
@@ -177,19 +203,20 @@ describe('ending navigation and markdown export (C-4, C-16)', () => {
     }
   })
 
-  it('preserves roomId and storyName on game page ended redirects and only auto-redirects playing to ended', async () => {
+  it('redirects ended rooms after cold reload on game page once joined and on live playing to ended', async () => {
     state.store!.phase = 'lobby'
+    state.store!.connectionState = 'joining'
     const wrapper = mount(GamePage, { global: { stubs } })
     const expectedUrl = `/pages/game/game-end/index?roomId=room-1&storyName=${encodeURIComponent('雾中档案')}`
     try {
       state.onLoad?.({ roomId: 'room-1', storyName: encodeURIComponent('雾中档案') })
       await nextTick()
-
-      state.store!.phase = 'ended'
-      await nextTick()
+      state.onShow?.()
       expect(state.uniApi.redirectTo).not.toHaveBeenCalled()
 
-      state.onShow?.()
+      state.store!.phase = 'ended'
+      state.store!.connectionState = 'joined'
+      await nextTick()
       expect(state.uniApi.redirectTo).toHaveBeenCalledWith({ url: expectedUrl })
 
       state.uniApi.redirectTo.mockReset()
@@ -200,6 +227,42 @@ describe('ending navigation and markdown export (C-4, C-16)', () => {
       expect(state.uniApi.redirectTo).toHaveBeenCalledWith({ url: expectedUrl })
     } finally {
       wrapper.unmount()
+    }
+  })
+
+  it('does not redirect on stale ended phase from another room before joining completes', async () => {
+    state.store!.roomId = 'old-room'
+    state.store!.phase = 'ended'
+    state.store!.connectionState = 'joined'
+    const wrapper = mount(GamePage, { global: { stubs } })
+    try {
+      state.onLoad?.({ roomId: 'new-room', storyName: encodeURIComponent('新剧本') })
+      await nextTick()
+      state.onShow?.()
+      expect(state.uniApi.redirectTo).not.toHaveBeenCalled()
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('relaunches home when roomId is empty on game and game-end pages', async () => {
+    state.store!.roomId = ''
+    const gameWrapper = mount(GamePage, { global: { stubs } })
+    try {
+      state.onLoad?.({})
+      expect(state.uniApi.reLaunch).toHaveBeenCalledWith({ url: '/pages/home/index' })
+    } finally {
+      gameWrapper.unmount()
+    }
+
+    state.uniApi.reLaunch.mockReset()
+    state.onLoad = undefined
+    const endWrapper = mount(GameEndPage, { global: { stubs } })
+    try {
+      state.onLoad?.({})
+      expect(state.uniApi.reLaunch).toHaveBeenCalledWith({ url: '/pages/home/index' })
+    } finally {
+      endWrapper.unmount()
     }
   })
 
@@ -220,16 +283,20 @@ describe('ending navigation and markdown export (C-4, C-16)', () => {
     }
   })
 
-  it('falls back to 未知 when ending.endedAt is missing and formats valid timestamps', async () => {
+  it('falls back to 未知 when ending.endedAt is missing, non-finite, or non-positive and formats valid timestamps', async () => {
     state.store!.phase = 'ended'
-    state.store!.ending = { outcome: 'victory', title: '真相大白', summary: '调查完成。' }
     const wrapper = mount(GameEndPage, { global: { stubs } })
     try {
       state.onLoad?.({ roomId: 'room-1', storyName: encodeURIComponent('雾中档案') })
-      await wrapper.findAll('.head-btn')[1].trigger('click')
-      const missingMd = String(state.downloadText.mock.calls[0]?.[1] ?? '')
-      expect(missingMd).toContain('- **结束时间**: 未知')
-      expect(missingMd).not.toContain('Invalid Date')
+      for (const badEndedAt of [undefined, Number.NaN, Number.POSITIVE_INFINITY, 0, -1]) {
+        state.downloadText.mockReset()
+        state.store!.ending = { outcome: 'victory', title: '真相大白', summary: '调查完成。', endedAt: badEndedAt }
+        await nextTick()
+        await wrapper.findAll('.head-btn')[1].trigger('click')
+        const md = String(state.downloadText.mock.calls[0]?.[1] ?? '')
+        expect(md).toContain('- **结束时间**: 未知')
+        expect(md).not.toContain('Invalid Date')
+      }
 
       state.downloadText.mockReset()
       const ts = Date.UTC(2026, 0, 2, 3, 4, 5)

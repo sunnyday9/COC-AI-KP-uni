@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
 import { useRoomStore } from '../../../stores/roomStore'
 import { downloadText } from '../../../utils/downloadText'
@@ -169,11 +169,22 @@ onLoad((options) => {
   routeRoomId.value = rid
   if (roomStore.roomId !== rid) void roomStore.joinRoom(rid)
 })
-onShow(() => {
-  if (roomStore.roomId && roomStore.phase !== 'ended') {
+function redirectToGameIfActive(): void {
+  const rid = routeRoomId.value || roomStore.roomId
+  if (!rid || roomStore.roomId !== rid || roomStore.connectionState !== 'joined') return
+  if (roomStore.phase !== 'ended') {
     goGame(false)
   }
+}
+
+onShow(() => {
+  redirectToGameIfActive()
 })
+
+watch(
+  [() => roomStore.phase, () => roomStore.connectionState, () => roomStore.roomId],
+  () => redirectToGameIfActive(),
+)
 </script>
 
 <template>

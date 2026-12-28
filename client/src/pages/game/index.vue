@@ -130,15 +130,21 @@ onMounted(() => {
   scrollToBottom()
 })
 
+function redirectToEndingIfNeeded(): void {
+  if (isReview.value || !isEnded.value) return
+  const rid = roomId.value || roomStore.roomId
+  if (!rid || roomStore.roomId !== rid || roomStore.connectionState !== 'joined') return
+  uni.redirectTo({ url: gameEndUrl() })
+}
+
 onShow(() => {
-  if (isEnded.value && !isReview.value) {
-    uni.redirectTo({ url: gameEndUrl() })
-  }
+  redirectToEndingIfNeeded()
 })
 
-watch(() => roomStore.phase, (p, prev) => {
-  if (p === 'ended' && prev === 'playing' && !isReview.value) uni.redirectTo({ url: gameEndUrl() })
-})
+watch(
+  [() => roomStore.phase, () => roomStore.connectionState, () => roomStore.roomId],
+  () => redirectToEndingIfNeeded(),
+)
 
 function handleSend() {
   const text = inputText.value.trim()
