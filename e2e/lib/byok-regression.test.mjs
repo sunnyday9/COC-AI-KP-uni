@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { DOCUMENTED_LIMITS } from './byok-guard.mjs'
 test('parseByokLimits accepts bounded overrides and rejects values past DOCUMENTED_LIMITS', async () => {
   const { parseByokLimits } = await import('./byok-regression.mjs')
@@ -83,4 +86,49 @@ test('sanitizeRegressionReport enforces the redacted allowlist and drops sensiti
   assert.equal(report.providerLabel, 'opencode-go')
   assert.equal(report.checkpoints.openingCount, 1)
   assert.equal(report.checkpoints.reconnectPendingTrueObserved, true)
+})
+
+test('parseMaxOutputTokens defaults regression runs to 1024 and rejects values below 768', async () => {
+  const { parseMaxOutputTokens } = await import('./byok-regression.mjs')
+  assert.equal(parseMaxOutputTokens({}, false), 128)
+  assert.equal(parseMaxOutputTokens({ STAGING_BYOK_MAX_OUTPUT_TOKENS: '1' }, false), 1)
+  assert.equal(parseMaxOutputTokens({ STAGING_BYOK_MAX_OUTPUT_TOKENS: '2560' }, false), 2560)
+  assert.equal(parseMaxOutputTokens({}, true), 1024)
+  assert.equal(parseMaxOutputTokens({ STAGING_BYOK_MAX_OUTPUT_TOKENS: '768' }, true), 768)
+  assert.equal(parseMaxOutputTokens({ STAGING_BYOK_MAX_OUTPUT_TOKENS: '2560' }, true), 2560)
+  for (const bad of ['128', '767']) {
+    assert.throws(() => parseMaxOutputTokens({ STAGING_BYOK_MAX_OUTPUT_TOKENS: bad }, true), />= 768/)
+  }
+  for (const bad of ['0', '2561', '', 'abc', '1024.5']) {
+    assert.throws(() => parseMaxOutputTokens({ STAGING_BYOK_MAX_OUTPUT_TOKENS: bad }, false))
+    assert.throws(() => parseMaxOutputTokens({ STAGING_BYOK_MAX_OUTPUT_TOKENS: bad }, true))
+  }
+})
+
+test('live regression CLI rejects STAGING_BYOK_MAX_OUTPUT_TOKENS below 768 before relay startup', () => {
+  const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../byok-rehearsal.mjs')
+  const baseEnv = {
+    ...process.env,
+    STAGING_BYOK_APPROVED: '1',
+    STAGING_BYOK_API_KEY: 'dummy-non-secret-key',
+    STAGING_BYOK_PROVIDER_URL: 'https://invalid.example/v1',
+    STAGING_BYOK_MODEL: 'not-a-go-model',
+    STAGING_BYOK_SPEND_CAP_MICROS: '100',
+    STAGING_BYOK_REQUEST_COST_MICROS: '10',
+  }
+  const tooLow = spawnSync(process.execPath, [script, '--live', '--scenario', 'regression-c', '--report', 'unused-report.json'], {
+    env: { ...baseEnv, STAGING_BYOK_MAX_OUTPUT_TOKENS: '128' },
+    encoding: 'utf8',
+  })
+  assert.equal(tooLow.status, 1)
+  assert.match(tooLow.stderr, /STAGING_BYOK_MAX_OUTPUT_TOKENS >= 768/)
+
+  const unsetEnv = { ...baseEnv }
+  delete unsetEnv.STAGING_BYOK_MAX_OUTPUT_TOKENS
+  const defaulted = spawnSync(process.execPath, [script, '--live', '--scenario', 'regression-c', '--report', 'unused-report.json'], {
+    env: unsetEnv,
+    encoding: 'utf8',
+  })
+  assert.equal(defaulted.status, 1)
+  assert.match(defaulted.stderr, /OpenCode Go base URL/)
 })

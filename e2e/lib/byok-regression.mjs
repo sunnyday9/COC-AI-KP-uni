@@ -20,6 +20,19 @@ export function parseByokLimits(env) {
   }
 }
 
+export function parseMaxOutputTokens(env, regression) {
+  const fallback = regression ? 1024 : 128
+  const raw = env.STAGING_BYOK_MAX_OUTPUT_TOKENS
+  const value = raw === undefined ? fallback : Number(raw)
+  if ((raw !== undefined && !/^\d+$/.test(raw)) || !Number.isSafeInteger(value) || value < 1 || value > 2560) {
+    throw new Error('live rehearsal requires a valid output token limit')
+  }
+  if (regression && value < 768) {
+    throw new Error('regression scenarios require STAGING_BYOK_MAX_OUTPUT_TOKENS >= 768')
+  }
+  return value
+}
+
 const count = value => Number.isSafeInteger(value) && value >= 0
 const bool = value => typeof value === 'boolean'
 const oneOf = (...values) => value => values.includes(value)

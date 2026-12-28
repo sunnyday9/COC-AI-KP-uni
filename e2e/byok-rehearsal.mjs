@@ -11,7 +11,7 @@ import { parseArgs } from 'node:util'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createByokGuard, DOCUMENTED_LIMITS } from './lib/byok-guard.mjs'
 import { isOpencodeGoUrl, startByokRelay } from './lib/byok-relay.mjs'
-import { guardScenarios, parseByokLimits, regressionScenarios, sanitizeRegressionReport } from './lib/byok-regression.mjs'
+import { guardScenarios, parseByokLimits, parseMaxOutputTokens, regressionScenarios, sanitizeRegressionReport } from './lib/byok-regression.mjs'
 import { mockRegressionResponse, runRegression } from './lib/byok-regression-scenarios.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -37,7 +37,6 @@ function liveConfig() {
   const spendCapMicros = Number(process.env.STAGING_BYOK_SPEND_CAP_MICROS)
   const requestCostMicros = Number(process.env.STAGING_BYOK_REQUEST_COST_MICROS)
   const durationMs = Number(process.env.STAGING_BYOK_WINDOW_MS ?? DOCUMENTED_LIMITS.durationMs)
-  const maxOutputTokens = Number(process.env.STAGING_BYOK_MAX_OUTPUT_TOKENS ?? 128)
   const usageEnabled = process.env.STAGING_BYOK_GEMINI_USAGE === '1'
   const opencodeUsageEnabled = process.env.STAGING_BYOK_OPENCODE_USAGE === '1'
   if (!apiKey || !model?.trim() || !rawUrl) throw new Error('live rehearsal requires provider URL, key and model environment values')
@@ -51,9 +50,7 @@ function liveConfig() {
       !Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > DOCUMENTED_LIMITS.durationMs) {
     throw new Error('live rehearsal requires bounded integer time and per-request/total cost approvals')
   }
-  if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens < 1 || maxOutputTokens > 2560) {
-    throw new Error('live rehearsal requires a valid output token limit')
-  }
+  const maxOutputTokens = parseMaxOutputTokens(process.env, regression)
   if ((opencodeUsageEnabled || regression) && !isOpencodeGoUrl(url.href)) {
     throw new Error('OpenCode usage and regression scenarios require an OpenCode Go base URL')
   }
@@ -65,7 +62,7 @@ function liveConfig() {
 const live = liveConfig()
 const model = live?.model ?? (regression ? process.env.STAGING_BYOK_MOCK_MODEL ?? 'hy4-flash' : 'rehearsal-model')
 if (regression && !goModels.includes(model)) throw new Error('invalid regression model')
-const maxOutputTokens = live?.maxOutputTokens ?? (regression ? 1024 : 128)
+const maxOutputTokens = live?.maxOutputTokens ?? parseMaxOutputTokens({}, regression)
 const appChildren = []
 const sockets = []
 const startedAt = new Date().toISOString()
