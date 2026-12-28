@@ -185,6 +185,19 @@ describe('RoomService long-session context', () => {
     expect(state.summaryInputs.every(input => input.recentMessagesText.length <= 12_000)).toBe(true)
   })
 
+  it('summarizes restored rooms with an invalid legacy character entry', async () => {
+    const { userId, roomId, room } = await createPlayingRoom('context_summary_legacy')
+    const snapshot = room.snapshot()
+    _clearRoomRegistryForTests()
+    getDb().prepare('UPDATE rooms SET state = ? WHERE room_id = ?')
+      .run(JSON.stringify({ ...snapshot, characters: { ...snapshot.characters, legacy: null } }), roomId)
+
+    const restored = await getOrCreateRoom(roomId, userId, 'context_summary_legacy')
+    restored.setScene('旧档案室')
+    await vi.waitFor(() => expect(restored.snapshot().longTermSummary).toBe('checkpoint-1'))
+    expect(state.summaryInputs[0]?.storyContextText).toContain('Alice HP 10/12')
+  })
+
   it.each([20, 40])('bounds prompts and restores compacted context after %i turns', async (turnCount) => {
     const { userId, roomId, room } = await createPlayingRoom(`context_${turnCount}`)
     room.setScene('旧图书馆')

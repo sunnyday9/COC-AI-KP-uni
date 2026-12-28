@@ -184,12 +184,13 @@ describe('room transient queue pressure recovery (#126)', () => {
       messages: backlog.slice(-40), transcript: { before: backlog.at(-40)!.id },
       hasNarrative: true, longTermSummary: 'Existing summary', summaryThroughMessageId: 'covered',
     })
-    vi.mocked(summarizeLongTerm).mockImplementation(async (_, input) => input.currentSummary + '+update')
+    vi.mocked(summarizeLongTerm).mockImplementation(async (_, input) => input.currentSummary)
     try {
       const room = (await roomServiceModule.joinRoom(roomId, 38, 'user_38'))!
       expect(room.getMessages().some(message => message.id === 'uncovered')).toBe(false)
       room.setScene('Archive')
       await expect.poll(() => (JSON.parse(snapshots.at(-1) ?? '{}')).summaryThroughMessageId).toBe(backlog.at(-1)!.id)
+      expect(room.snapshot().longTermSummary).toBe('Existing summary')
       const sources = vi.mocked(summarizeLongTerm).mock.calls.map(([, input]) => input.recentMessagesText)
       expect(sources.join('\n')).toContain('[Charlie]: Read the old ledger')
       expect(sources.join('\n')).not.toContain('Already summarized')

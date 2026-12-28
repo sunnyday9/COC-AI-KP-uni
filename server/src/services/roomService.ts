@@ -1681,9 +1681,9 @@ export class RoomService {
   }
 
   private summaryStoryContext(): string {
-    const investigators = [...this.characters.values()].map((sheet) => {
+    const investigators = [...this.characters.values()].filter(isUsableCharacterSheet).map((sheet) => {
       const d = sheet.derived
-      const resources = d ? `HP ${d.hp}/${d.hpMax} MP ${d.mp}/${d.mpMax} SAN ${d.san}/${d.sanMax}` : ''
+      const resources = `HP ${d.hp}/${d.hpMax} MP ${d.mp}/${d.mpMax} SAN ${d.san}/${d.sanMax}`
       return [sheet.playerName, resources, `重伤=${sheet.hasMajorWound ? '是' : '否'}`,
         `濒死=${sheet.isDying ? '是' : '否'}`, `疯狂状态=${sheet.insanityState ?? 'normal'}`].filter(Boolean).join(' ')
     })
