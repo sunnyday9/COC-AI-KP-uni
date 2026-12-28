@@ -248,7 +248,6 @@ describe('#54 end_game 落库 phase 列', () => {
     const before = Date.now()
     runKpTurnMock.mockImplementationOnce(async (_userId: number, _input: unknown, opts: { mutatorFactory: (id: string | null) => { endGame: (ending: typeof ENDING) => void } }) => {
       opts.mutatorFactory(null).endGame(ENDING)
-      return { ok: true }
     })
 
     const room = await getOrCreateRoom(created.roomId, userId, 'ended_eve', 'story_e1')

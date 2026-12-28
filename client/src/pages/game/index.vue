@@ -30,6 +30,13 @@ pageBg = '/pages/game/static/bg_game.webp'
 
 /** 页面级故事名（从导航参数带入；服务端权威是 roomStore.storyId）。 */
 const storyName = ref('')
+const roomId = ref('')
+const isReview = ref(false)
+
+function gameEndUrl(): string {
+  const rid = roomId.value || roomStore.roomId
+  return `/pages/game/game-end/index?roomId=${encodeURIComponent(rid)}&storyName=${encodeURIComponent(storyName.value)}`
+}
 
 const { messages } = storeToRefs(roomStore)
 const isEnded = computed(() => roomStore.phase === 'ended')
@@ -110,6 +117,8 @@ onLoad((options) => {
     try { uni.reLaunch({ url: '/pages/home/index' }) } catch { /* 导航失败不抛出 */ }
     return
   }
+  roomId.value = rid
+  isReview.value = String(options?.review ?? '') === '1'
   storyName.value = decodeURIComponent(String(options?.storyName ?? ''))
   // 加入 solo 房间即续玩（ADR-0002：服务端快照权威，重进=恢复）
   void roomStore.joinRoom(rid)
@@ -122,13 +131,13 @@ onMounted(() => {
 })
 
 onShow(() => {
-  if (isEnded.value) {
-    uni.redirectTo({ url: '/pages/game/game-end/index' })
+  if (isEnded.value && !isReview.value) {
+    uni.redirectTo({ url: gameEndUrl() })
   }
 })
 
-watch(() => roomStore.phase, (p) => {
-  if (p === 'ended') uni.redirectTo({ url: '/pages/game/game-end/index' })
+watch(() => roomStore.phase, (p, prev) => {
+  if (p === 'ended' && prev === 'playing' && !isReview.value) uni.redirectTo({ url: gameEndUrl() })
 })
 
 function handleSend() {

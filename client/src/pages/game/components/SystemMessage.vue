@@ -20,27 +20,26 @@ const props = defineProps<{ msg: Message }>()
 
 const kind = computed<SystemMessageKind>(() => classifySystemMessage(props.msg))
 
-/** dice: 提取「d100: N」段 → 大数字（无则回退整条文本无高亮）。
+/** dice: 提取「dN: N」段 → 骰面与大数字（无则回退整条文本无高亮）。
  *  刻意保留文本正则而非直读 result.roll（#79）：近战卡带 result.roll 但今日设计上
  *  不显示大数字（content 无 dN:N 段），盲用结构化 roll 会改变现有视觉。 */
-const diceRoll = computed(() => {
+const diceMatch = computed(() => {
   const content = props.msg.content ?? ''
-  const m = content.match(/d100\s*[:：]\s*(\d+)/)
-  if (m) return m[1]
-  const plain = content.match(/[dD]\d+\s*[:：]\s*(\d+)/)
-  return plain ? plain[1] : ''
+  const m = content.match(/(d100)\s*[:：]\s*(\d+)/i)
+  if (m) return { die: m[1].toLowerCase(), roll: m[2] }
+  const plain = content.match(/([dD]\d+)\s*[:：]\s*(\d+)/)
+  return plain ? { die: plain[1].toLowerCase(), roll: plain[2] } : null
 })
 
 /** dice: 大数字文本形态（e2e 判定可见）。 */
-const diceText = computed(() => (diceRoll.value ? `d100: ${diceRoll.value}` : (props.msg.content ?? '').trim()))
+const diceText = computed(() => (diceMatch.value ? `${diceMatch.value.die}: ${diceMatch.value.roll}` : (props.msg.content ?? '').trim()))
 
 const diceGlow = computed(() => {
-  // 字段优先（#79）：服务端结构化 outcome 若存在则直接定调（今日 handler 均未填
-  // outcome，此路径为接缝预留，对现存消息零影响）；成败关键词与 content 路径同序。
   const outcome = diceResultOf(props.msg)?.outcome
   if (outcome) {
     if (/大失败|失败|未中/.test(outcome)) return 'fail'
     if (/大成功|极难成功|困难成功|成功|命中/.test(outcome)) return 'success'
+    return 'neutral'
   }
   const c = props.msg.content ?? ''
   if (/大失败|失败|未中|反噬|受到 \d+ 点伤害|没能读懂/.test(c)) return 'fail'

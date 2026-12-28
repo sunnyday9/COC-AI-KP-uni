@@ -54,7 +54,7 @@ function handleSanCheck(args: Record<string, unknown>, ctx: ToolHandlerContext):
       role: 'system',
       type: 'dice',
       content: `SAN检定 d100: ${roll} / 目标≤${currentSan} → ${statusText}`,
-      result: { roll, target: currentSan },
+      result: { roll, target: currentSan, outcome: statusText },
     },
   ]
   

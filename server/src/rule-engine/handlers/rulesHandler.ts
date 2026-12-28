@@ -37,14 +37,15 @@ function handleInspirationCheck(args: Record<string, unknown>, ctx: ToolHandlerC
   const setback = String(args.setback ?? '')
   const roll = ctx.rollD(100)
   const { threshold, passed } = ctx.resolveSkillCheck(roll, skillValue, difficulty)
+  const outcomeText = passed ? '成功' : '失败'
   const displayMessages: ToolHandlerResult['displayMessages'] = [
     {
       id: ctx.generateId(),
       timestamp: Date.now(),
       role: 'system',
       type: 'dice',
-      content: `灵感检定 d100: ${roll} / 目标≤${threshold} → ${passed ? '成功' : '失败'}（无论成败线索都会给出）`,
-      result: { roll, target: threshold },
+      content: `灵感检定 d100: ${roll} / 目标≤${threshold} → ${outcomeText}（无论成败线索都会给出）`,
+      result: { roll, target: threshold, outcome: outcomeText },
     },
   ]
   return {

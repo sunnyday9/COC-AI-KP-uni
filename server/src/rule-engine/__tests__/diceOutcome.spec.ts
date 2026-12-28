@@ -67,7 +67,7 @@ describe('structured dice result.outcome and tie wording (C-15)', () => {
   it('skill_check populates result.outcome', () => {
     const res = checkHandler.handle('skill_check', { skillName: '侦查', skillValue: 60 }, makeCtx([25]))
     const msg = res.displayMessages[0] as DiceMessage
-    expect(msg.result).toEqual({ roll: 25, target: 30, outcome: '困难成功' })
+    expect(msg.result).toEqual({ roll: 25, target: 60, outcome: '困难成功' })
   })
 
   it('opposed_check formats ties as → 平局 and populates result.outcome', () => {

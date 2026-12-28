@@ -1372,12 +1372,13 @@ export class RoomService {
         stage({ type: 'state_patch', payload: { path: 'clues', value: draft.clues } })
       },
       endGame: (ending) => {
+        const recordedEnding = { ...ending, endedAt: Date.now() }
         if (!draft) {
-          void this.setEnding(ending)
+          void this.setEnding(recordedEnding)
           return
         }
-        draft.ending = ending
-        stage({ type: 'state_patch', payload: { path: 'ending', value: ending } })
+        draft.ending = recordedEnding
+        stage({ type: 'state_patch', payload: { path: 'ending', value: recordedEnding } })
       },
     })
 
