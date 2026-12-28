@@ -64,17 +64,36 @@ test('optional totalTokenCap stops cleanly with token_limit and validates bounds
     )
   }
   const unlimited = createByokGuard({ durationMs: 100, requestLimit: 2, turnLimit: 2, spendCapMicros: 10, requestCostMicros: 1 })
+  assert.equal(unlimited.totalTokenCap, null)
+  assert.equal(unlimited.totalTokens, 0)
   assert.equal(unlimited.recordTokens(5_000), 5_000)
+  assert.equal(unlimited.recordTokens(Number.MAX_SAFE_INTEGER), null)
+  assert.equal(unlimited.recordTokens(-1), null)
   assert.equal(unlimited.totalTokens, 5_000)
   assert.equal(unlimited.reason, null)
 
   const capped = createByokGuard({
     durationMs: 100, requestLimit: 5, turnLimit: 5, spendCapMicros: 50, requestCostMicros: 1, totalTokenCap: 100,
   })
+  assert.equal(capped.totalTokenCap, 100)
   assert.equal(capped.recordTokens(60), 60)
   assert.equal(capped.reason, null)
   assert.equal(capped.recordTokens(40), 100)
   assert.equal(capped.reason, 'token_limit')
   assert.throws(() => capped.requestStarted(), error => error instanceof ByokStop && error.reason === 'token_limit')
   assert.equal(capped.requests, 0)
+})
+
+test('a capped guard shares its pending request bound across dispatchers', () => {
+  const guard = createByokGuard({
+    durationMs: 100, requestLimit: 3, turnLimit: 3, spendCapMicros: 10, requestCostMicros: 1, totalTokenCap: 100,
+  })
+  const first = guard.requestStarted()
+  assert.throws(() => guard.requestStarted(), error => error instanceof ByokStop && error.reason === 'token_usage_pending')
+  assert.equal(guard.reason, null)
+  assert.equal(guard.requests, 1)
+
+  guard.recordTokens(30)
+  guard.requestFinished(first)
+  assert.equal(guard.requestStarted(), 2)
 })

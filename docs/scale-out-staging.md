@@ -59,7 +59,7 @@ Distributed staging BYOK acceptance requires a separately approved live run agai
 
 ```powershell
 npm run --silent staging:byok -- --report mock-byok.json
-foreach ($scenario in 'guard-deadline', 'guard-turns', 'guard-requests', 'guard-spend') {
+foreach ($scenario in 'guard-deadline', 'guard-turns', 'guard-requests', 'guard-spend', 'guard-tokens') {
   npm run --silent staging:byok -- --scenario $scenario --report "$scenario.json"
   "$scenario exit code $LASTEXITCODE"
 }
@@ -67,6 +67,19 @@ node --test 'e2e/lib/byok-*.test.mjs'
 ```
 
 Use a fresh output path per run. The shorter mock scenarios verify individual limits and may stop before the two-room checkpoint. The shutdown regression disconnects the client while the simulated 50th provider request is in flight and checks that the ledger reaches a terminal state before the report is read.
+
+### OpenCode Go regression scenarios
+
+Run `node e2e/byok-rehearsal.mjs --scenario regression-all --report <new-file>` for the combined local mock. Set `STAGING_BYOK_MOCK_MODEL` to `hy4-flash` or `deepseek-v4.1-flash` to exercise either model label. Install the client workspace dependencies for the ending checks. The scenarios also run individually as `regression-a` through `regression-d`.
+
+- A checks the opening after lobby chat and the pending state on reconnect.
+- B checks non-d100 dice and structured opposed and melee results.
+- C primes nine turns and 22 tool messages in the isolated room. The next turn uses the normal summary trigger, and the report checks summary content and the persisted cursor.
+- D checks the persisted ending from a Keeper tool call. Client Vitest checks the review route and export date with local fixtures.
+
+`STAGING_BYOK_REQUEST_LIMIT` and `STAGING_BYOK_TURN_LIMIT` accept positive integer overrides up to 50 requests and 20 completed turns. `STAGING_BYOK_TOTAL_TOKEN_CAP` is optional and requires OpenCode Go usage accounting in live mode. For an approved Go run, set `STAGING_BYOK_OPENCODE_USAGE=1` to collect provider usage. The relay uses the reported total, which already includes any reported reasoning allocation. It leaves spending reserved for reconciliation against the provider bill.
+
+With a token cap, the relay dispatches one request at a time. After each response it blocks subsequent requests when the reported total reaches the cap or usage cannot be verified. The last admitted request can exceed the threshold. The report records this behavior as `tokenEnforcement: "after_usage"`. Use the request, time, output token and spending bounds alongside this cutoff.
 
 For an approved live rehearsal, set `STAGING_BYOK_APPROVED=1`, `STAGING_BYOK_PROVIDER_URL`, `STAGING_BYOK_MODEL`, `STAGING_BYOK_SPEND_CAP_MICROS` and `STAGING_BYOK_REQUEST_COST_MICROS`. Spend values are integer millionths of the billing currency. Set `STAGING_BYOK_WINDOW_MS` to the approved runtime limit, up to 300,000 ms. The account owner supplies the exact Chat Completions model and a per-request upper bound covering billable input and output, including reasoning where applicable. Confirm provider pricing and quotas before setting these values.
 

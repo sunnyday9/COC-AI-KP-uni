@@ -186,7 +186,7 @@ test('OpenCode Go usage tracking parses tokens, enforces totalTokenCap, and leav
     durationMs: 30_000, requestLimit: 5, turnLimit: 5, spendCapMicros: 50, requestCostMicros: 5, totalTokenCap: 100,
   })
   const relay = await startByokRelay({
-    token: 'relay-token', guard, liveUrl: 'https://opencode.ai/inference/go/openai/v1',
+    token: 'relay-token', guard, liveUrl: new URL('https://opencode.ai/inference/go/openai/v1'),
     apiKey: 'secret-opencode-key', model: 'hy4-flash', maxOutputTokens: 1024,
     opencodeUsageEnabled: true, opencodeSession: 'ses_opencode_usage_01',
     fetchImpl: async (_url, init) => {
