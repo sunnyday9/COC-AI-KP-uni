@@ -105,6 +105,20 @@ test('parseMaxOutputTokens defaults regression runs to 1024 and rejects values b
   }
 })
 
+test('parseMaxOutputTokens accepts leading zeros and rejects whitespace and signs', async () => {
+  const { parseMaxOutputTokens } = await import('./byok-regression.mjs')
+  for (const regression of [false, true]) {
+    assert.equal(parseMaxOutputTokens({ STAGING_BYOK_MAX_OUTPUT_TOKENS: '01024' }, regression), 1024)
+    for (const value of [' ', '\t', ' 1024', '1024 ', '1024\n', '+1024', '-1024']) {
+      assert.throws(
+        () => parseMaxOutputTokens({ STAGING_BYOK_MAX_OUTPUT_TOKENS: value }, regression),
+        /valid output token limit/,
+        JSON.stringify(value),
+      )
+    }
+  }
+})
+
 test('live regression CLI rejects STAGING_BYOK_MAX_OUTPUT_TOKENS below 768 before relay startup', () => {
   const script = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../byok-rehearsal.mjs')
   const baseEnv = {
