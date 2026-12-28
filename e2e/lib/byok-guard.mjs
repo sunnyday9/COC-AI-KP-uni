@@ -20,17 +20,22 @@ export function createByokGuard({
   turnLimit = DOCUMENTED_LIMITS.completedTurns,
   spendCapMicros,
   requestCostMicros,
+  totalTokenCap = null,
 }) {
   if (!Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > DOCUMENTED_LIMITS.durationMs) throw new Error('invalid duration bound')
   if (!Number.isSafeInteger(requestLimit) || requestLimit < 1 || requestLimit > DOCUMENTED_LIMITS.providerRequests) throw new Error('invalid request bound')
   if (!Number.isSafeInteger(turnLimit) || turnLimit < 1 || turnLimit > DOCUMENTED_LIMITS.completedTurns) throw new Error('invalid turn bound')
   if (!Number.isSafeInteger(spendCapMicros) || spendCapMicros < 1) throw new Error('invalid spend cap')
   if (!Number.isSafeInteger(requestCostMicros) || requestCostMicros < 1 || requestCostMicros > spendCapMicros) throw new Error('invalid per-request cost bound')
+  if (totalTokenCap !== null && (!Number.isSafeInteger(totalTokenCap) || totalTokenCap < 1)) {
+    throw new Error('invalid total token bound')
+  }
 
   const deadline = startedAt + durationMs
   const completed = new Set()
   const reservations = new Map()
   let requests = 0
+  let totalTokens = 0
   let reason = null
 
   const ledger = () => {
@@ -68,9 +73,16 @@ export function createByokGuard({
     check,
     requestStarted() {
       check()
+      if (totalTokenCap !== null && ledger().pendingRequests > 0) throw new ByokStop('token_usage_pending')
       requests += 1
       reservations.set(requests, { status: 'pending', reservedMicros: requestCostMicros, chargeMicros: null })
       return requests
+    },
+    recordTokens(count) {
+      if (!Number.isSafeInteger(count) || count < 0 || !Number.isSafeInteger(totalTokens + count)) return null
+      totalTokens += count
+      if (totalTokenCap !== null && totalTokens >= totalTokenCap) stop('token_limit')
+      return totalTokens
     },
     completeKeeper(id) {
       if (typeof id === 'string' && id) completed.add(id)
@@ -97,6 +109,8 @@ export function createByokGuard({
     stop,
     get reason() { return reason },
     get requests() { return requests },
+    get totalTokenCap() { return totalTokenCap },
+    get totalTokens() { return totalTokens },
     get spentMicros() { return ledger().committedMicros },
     get ledger() { return ledger() },
     get completedTurns() { return completed.size },
