@@ -50,12 +50,12 @@ export interface SummarizePayload {
   /** 从旧消息中单独摘出的工具结果，供摘要优先保留判定和数值事实。 */
   recentToolResultsText?: string
   currentSummary: string
-  /** 当前局面/状态简述（场景/线索），权威校正用。 */
+  /** 当前局面/状态简述（场景/线索/角色状态），权威校正用。 */
   storyContextText?: string
 }
 
-/** 合并近期对话进长期摘要；失败返回原摘要（调用方保持前值）。 */
-export async function summarizeLongTerm(userId: number, payload: SummarizePayload, execution?: KeeperExecution): Promise<string> {
+/** 合并近期对话进长期摘要；失败或响应为空时返回 null。 */
+export async function summarizeLongTerm(userId: number, payload: SummarizePayload, execution?: KeeperExecution): Promise<string | null> {
   const { recentMessagesText, recentToolResultsText, currentSummary, storyContextText } = payload
   const storyCtxBlock = storyContextText && storyContextText.trim() ? `【当前故事上下文】\n${storyContextText.trim()}\n\n` : ''
   const toolResultsBlock = recentToolResultsText?.trim()
@@ -69,8 +69,8 @@ export async function summarizeLongTerm(userId: number, payload: SummarizePayloa
       { role: 'system', content: SUMMARIZE_SYSTEM },
       { role: 'user', content: userContent },
     ], 768, execution ? execution.ai.temperature ?? 0.7 : undefined, execution)
-    return content.trim() || currentSummary
+    return content.trim() || null
   } catch {
-    return currentSummary
+    return null
   }
 }

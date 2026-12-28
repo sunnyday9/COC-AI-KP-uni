@@ -1,8 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getDb } from '../../db/index.js'
+import type { Message } from '../../../../shared/types/game.js'
 
 const admission = vi.hoisted(() => ({
   acquire: vi.fn(),
+}))
+
+const archive = vi.hoisted(() => ({
+  readRoomSummaryEnd: vi.fn(),
+  readRoomSummaryPage: vi.fn(),
+}))
+
+vi.mock('../roomStorage.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../roomStorage.js')>(),
+  ...archive,
 }))
 
 vi.mock('../../config.js', async (importOriginal) => ({
@@ -58,6 +69,7 @@ vi.mock('../roomMemory.js', () => ({
 
 import * as kpAdmission from '../kpAdmission.js'
 import * as kpTurnService from '../kpTurnService.js'
+import { summarizeLongTerm } from '../roomMemory.js'
 import * as roomServiceModule from '../roomService.js'
 import * as roomStorage from '../roomStorage.js'
 
@@ -151,6 +163,41 @@ describe('room transient queue pressure recovery (#126)', () => {
     expect(room.isIdle()).toBe(true)
     expect(kpTurnService.runKpTurn).toHaveBeenCalledTimes(2)
     expect(room.getMessages().filter(m => m.role === 'kp')).toHaveLength(1)
+  })
+
+  it('resumes a worker summary from its archived checkpoint after materialization', async () => {
+    const roomId = 'room_summary_archive'
+    const backlog: Message[] = [
+      { id: 'covered', timestamp: 1, role: 'kp', content: 'Already summarized' },
+      { id: 'uncovered', timestamp: 2, role: 'player', playerName: 'Charlie', content: 'Read the old ledger' },
+      ...Array.from({ length: 68 }, (_, index): Message => ({
+        id: 'dice-' + index, timestamp: index + 3, role: 'system', content: 'Tool result ' + index,
+      })),
+    ]
+    archive.readRoomSummaryEnd.mockResolvedValue(backlog.at(-1)!.id)
+    archive.readRoomSummaryPage.mockImplementation(async (_roomId: string, after: string | null, through: string, limit: number) => {
+      const start = backlog.findIndex(message => message.id === after) + 1
+      const end = backlog.findIndex(message => message.id === through) + 1
+      return backlog.slice(start, Math.min(start + limit, end))
+    })
+    seedRoomRow(roomId, 38, {
+      messages: backlog.slice(-40), transcript: { before: backlog.at(-40)!.id },
+      hasNarrative: true, longTermSummary: 'Existing summary', summaryThroughMessageId: 'covered',
+    })
+    vi.mocked(summarizeLongTerm).mockImplementation(async (_, input) => input.currentSummary)
+    try {
+      const room = (await roomServiceModule.joinRoom(roomId, 38, 'user_38'))!
+      expect(room.getMessages().some(message => message.id === 'uncovered')).toBe(false)
+      room.setScene('Archive')
+      await expect.poll(() => (JSON.parse(snapshots.at(-1) ?? '{}')).summaryThroughMessageId).toBe(backlog.at(-1)!.id)
+      expect(room.snapshot().longTermSummary).toBe('Existing summary')
+      const sources = vi.mocked(summarizeLongTerm).mock.calls.map(([, input]) => input.recentMessagesText)
+      expect(sources.join('\n')).toContain('[Charlie]: Read the old ledger')
+      expect(sources.join('\n')).not.toContain('Already summarized')
+      expect(vi.mocked(summarizeLongTerm).mock.calls.at(-1)?.[1].recentToolResultsText).toContain('Tool result 67')
+    } finally {
+      vi.mocked(summarizeLongTerm).mockImplementation(async () => '')
+    }
   })
 
   it('retries queue_full with backoff instead of pausing or dropping the accepted action', async () => {
