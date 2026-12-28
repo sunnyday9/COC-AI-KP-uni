@@ -70,7 +70,9 @@ vi.mock('../../rag/supplementService.js', () => ({
 }))
 
 import { runKpTurn } from '../kpTurnService.js'
-import { RoomService, createRoom, createSoloRoom, joinRoom, joinRoomByInviteCode, getOrCreateRoom, transferOwnership, _clearRoomRegistryForTests } from '../roomService.js'
+import type { WebSocket } from 'ws'
+import { handleRoomJoin, handleRoomLeave } from '../../ws/rooms.js'
+import { RoomService, createRoom, startRoom, createSoloRoom, joinRoom, joinRoomByInviteCode, getOrCreateRoom, transferOwnership, _clearRoomRegistryForTests } from '../roomService.js'
 import { buildRoomTurnMessages, buildRoomOpeningMessages, BASE_INSTRUCTIONS } from '../kpPromptService.js'
 import { getDb } from '../../db/index.js'
 import { updateRoomStart } from '../roomStorage.js'
@@ -225,7 +227,59 @@ describe('RoomService 回合上下文收口', () => {
   })
 })
 
+it('reports a pending player turn on solo reconnect and clears it after the reply', async () => {
+  const owner = seedUser('ctx_solo_pending')
+  const created = await createSoloRoom(owner, { storyId: 'story_o', name: '欧文', sheet })
+  if (!created.ok) throw new Error('solo creation failed')
+  const { roomId } = created
+  const room = (await joinRoom(roomId, owner, 'ctx_solo_pending'))!
+  await expect.poll(() => room.isIdle()).toBe(true)
+  const reply = runKpTurnMock.getMockImplementation()!
+  let release!: () => void
+  const waiting = new Promise<void>(resolve => { release = resolve })
+  runKpTurnMock.mockImplementationOnce(async (...args) => {
+    await waiting
+    return reply(...args)
+  })
+  const reconnect = async () => {
+    const frames: string[] = []
+    const socket = { readyState: 1, bufferedAmount: 0, send: (frame: string) => frames.push(frame) } as unknown as WebSocket
+    await handleRoomJoin(socket, owner, { roomId })
+    handleRoomLeave(socket, roomId)
+    return JSON.parse(frames[0]!)
+  }
+  await room.queuePlayerChat(owner, '检查地图', 'pending-map')
+  try {
+    await expect.poll(() => runKpTurnMock.mock.calls.length).toBe(2)
+    expect.soft(await reconnect()).toMatchObject({ type: 'room:state', kpTurnPending: true })
+  } finally {
+    release()
+  }
+  await expect.poll(() => room.isIdle()).toBe(true)
+  expect(await reconnect()).toMatchObject({ type: 'room:state', kpTurnPending: false })
+})
+
 describe('opening 回合（ADR-0002）', () => {
+  it.each([false, true])('opens once after lobby chat, including a cold start (%s)', async (cold) => {
+    const owner = seedUser('ctx_lobby_' + cold)
+    const { roomId } = await createRoom(owner, 'story_o')
+    const lobby = (await joinRoom(roomId, owner, 'host'))!
+    await lobby.queuePlayerChat(owner, '准备好了', 'lobby-chat')
+    expect(runKpTurnMock).not.toHaveBeenCalled()
+    if (cold) _clearRoomRegistryForTests()
+    expect(await startRoom(owner, roomId, 'story_o')).toMatchObject({ ok: true })
+    const room = cold ? (await joinRoom(roomId, owner, 'host'))! : lobby
+    await expect.poll(() => room.isIdle()).toBe(true)
+    expect(runKpTurnMock).toHaveBeenCalledTimes(1)
+    expect(room.getMessages().map(m => m.role)).toEqual(['player', 'kp'])
+    expect(room.snapshot().openingRequired).toBeUndefined()
+    _clearRoomRegistryForTests()
+    const restored = (await joinRoom(roomId, owner, 'host'))!
+    expect(restored.isIdle()).toBe(true)
+    expect(restored.getMessages().map(m => m.role)).toEqual(['player', 'kp'])
+    expect(runKpTurnMock).toHaveBeenCalledTimes(1)
+  })
+
   it('solo 房 joinRoom 触发 opening：playing + 无消息 → 一次 KP 回合；重复触发不再跑', async () => {
     const userId = seedUser('ctx_open')
     const created = await createSoloRoom(userId, { storyId: 'story_o', name: '欧文', sheet })

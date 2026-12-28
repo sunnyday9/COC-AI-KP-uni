@@ -7,7 +7,7 @@
  *   room:sync   { roomId, lastSeq }            —— 断线重连：增量补齐（缺口大 → 全量快照）
  *   room:action { roomId, action }             —— 动作（聊天/表态），串行入队处理
  * 服务端帧：
- *   room:state  { roomId, snapshot, seq }      —— 全量（加入/快照过期）
+ *   room:state  { roomId, snapshot, seq, kpTurnPending } —— 全量（加入/快照过期）
  *   room:event  { roomId, seq, type, payload } —— 增量事件流（全序）
  *   room:error  { roomId, error }
  *
@@ -18,7 +18,7 @@
  */
 import type { WebSocket } from 'ws'
 import { ROOM_RUNTIME, ROOM_WORKER_FAILOVER_ENABLED, ROOM_WORKER_LEASE_MS } from '../config.js'
-import { routeSocketCommand } from '../services/roomCommands.js'
+import { isKpTurnPending, routeSocketCommand } from '../services/roomCommands.js'
 import { awaitRoomCommandResult, isPendingRoomCommand, RoomActionConflictError, RoomRelayUnavailable, ROOM_RESULT_RETENTION_MS, type PendingRoomCommand } from '../services/roomMailbox.js'
 import { releaseGatewayPresence, releaseGatewaySocketPresence } from './gatewayPresence.js'
 import { resumeGatewaySocket } from './gatewayRooms.js'
@@ -107,12 +107,14 @@ function send(socket: WebSocket, obj: unknown): void {
 }
 
 function sendRoomState(socket: WebSocket, roomId: string, room: RoomService): void {
+  const snapshot = room.snapshot()
   const frame: RoomServerFrame = {
     type: 'room:state',
     roomId,
     actionReceipts: true,
-    snapshot: room.snapshot(),
-    seq: room.getSeq(),
+    snapshot,
+    seq: snapshot.seq,
+    kpTurnPending: isKpTurnPending(snapshot),
     members: room.getMembers(),
   }
   send(socket, frame)

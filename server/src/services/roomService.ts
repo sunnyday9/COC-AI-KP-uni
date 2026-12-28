@@ -261,7 +261,6 @@ export class RoomService {
   private longTermSummary = ''
   private contextBudgetChars: number
   private turnCount = 0
-  /** opening 回合已触发标记（实例生命周期内一次；失败不重试内重入）。 */
   private openingStarted = false
   private openingInFlight = false
   private readonly lifetime = new AbortController()
@@ -969,7 +968,8 @@ export class RoomService {
         const lookback = roomConversationLookback(history, this.contextBudgetChars)
         if (lookback) {
           const older = await roomStorage.readArchivedTurnHistory(
-            this.roomId, this.transcript.before, messageIds, Math.max(0, legacyCount - this.messages.length), lookback,
+            this.roomId, this.messages[0]?.id ?? this.transcript.before, messageIds,
+            Math.max(0, legacyCount - this.messages.length), lookback,
           )
           history.unshift(...older)
         }
@@ -1478,7 +1478,7 @@ export class RoomService {
       snapshot.pendingPlayerTurn = undefined
       const retryableOpeningFailure = checkpointOpening && draft.failed && !draft.content &&
         !draft.events.some((event) => event.type === 'state_patch')
-      if (this.workerLease && checkpointOpening) {
+      if (checkpointOpening) {
         snapshot.openingCheckpointed = !retryableOpeningFailure
         if (snapshot.openingCheckpointed) snapshot.openingRequired = undefined
       }
@@ -1516,6 +1516,7 @@ export class RoomService {
         this.activeTurnBatch = []
         this.pendingPlayerTurn = undefined
         this.openingCheckpointed = snapshot.openingCheckpointed === true
+        if (retryableOpeningFailure) this.openingStarted = false
         this.openingRequired = snapshot.openingRequired === true
         this.kpMemory = checkpointMemory
         if (ended) this.clearTurnWindow()
@@ -1929,6 +1930,7 @@ export class RoomService {
     this.persistedSeq = Math.max(this.persistedSeq, snapshot.seq)
     this.lastSnapshotAt = Date.now()
     if (this.workerLease) {
+      this.messages = snapshot.messages
       this.transcript = snapshot.transcript
       this.hasNarrative = snapshot.hasNarrative === true
     }
@@ -2458,18 +2460,12 @@ export async function startRoom(
     if (!gate.ok) return gate
     if (getRoom(roomId)?.isEnded()) return { ok: false, reason: 'conflict', message: '\u5bf9\u5c40\u5df2\u7ed3\u675f\uff0c\u65e0\u6cd5\u91cd\u65b0\u5f00\u59cb' }
     try {
-      if (workerLease) {
-        const kpSetupRequired = (await ownerAiSetupIssue(roomId, userId)) !== null
-        await checkpointRoomMutation(g.room, workerLease, { type: 'start', storyId, storyOwnerId, pin: gate.pin },
-          members.map(memberRowToInfo), {
-            phase: 'playing', storyId, kpSetupRequired,
-            ...(g.room.phase === 'lobby' ? { openingRequired: true } : {}),
-          })
-      } else {
-        await roomStorage.updateRoomStart(roomId, storyId, storyOwnerId, gate.pin)
-        await syncActiveRoom(roomId)
-        getRoom(roomId)?.beginOpeningIfPending()
-      }
+      await checkpointRoomMutation(g.room, workerLease, { type: 'start', storyId, storyOwnerId, pin: gate.pin },
+        members.map(memberRowToInfo), {
+          phase: 'playing', storyId,
+          ...(workerLease ? { kpSetupRequired: (await ownerAiSetupIssue(roomId, userId)) !== null } : {}),
+          ...(g.room.phase === 'lobby' ? { openingRequired: true } : {}),
+        })
     } catch (error) {
       if (!(error instanceof roomStorage.StoryRevisionChangedError)) throw error
       return { ok: false, reason: 'conflict', message: 'Prepared story changed. Select it again to start.' }
