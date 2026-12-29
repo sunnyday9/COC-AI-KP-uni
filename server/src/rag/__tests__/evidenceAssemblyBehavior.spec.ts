@@ -498,4 +498,93 @@ describe('local vector store and source offsets', () => {
     expect(res.droppedUnauthorized).toBe(1)
   })
 
+  it('surfaces refetch errors and preserves recall/drop stats when refetch fails or returns empty', async () => {
+    const art = makeArt()
+    const initialChunks = [
+      vectorChunk(art, 'wrong-scene', 'wrong', 0.01),
+      vectorChunk(art, 'future-truth', 'reveal', 0.02),
+    ]
+    const errEvents: Record<string, unknown>[] = []
+    let call = 0
+    const errRes = await buildSupplement(
+      { ...input, recallTopK: 2, rerankTopN: 1 },
+      {
+        loadGaps: async () => art.gaps,
+        loadDossier: async () => art.dossier,
+        getEmbedding: async () => [1, 0, 0],
+        queryVectors: async () => {
+          call++
+          if (call === 1) return { chunks: initialChunks }
+          throw new Error('refetch boom')
+        },
+        onEvent: (event) => errEvents.push(event),
+      },
+    )
+    expect(errRes).toMatchObject({
+      status: 'error',
+      failureStage: 'retrieval',
+      droppedWrongScene: 1,
+      droppedSpoiler: 1,
+    })
+    expect(errRes.error).toContain('refetch boom')
+    expect(errEvents[0]).toMatchObject({
+      status: 'error',
+      failureStage: 'retrieval',
+      hasError: true,
+      recall: 2,
+      droppedWrongScene: 1,
+      droppedSpoiler: 1,
+    })
+
+    const emptyEvents: Record<string, unknown>[] = []
+    let emptyCall = 0
+    const emptyRes = await buildSupplement(
+      { ...input, recallTopK: 2, rerankTopN: 1 },
+      {
+        loadGaps: async () => art.gaps,
+        loadDossier: async () => art.dossier,
+        getEmbedding: async () => [1, 0, 0],
+        queryVectors: async () => {
+          emptyCall++
+          return { chunks: emptyCall === 1 ? initialChunks : [] }
+        },
+        onEvent: (event) => emptyEvents.push(event),
+      },
+    )
+    expect(emptyRes).toMatchObject({
+      status: 'empty',
+      failureStage: 'validation',
+      droppedWrongScene: 1,
+      droppedSpoiler: 1,
+    })
+    expect(emptyEvents[0]).toMatchObject({
+      recall: 2,
+      droppedWrongScene: 1,
+      droppedSpoiler: 1,
+    })
+  })
+
+  it('requests and strictly parses boolean public clues in dossier generation', async () => {
+    const { buildDossierPrompt } = await import('../dossier/prompts.js')
+    const { parseDossierJson } = await import('../dossier/schema.js')
+    const prompt = buildDossierPrompt({
+      batchIndex: 0,
+      storyText: '公开告示写明周三闭馆。',
+      seenSceneNames: [],
+      seenNpcNames: [],
+      seenClueDescriptions: [],
+    })
+    expect(prompt).toContain('"public"')
+    const parsed = parseDossierJson(JSON.stringify({
+      scenes: [{ id: 's1', name: '门厅', sceneText: '公开告示写明周三闭馆。' }],
+      clues: [
+        { id: 'c1', description: '公开告示写明周三闭馆', location: 's1', public: true },
+        { id: 'c2', description: '暗格纸条', location: 's1', public: 'true' },
+      ],
+      npcs: [],
+    }), 'story-1', '测试')
+    expect(parsed?.clues[0]?.public).toBe(true)
+    expect(parsed?.clues[1]?.public).toBeUndefined()
+  })
+
 })

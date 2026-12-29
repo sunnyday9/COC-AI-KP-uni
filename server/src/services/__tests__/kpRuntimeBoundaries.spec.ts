@@ -196,3 +196,59 @@ it.each([
   expect(result.blockedTools).toContain(blockedTool)
   expect(result.toolCalls ?? []).toEqual([])
 })
+
+it.each([
+  ['我查看取消聚会的通知', 'investigate', 'grant_clue'],
+  ['我检查紧急停止开关', 'investigate', 'skill_check'],
+  ['我检查机器上的停止按钮', 'investigate', 'skill_check'],
+] as const)('does not treat embedded cancellation noun in %s as player cancellation', async (content, expectedIntent, allowedTool) => {
+  const result = await createKPGraph(async () => ({
+    content: '已查看。',
+    toolCalls: [{ id: 't1', name: allowedTool, arguments: '{}' }],
+  })).invoke({ messages: [{ role: 'user', content }], storyContext })
+  expect(result.actionResolutionSource).toBe('active')
+  expect(result.playerIntent).toBe(expectedIntent)
+  expect(result.noTools).toBe(false)
+  expect(result.blockedTools).not.toContain(allowedTool)
+  expect(result.toolCalls?.map(c => c.name)).toEqual([allowedTool])
+})
+
+it.each([
+  ['我不看写着取消聚会的告示', 'grant_clue'],
+  ['我没看到告示上写着取消聚会', 'grant_clue'],
+  ['我从未看公告', 'grant_clue'],
+  ['我不参加侦查', 'skill_check'],
+  ['我不愿意帮忙看公告', 'grant_clue'],
+] as const)('blocks natural negation %s even when referencing report text', async (content, blockedTool) => {
+  const result = await createKPGraph(async () => ({
+    content: '好的。',
+    toolCalls: [{ id: 't1', name: blockedTool, arguments: '{}' }],
+  })).invoke({ messages: [{ role: 'user', content }], storyContext })
+  expect(result.noTools).toBe(true)
+  expect(result.blockedTools).toContain(blockedTool)
+  expect(result.toolCalls ?? []).toEqual([])
+})
+
+it.each([
+  ['我站在原地包扎伤员', 'first_aid'],
+  ['我收起自己的背包并包扎伤口', 'first_aid'],
+] as const)('keeps unclassified action %s executable alongside mundane wording', async (content, toolName) => {
+  const result = await createKPGraph(async () => ({
+    content: '处理中。',
+    toolCalls: [{ id: 't1', name: toolName, arguments: '{}' }],
+  })).invoke({ messages: [{ role: 'user', content }], storyContext })
+  expect(result.noTools).toBe(false)
+  expect(result.toolCalls?.map(c => c.name)).toEqual([toolName])
+})
+
+it.each([
+  ['我取消侦查，改为看着伤员', 'grant_clue'],
+  ['我取消移动，改为等下去', 'transition_scene'],
+] as const)('does not reopen cancelled tool via watching/aspect phrase in %s', async (content, blockedTool) => {
+  const result = await createKPGraph(async () => ({
+    content: '好的。',
+    toolCalls: [{ id: 't1', name: blockedTool, arguments: '{}' }],
+  })).invoke({ messages: [{ role: 'user', content }], storyContext })
+  expect(result.blockedTools).toContain(blockedTool)
+  expect(result.toolCalls ?? []).toEqual([])
+})

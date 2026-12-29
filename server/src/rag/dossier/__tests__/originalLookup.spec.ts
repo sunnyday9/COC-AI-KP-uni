@@ -288,6 +288,19 @@ describe('originalLookup: verifyOriginal 端到端（注入 LLM）', () => {
     expect(res.content).not.toContain('没有三颗眼状纹样')
   })
 
+  it.each([
+    { source: '守门人拒绝让我们进入祭坛。', answer: '守门人让我们进入祭坛', quote: '守门人拒绝让我们进入祭坛', found: true },
+    { source: '档案室大门无法从内侧打开。', answer: '档案室大门从内侧打开', quote: '档案室大门无法从内侧打开', found: true },
+    { source: '管事否认见过那封密信。', answer: '管事见过那封密信', quote: '管事否认见过那封密信', found: true },
+  ])('rejects answers that drop multi-character polarity words ($answer)', async reply => {
+    const customText = makeStory().replace('场景A的第一段原文：祭坛上刻着三颗眼状纹样，香炉里积着黑色的灰。', `场景A的第一段原文：${reply.source}`)
+    const { deps } = mkDeps(async () => JSON.stringify({ answer: reply.answer, quote: reply.quote, found: reply.found }))
+    const res = await verifyOriginal({ question: '场景A发生了什么？', scene: '祭坛厅' }, { ...deps, loadStoryText: async () => customText })
+    expect(res.meta.ok).toBe(false)
+    expect(res.content).toContain('未取得')
+    expect(res.content).not.toContain(reply.answer)
+  })
+
   it('定位 → 一次全新上下文 LLM 调用（原文窗口 + 问题）→ 渲染结论', async () => {
     const { ask, deps } = mkDeps()
     const res = await verifyOriginal({ question: '祭坛上刻着什么纹样？', scene: '祭坛厅' }, deps)
