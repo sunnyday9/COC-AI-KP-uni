@@ -23,6 +23,17 @@ import type { CoverageGaps } from './dossier/coverageGaps.js'
 import { findScene } from './dossier/sceneLookup.js'
 import type { StoryDossier } from './dossier/schema.js'
 import { SUPPLEMENT_HEADING } from './promptMarkers.js'
+import {
+  assessEvidenceCandidate,
+  emptyEvidenceDropStats,
+  prepareAuthorization,
+  recordEvidenceRejection,
+  type EvidenceMode,
+  type EvidencePolicyContext,
+  type EvidenceSlot,
+  type PolicyCandidate,
+  type SupplementAuthorization,
+} from './evidencePolicy.js'
 
 /** 补充小节标题（spec 固定文案，客户端/测试按字面断言）——值单源在 promptMarkers.ts
  *  （#63 注入小节标记显式接口），此处转出保持既有 import 面不变。 */
@@ -51,6 +62,8 @@ export interface SupplementCandidate {
   /** 原文起始偏移（场景归属与剧透闸的判据）。 */
   start: number
   score: number
+  /** Optional source metadata used for story/revision/citation/visibility validation. */
+  metadata?: Record<string, unknown>
 }
 
 export type AttributionKind = 'single' | 'cross' | 'none'
@@ -59,13 +72,9 @@ export type AttributionKind = 'single' | 'cross' | 'none'
  * 装配模式（两个消费方语义不同，共用检索但闸门不同）：
  *  - `supplement`（缺省）= **档案房的纹理补充**：档案块已在上下文里，所以要走
  *    "与档案重叠剔除""场景内优先""跨场景 ≤1 条 + 前缀"这套档案感知的闸门；
- *  - `plain` = **rag 房的标准情报块**：没有档案块，档案感知的闸门会**删掉它唯一的知识来源**
- *    （档案 sceneText 本就是原文誊抄，与检索块天然高重合 → 全被当重复剔除），
- *    且其场景名来自 KP 自由命名、与档案锚点常不匹配（全判"场景外"→ 塌成 1 条）。
- *    因此 plain 只做"相关性排序 + 条数/预算截断 + 剧透硬闸"，不做归属相关处理。
- *    剧透硬闸（revealScene 相交即丢）两模式都保留——安全项不因模式让步。
+ *  - plain 为普通 RAG，保留与档案重叠的原文。回合检索只收当前场景或房间已知证据。
  */
-export type AssembleMode = 'supplement' | 'plain'
+export type AssembleMode = EvidenceMode
 
 export interface SupplementBlock {
   id: string
@@ -76,8 +85,11 @@ export interface SupplementBlock {
   /** 归属场景（single 时 1 个；cross 时 ≥2 个；none 为空）。 */
   scenes: { id: string; name: string }[]
   /** 是否"当前场景之外"的块（跨区域，或归属别的场景）——受跨场景限额与前缀约束。
-   *  `plain` 模式恒为 false（该模式不做归属判断）。 */
+   *  `plain` 模式仅对显式授权的跨场景已知线索为 true（仍带 KP-only 前缀）。 */
   crossScene: boolean
+  /** 该块是否仅可作为 KP 规划材料，不能直接作为玩家可披露事实。 */
+  kpOnly?: boolean
+  source?: { scriptId: string; revision?: string; start: number; end: number; visibility: 'known' | 'kp_only' | 'visible' }
 }
 
 export interface AssembleInput {
@@ -93,6 +105,12 @@ export interface AssembleInput {
   budgetChars?: number
   maxChunks?: number
   maxCross?: number
+  /** Story id for optional candidate metadata validation (fallback: dossier.scriptId). */
+  scriptId?: string
+  /** Optional known-clue/world/action authorization supplied by the caller. */
+  authorization?: SupplementAuthorization
+  /** Optional original source used to verify candidate offsets when available. */
+  sourceText?: string
 }
 
 export interface AssembleResult {
@@ -104,6 +122,20 @@ export interface AssembleResult {
   droppedSpoiler: number
   /** 被档案重叠剔除的条数。 */
   droppedOverlap: number
+  /** 无有效源偏移（缺失、非法、越界或与原文不匹配）的条数。 */
+  droppedInvalidOffset: number
+  /** 引用区间/引用 story/revision 非法的条数。 */
+  droppedInvalidCitation: number
+  /** 元数据指向其他 story 的条数。 */
+  droppedWrongStory: number
+  /** 元数据 revision 过期/不可核验的条数。 */
+  droppedStale: number
+  /** 重复内容的条数（仅保留最高分一条）。 */
+  droppedDuplicate: number
+  /** 未获授权/带隐藏泄漏标记/不可披露的条数。 */
+  droppedUnauthorized: number
+  /** plain 模式下当前场景之外且未获授权的条数。 */
+  droppedWrongScene: number
 }
 
 /* ═══════════════════ 纯函数：重叠判定 ═══════════════════ */
@@ -256,22 +288,6 @@ export function hasUsableSpoilerMetadata(
   return getSpoilerMetadataFailureReason(gaps, dossier) === null
 }
 
-/** 块是否与任一揭晓区域相交（半开区间；零长块不判相交）。 */
-function intersectsReveal(
-  regions: { start: number; end: number }[],
-  start: number,
-  length: number,
-): boolean {
-  if (!Number.isFinite(start) || start < 0 || length <= 0) return false
-  const end = start + length
-  return regions.some((r) => start < r.end && end > r.start)
-}
-
-/** 块偏移是否可信（有限、非负）。不可信 = 无法判定它落在原文何处。 */
-function hasOffset(start: number): boolean {
-  return Number.isFinite(start) && start >= 0
-}
-
 /* ═══════════════════ 纯函数：装配 ═══════════════════ */
 
 /**
@@ -289,30 +305,8 @@ function hasOffset(start: number): boolean {
  * 处理（限额 + 标注）。这是安全侧收窄：纹理少注入一点，好过把未来场景的描写
  * 当眼前景象喂给 KP。
  */
-type Slot = 'in' | 'none' | 'future'
-
-/** 当前场景"确属眼前"的偏移上界（末锚点 + LEAD）。 */
-function inSceneUpperBound(currentId: string, gaps: CoverageGaps | null): number {
-  const anchors = Array.isArray(gaps?.sceneAnchors) ? (gaps as CoverageGaps).sceneAnchors : []
-  const anchor = anchors.find((a) => String(a?.id ?? '').toLowerCase() === currentId)
-  const starts = Array.isArray(anchor?.starts)
-    ? (anchor.starts as number[]).filter((s) => typeof s === 'number' && Number.isFinite(s))
-    : []
-  return starts.length ? Math.max(...starts) + SCENE_REGION_LEAD : Number.POSITIVE_INFINITY
-}
-
-function slotOf(att: Attribution, chunkStart: number, currentId: string, gaps: CoverageGaps | null): Slot {
-  if (att.kind === 'cross') return 'future'
-  if (att.kind === 'none') return 'none'
-  if (!currentId) return 'future'
-  if ((att.scenes[0]?.id ?? '').toLowerCase() !== currentId) return 'future'
-  // 收窄：仅"末锚点附近"算眼前；信封尾巴（可能已是下一场景正文）按 future 处理
-  if (!Number.isFinite(chunkStart)) return 'future'
-  return chunkStart <= inSceneUpperBound(currentId, gaps) ? 'in' : 'future'
-}
-
 /** 排序权重：场景内 0 < 无归属 1 < 场景外 2（分数只在同权重内比较）。 */
-function rankOf(slot: Slot): number {
+function rankOf(slot: EvidenceSlot): number {
   if (slot === 'in') return 0
   if (slot === 'none') return 1
   return 2
@@ -326,7 +320,12 @@ function rankOf(slot: Slot): number {
  * 就跳过，不截断半句）→ 预算硬截断 → 渲染。
  */
 export function assembleSupplement(input: AssembleInput): AssembleResult {
-  const empty: AssembleResult = { section: '', blocks: [], chars: 0, droppedSpoiler: 0, droppedOverlap: 0 }
+  const empty: AssembleResult = {
+    section: '',
+    blocks: [],
+    chars: 0,
+    ...emptyEvidenceDropStats(),
+  }
   if (input?.enabled === false) return empty
   const candidates = Array.isArray(input?.candidates) ? (input.candidates as SupplementCandidate[]) : []
   if (!candidates.length) return empty
@@ -348,73 +347,75 @@ export function assembleSupplement(input: AssembleInput): AssembleResult {
     ? (input?.maxCross as number)
     : MAX_CROSS_SCENE_CHUNKS
 
-  // 归一化候选：丢空文本、纠正畸形分/偏移（保留 `content` 键——场景归属按 content 长度判交叠）
-  const normalized = candidates
+  // 归一化候选：丢空文本、保留源元数据（偏移/引用/版本/可见性验证需要）
+  const normalized: PolicyCandidate[] = candidates
     .map((c) => ({
       id: String(c?.id ?? ''),
       content: String(c?.content ?? '').trim(),
       start: typeof c?.start === 'number' && Number.isFinite(c.start) ? c.start : Number.NaN,
       score: Number.isFinite(Number(c?.score)) ? Number(c.score) : 0,
+      ...(c?.metadata && typeof c.metadata === 'object' && !Array.isArray(c.metadata) ? { metadata: c.metadata } : {}),
     }))
     .filter((c) => c.content.length > 0)
   if (!normalized.length) return empty
 
   // 场景归属（查询期现算；用索引对齐原候选，过滤后仍一一对应）
   const attributions: Attribution[] = attributeChunks(gaps as CoverageGaps | null, normalized)
-
-  // 当前场景 id（用档案把名字归一成 id，便于与归属 id 比对）
-  const currentScene = dossier && current ? findScene(dossier, current) : null
-  const currentId = String(currentScene?.id ?? current).toLowerCase()
-
   const regions = revealRegions(gaps, dossier)
   const scenes = Array.isArray(dossier?.scenes) ? (dossier as StoryDossier).scenes : []
-
-  let droppedSpoiler = 0
-  let droppedOverlap = 0
+  const policyContext: EvidencePolicyContext = {
+    gaps: gaps as CoverageGaps,
+    dossier: dossier as StoryDossier,
+    mode: plain ? 'plain' : 'supplement',
+    scriptId: input?.scriptId,
+    currentScene: current,
+    authorization: input?.authorization,
+    revealRegions: regions,
+    sourceText: input?.sourceText,
+  }
+  const preparedAuthorization = prepareAuthorization(policyContext)
+  const stats = emptyEvidenceDropStats()
   /** 内容 → 已收下标的（重复内容只留分最高的一条）。 */
   const seen = new Map<string, number>()
-  const kept: { block: SupplementBlock; slot: Slot; rank: number; order: number; key: string }[] = []
+  const kept: { block: SupplementBlock; slot: EvidenceSlot; rank: number; order: number; key: string; authorized: boolean }[] = []
 
   for (let i = 0; i < normalized.length; i++) {
     const c = normalized[i] as (typeof normalized)[number]
-    const att = attributions[i] ?? { index: i, kind: 'none' as const, scenes: [] }
-
-    // ① 剧透硬闸：与真相揭晓区域相交 → 直接丢弃（优先级最高，预算/排序无从豁免）。
-    //    **fail closed**：存在揭晓区域但该块偏移不可信（旧索引无 start/NaN）时无法
-    //    判定它是否落在揭晓区，此时一律丢弃而不是放行——否则一个丢偏移的旧索引就能
-    //    整批绕过闸门（审查发现的失效方向）。
-    if (regions.length > 0 && !hasOffset(c.start)) {
-      droppedSpoiler++
+    const assessment = assessEvidenceCandidate(c, policyContext, preparedAuthorization, attributions[i])
+    if (!assessment.accepted) {
+      recordEvidenceRejection(stats, assessment)
       continue
     }
-    if (intersectsReveal(regions, c.start, c.content.length)) {
-      droppedSpoiler++
-      continue
-    }
+    const att = assessment.attribution
     // ② 档案重叠：与该块所属场景的 sceneText 高度重合 → 档案已有，剔除。
     //    **仅 supplement 模式**：plain 模式（rag 房）没有档案块，这些块就是它全部的
     //    知识来源，按"档案已有"剔除会把 rag 房的内容清空（审查发现）。
-    if (!plain) {
+    if (!plain && !assessment.authorized && !assessment.kpOnly) {
       const dup = att.scenes.some((s) => {
         const scene = scenes.find((x) => x.id === s.id)
         return scene ? archiveOverlapRatio(c.content, scene.sceneText ?? '') >= OVERLAP_DROP_RATIO : false
       })
       if (dup) {
-        droppedOverlap++
+        stats.droppedOverlap++
         continue
       }
     }
 
-    // plain 模式不做归属相关处理（无档案可依，场景名常与锚点不匹配）：全部按
-    // "无归属"参与纯相关性排序，不占跨场景名额、不带前缀
-    const slot: Slot = plain ? 'none' : slotOf(att, c.start, currentId, gaps)
+    const slot: EvidenceSlot = assessment.slot
     const block: SupplementBlock = {
       id: c.id,
       text: c.content,
       score: c.score,
       attribution: att.kind,
       scenes: att.scenes.map((s) => ({ id: s.id, name: s.name })),
-      crossScene: slot === 'future',
+      crossScene: assessment.crossScene,
+      kpOnly: assessment.kpOnly,
+      source: {
+        scriptId: policyContext.scriptId ?? policyContext.dossier.scriptId,
+        revision: policyContext.dossier.sourceRevision,
+        start: c.start, end: c.start + c.content.length,
+        visibility: assessment.authorized ? 'known' : assessment.kpOnly ? 'kp_only' : 'visible',
+      },
     }
     // ③ 内容去重：同段原文只留分最高的一条（索引重叠会让相邻块内容重复），
     //    同分保留先到者（稳定）
@@ -427,11 +428,13 @@ export function assembleSupplement(input: AssembleInput): AssembleResult {
         holder.slot = slot
         holder.rank = rankOf(slot)
         holder.order = i
+        holder.authorized = assessment.authorized
       }
+      stats.droppedDuplicate++
       continue
     }
     seen.set(key, kept.length)
-    kept.push({ block, slot, rank: rankOf(slot), order: i, key })
+    kept.push({ block, slot, rank: rankOf(slot), order: i, key, authorized: assessment.authorized })
   }
 
   // 排序：场景内 → 无归属 → 场景外；同级按分数降序（稳定：同分保持原序）
@@ -443,10 +446,10 @@ export function assembleSupplement(input: AssembleInput): AssembleResult {
   let crossUsed = 0
   for (const k of kept) {
     if (picked.length >= maxChunks) break
-    if (k.slot === 'future' && crossUsed >= maxCross) continue
+    if (k.slot === 'future' && !k.authorized && crossUsed >= maxCross) continue
     const trial = [...picked, k.block]
     if (renderSupplement(trial).length > budget) continue
-    if (k.slot === 'future') crossUsed++
+    if (k.slot === 'future' && !k.authorized) crossUsed++
     picked.push(k.block)
   }
 
@@ -455,8 +458,7 @@ export function assembleSupplement(input: AssembleInput): AssembleResult {
     section,
     blocks: picked,
     chars: section.length,
-    droppedSpoiler,
-    droppedOverlap,
+    ...stats,
   }
 }
 
@@ -468,6 +470,8 @@ export function assembleSupplement(input: AssembleInput): AssembleResult {
 export function renderBlock(block: SupplementBlock): string {
   const text = String(block?.text ?? '').trim()
   if (!text) return ''
+  if (block.crossScene && block.source?.visibility === 'known') return '（已知的跨场景事实，不代表眼前景象）\n' + text
+  if (block.kpOnly && !block.crossScene) return '（仅限 KP 裁定，达成条件并授予后才可披露）\n' + text
   return block.crossScene ? `${CROSS_SCENE_PREFIX}\n${text}` : text
 }
 

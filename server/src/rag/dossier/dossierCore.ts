@@ -308,7 +308,7 @@ export function buildSceneBlock(dossier: StoryDossier, sceneNameOrId: string, co
     const clues = (scene.clueIds || [])
       .map((id) => dossier.clues.find((c) => c.id === id))
       .filter((c): c is StoryDossier['clues'][number] => !!c)
-    if (clues.length) lines.push(`本场景可获得线索：${clues.map((c) => c.description).join('；')}`)
+    if (clues.length) lines.push(`本场景可获得线索（仅限 KP 裁定，线索须依条件授予）：${clues.map((c) => c.description).join('；')}`)
   }
   const hint = coverageHintLine(coverage)
   if (hint) lines.push(hint)

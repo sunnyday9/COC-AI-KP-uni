@@ -23,6 +23,7 @@
  * 对 dossierCore / coverageGaps / originalLookup 保持动态 import（轻核，Mimosa
  * 门禁安全边界：本模块静态图上不牵连任何重依赖链）。
  */
+import { scopedSceneDossier } from '../evidencePolicy.js'
 import type { PreparedStoryArtifacts } from '../../services/preparedStoryStorage.js'
 import type { StoryWorkflow } from '../../services/kpPromptService.js'
 import { logger } from '../../utils/logging.js'
@@ -41,6 +42,7 @@ export interface StoryLookupInput {
   getStoryOwnerId: () => number
   getStoryId: () => string | null
   getScene: () => string | null
+  getClues?: () => readonly { id: string; description: string }[]
 }
 
 /** 查证工具执行器：按工具名查档案，返回工具结果 content（kpTurnService seam 形态）。 */
@@ -61,9 +63,15 @@ export async function runStoryLookup(
   const { loadDossier, listScenes, buildSceneBlock, findScene, lexicalSearch, renderSceneNotFound, renderLexicalMiss } = await import('./dossierCore.js')
   const { computeSceneCoverage, loadGaps } = await import('./coverageGaps.js')
   const dossier = input.preparedStory?.dossier ?? await loadDossier(storyOwnerId, storyId)
-  if (!dossier) return { content: 'error: 剧本档案不存在' }
+  if (!dossier || (dossier.scriptId && dossier.scriptId !== storyId)) return { content: 'error: 剧本档案不存在' }
+  const roomClues = input.getClues?.()
+  const roomScene = input.getScene()
+  const current = roomClues && (roomScene ? findScene(dossier, roomScene) : dossier.scenes[0])
+  const scoped = roomClues && current ? scopedSceneDossier(dossier, current.id, {
+    knownClueIds: roomClues.map(c => c.id), knownClues: roomClues.map(c => c.description),
+  }) : dossier
   if (toolName === 'scene_list') {
-    const scenes = listScenes(dossier)
+    const scenes = listScenes(dossier).map(scene => roomClues && scene.id !== current?.id ? { ...scene, description: undefined } : scene)
     if (scenes.length === 0) return { content: '剧本档案中暂无场景。' }
     return { content: scenes.map((s) => `- ${s.name}${s.description ? `：${s.description}` : ''}`).join('\n') }
   }
@@ -74,15 +82,22 @@ export async function runStoryLookup(
     if (!scene) {
       return { content: renderSceneNotFound(name, listScenes(dossier).map((s) => s.name)) }
     }
+    if (roomClues && scene.id !== current?.id) return { content: '非当前场景，仅可参照已获得的线索。' }
     // P26：附场景覆盖提示（缺口归属按 .gaps.json；loadGaps 内部已吞错返回 null）
     const gaps = input.preparedStory?.gaps ?? await loadGaps(storyOwnerId, storyId)
     const coverage = gaps ? computeSceneCoverage(gaps, scene.id) : null
-    return { content: buildSceneBlock(dossier, scene.id, coverage) }
+    return { content: buildSceneBlock(scoped, scene.id, coverage) }
   }
   if (toolName === 'lexical_search') {
     const query = String(args.query ?? '').trim()
     if (!query) return { content: 'error: query required' }
-    const hits = lexicalSearch(dossier, query, 5)
+    const searchable = roomClues ? {
+      ...scoped,
+      scenes: scoped.scenes.filter(scene => scene.id === current?.id),
+      clues: scoped.clues.filter(clue => roomClues.some(known => known.id === clue.id || known.description === clue.description)),
+      npcs: scoped.npcs.filter(npc => current?.npcIds?.includes(npc.id)).map(npc => ({ ...npc, details: undefined })),
+    } : dossier
+    const hits = lexicalSearch(searchable, query, 5)
     if (hits.length === 0) return { content: renderLexicalMiss(query) }
     return { content: hits.map((h) => `[${h.kind}] ${h.name}${h.text ? `：${h.text.slice(0, 200)}` : ''}`).join('\n') }
   }
@@ -91,7 +106,7 @@ export async function runStoryLookup(
     // 缺省场景 = 房间当前场景；内部失败一律降级为「未取得」文本（不阻断回合）。
     const question = String(args.question ?? '').trim()
     if (!question) return { content: 'error: question required' }
-    const sceneArg = String(args.scene ?? '').trim() || input.getScene() || undefined
+    const sceneArg = roomClues ? current?.name : String(args.scene ?? '').trim() || roomScene || undefined
     const { verifyOriginal } = await import('./originalLookup.js')
     const res = await verifyOriginal(
       { question, scene: sceneArg },
