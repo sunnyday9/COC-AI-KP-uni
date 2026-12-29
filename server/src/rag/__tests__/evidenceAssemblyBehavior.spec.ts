@@ -425,4 +425,24 @@ describe('local vector store and source offsets', () => {
     expect(missing.status).toBe('error')
     expect(missing.blocks).toEqual([])
   })
+  it('emits revealRegions and error telemetry when local source loading is unavailable', async () => {
+    const art = makeArt()
+    const events: Record<string, unknown>[] = []
+    const res = await buildSupplement(input, {
+      loadGaps: async () => art.gaps,
+      loadDossier: async () => art.dossier,
+      onEvent: (event) => events.push(event),
+    })
+    expect(res).toMatchObject({ status: 'error', failureStage: 'validation', error: 'source-unavailable' })
+    expect(res.revealRegions).toBeGreaterThan(0)
+    expect(events).toHaveLength(1)
+    expect(events[0]).toMatchObject({
+      status: 'error',
+      failureStage: 'validation',
+      errorCategory: 'validation',
+      hasError: true,
+      revealRegions: res.revealRegions,
+    })
+  })
+
 })

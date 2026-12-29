@@ -91,3 +91,51 @@ it.each([
   expect(result.retryCount).toBe(0)
   expect(result.toolCalls?.map(c => c.name)).toEqual(['melee_attack'])
 })
+
+it('keeps grant_clue allowed when replacing investigation with reading a public notice, while blocking skill_check', async () => {
+  const result = await createKPGraph(async () => ({
+    content: '你阅读了公开告示。',
+    toolCalls: [
+      { id: 'c', name: 'skill_check', arguments: '{"skillName":"侦查","skillValue":50}' },
+      { id: 'g', name: 'grant_clue', arguments: '{"description":"公开告示写着周三闭馆"}' },
+    ],
+  })).invoke({
+    messages: [{ role: 'user', content: '我不再侦查，改读一下面前的公开告示' }],
+    storyContext,
+  })
+  expect(result.noTools).toBe(false)
+  expect(result.blockedTools).toContain('skill_check')
+  expect(result.blockedTools).not.toContain('grant_clue')
+  expect(result.toolCalls?.map(c => c.name)).toEqual(['grant_clue'])
+})
+
+it('keeps transition_scene allowed when replacing investigation with moving to another room', async () => {
+  const result = await createKPGraph(async () => ({
+    content: '你走向走廊。',
+    toolCalls: [
+      { id: 'c', name: 'skill_check', arguments: '{"skillName":"侦查","skillValue":50}' },
+      { id: 'm', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' },
+    ],
+  })).invoke({
+    messages: [{ role: 'user', content: '我取消刚才的侦查，改成去走廊' }],
+    storyContext,
+  })
+  expect(result.noTools).toBe(false)
+  expect(result.blockedTools).toContain('skill_check')
+  expect(result.toolCalls?.map(c => c.name)).toEqual(['transition_scene'])
+})
+
+it('does not let one speaker cancelling investigation block another speaker reading a public notice', async () => {
+  const result = await createKPGraph(async () => ({
+    content: '甲阅读了告示，乙收好了水杯。',
+    toolCalls: [
+      { id: 'g', name: 'grant_clue', arguments: '{"description":"公开告示写着周三闭馆"}' },
+    ],
+  })).invoke({
+    messages: [{ role: 'user', content: '【甲】我读一下公开告示\n【乙】我不侦查了，改为拿水杯' }],
+    storyContext,
+  })
+  expect(result.noTools).toBe(false)
+  expect(result.blockedTools).not.toContain('grant_clue')
+  expect(result.toolCalls?.map(c => c.name)).toEqual(['grant_clue'])
+})
