@@ -308,3 +308,20 @@ it('does not treat a nominalized clause like 但停止的原因不明 as player 
   expect(result.noTools).toBe(false)
   expect(result.toolCalls?.map(c => c.name)).toEqual(['skill_check'])
 })
+
+it.each([
+  '我攻击它，我收回这句话',
+  '我攻击它，我收回那句话',
+  '我攻击它，我收回那些话',
+  '我攻击它，我收回自己的话',
+  '我攻击它，我收回刚说的话',
+])('cancels prior attack on non-temporal retraction %s', async content => {
+  const result = await createKPGraph(async () => ({
+    content: '已收回。',
+    toolCalls: [{ id: 'a', name: 'melee_attack', arguments: '{}' }],
+  })).invoke({ messages: [{ role: 'user', content }], storyContext })
+  expect(result.playerIntent).toBe('narrative')
+  expect(result.actionResolutionSource).toBe('cancellation')
+  expect(result.noTools).toBe(true)
+  expect(result.toolCalls ?? []).toEqual([])
+})
