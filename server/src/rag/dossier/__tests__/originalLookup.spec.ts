@@ -262,6 +262,19 @@ describe('originalLookup: verifyOriginal 端到端（注入 LLM）', () => {
 
   beforeEach(() => clearVerifyCaches())
 
+  it.each([
+    { answer: '柜子里有信', quote: '夹层里藏着信', found: true },
+    { answer: '柜子里有信', quote: '祭坛上刻着三颗眼状纹样', found: false },
+    { answer: '柜子里有信', quote: '', found: true },
+  ])('does not treat unverified text as a source ($quote, $found)', async reply => {
+    const { deps } = mkDeps(async () => JSON.stringify(reply))
+    const res = await verifyOriginal({ question: '柜子里有什么？', scene: '祭坛厅' }, deps)
+    expect(res.meta.ok).toBe(false)
+    expect(res.content).toContain('未取得')
+    expect(res.content).not.toContain('有信')
+    expect(res.content).not.toContain('藏着信')
+  })
+
   it('定位 → 一次全新上下文 LLM 调用（原文窗口 + 问题）→ 渲染结论', async () => {
     const { ask, deps } = mkDeps()
     const res = await verifyOriginal({ question: '祭坛上刻着什么纹样？', scene: '祭坛厅' }, deps)

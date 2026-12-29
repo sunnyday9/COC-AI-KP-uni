@@ -600,9 +600,9 @@ describe('supplementAssembly: plain 模式（rag 房标准情报块，审查发�
     expect(res.droppedOverlap).toBe(0)
   })
 
-  it('plain 不做场景归属：场景名与档案锚点不匹配也不会塌成 1 条', () => {
-    // 三块分属不同场景区域，当前场景名匹配不上任何档案场景（rag 房常态）
-    const res = assembleSupplement({
+  it('plain 严格作用域：未解析场景名 fail closed，解析后只保留当前场景内候选', () => {
+    // 三块分属不同场景区域，当前场景名匹配不上任何档案场景 → 全部按作用域外剔除
+    const unresolved = assembleSupplement({
       candidates: [
         cand('a', '门厅的铜灯。', 400, 0.9),
         cand('b', '书房的账簿。', 5300, 0.8),
@@ -613,9 +613,24 @@ describe('supplementAssembly: plain 模式（rag 房标准情报块，审查发�
       currentScene: 'KP 自己起的一个场景名',
       mode: 'plain',
     })
-    expect(res.blocks).toHaveLength(3)
-    expect(res.blocks.every((b) => b.crossScene === false)).toBe(true)
-    expect(res.section).not.toContain(CROSS_SCENE_PREFIX)
+    expect(unresolved.blocks).toEqual([])
+    expect(unresolved.droppedWrongScene).toBe(3)
+    expect(unresolved.section).not.toContain(CROSS_SCENE_PREFIX)
+
+    const scoped = assembleSupplement({
+      candidates: [
+        cand('a', '门厅的铜灯。', 400, 0.9),
+        cand('b', '书房的账簿。', 5300, 0.8),
+        cand('c', '地窖的台阶。', 12000, 0.7),
+      ],
+      gaps: gaps(),
+      dossier: dossier(),
+      currentScene: '门厅',
+      mode: 'plain',
+    })
+    expect(scoped.blocks.map((b) => b.id)).toEqual(['a'])
+    expect(scoped.blocks.every((b) => b.crossScene === false)).toBe(true)
+    expect(scoped.section).not.toContain(CROSS_SCENE_PREFIX)
   })
 
   it('plain 仍保留剧透硬闸（安全项不因模式让步）', () => {
