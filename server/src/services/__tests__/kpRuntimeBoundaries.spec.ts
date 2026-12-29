@@ -283,3 +283,28 @@ it('does not treat negated cancellation as cancelling a live attack', async () =
   expect(result.playerIntent).toBe('combat')
   expect(result.toolCalls?.map(c => c.name)).toEqual(['melee_attack'])
 })
+
+it.each([
+  '我攻击它，我收回刚才',
+  '我攻击它，先收回刚才',
+])('cancels prior attack on bare retraction %s', async content => {
+  const result = await createKPGraph(async () => ({
+    content: '已收回。',
+    toolCalls: [{ id: 'a', name: 'melee_attack', arguments: '{}' }],
+  })).invoke({ messages: [{ role: 'user', content }], storyContext })
+  expect(result.playerIntent).toBe('narrative')
+  expect(result.actionResolutionSource).toBe('cancellation')
+  expect(result.noTools).toBe(true)
+  expect(result.toolCalls ?? []).toEqual([])
+})
+
+it('does not treat a nominalized clause like 但停止的原因不明 as player cancellation', async () => {
+  const result = await createKPGraph(async () => ({
+    content: '已检查。',
+    toolCalls: [{ id: 'c', name: 'skill_check', arguments: '{}' }],
+  })).invoke({ messages: [{ role: 'user', content: '我检查机器，但停止的原因不明' }], storyContext })
+  expect(result.actionResolutionSource).toBe('active')
+  expect(result.playerIntent).toBe('investigate')
+  expect(result.noTools).toBe(false)
+  expect(result.toolCalls?.map(c => c.name)).toEqual(['skill_check'])
+})
