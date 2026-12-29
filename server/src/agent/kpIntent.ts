@@ -119,9 +119,18 @@ export function resolvePlayerAction(userText: string): PlayerActionResolution {
   const active = intents(effectiveText)
   const source: ActionResolutionSource = active.length ? 'active' : statements.find(s => s.source !== 'none')?.source ?? 'none'
   const intent = active.find(name => name !== 'endgame') ?? (source !== 'none' ? 'narrative' : null)
-  const noTools = !active.length && ((!!raw && !effectiveText) || MUNDANE.test(effectiveText) ||
-    (source !== 'none' && !/读|看|问|查证|帮助|急救|治疗|施法/.test(effectiveText)))
+  const readAction = /读|看/
+  const moveShortAction = /去(?!掉|年|世|除|留|声|过|了|拿|收|站|等|坐|找|碰|动|试|做|打|开|抢|攻击|侦查|检定|查)/
+  const retainedLines = statements.map(s => s.retained.join('').replace(/^[，,。；;！!？?]+/, '').trim()).filter(Boolean)
+  const mundaneOnly = retainedLines.length > 0 && retainedLines.every(line => MUNDANE.test(line))
+  const hasUnclassifiedAction = /读|看|问|查证|帮助|急救|治疗|施法/.test(effectiveText) || moveShortAction.test(effectiveText)
+  const noTools = !active.length && ((!!raw && !effectiveText) || mundaneOnly ||
+    (source !== 'none' && !hasUnclassifiedAction))
   const needed = new Set(active.flatMap(name => BLOCKED_TOOLS_BY_INTENT[name] ?? []))
+  if (!noTools) {
+    if (readAction.test(effectiveText)) needed.add('grant_clue')
+    if (moveShortAction.test(effectiveText)) needed.add('transition_scene')
+  }
   const blocked = new Set([...inactive].flatMap(name => BLOCKED_TOOLS_BY_INTENT[name] ?? []))
   if (source !== 'none' && !active.length && !blocked.size) {
     for (const tool of BLOCKED_TOOLS_BY_INTENT.skill_check) blocked.add(tool)

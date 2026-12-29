@@ -353,8 +353,19 @@ export async function buildSupplement(
       .then(m => m.loadStorySource(userId, scriptId, Date.now, usableDossier.sourceRevision))
       .catch(() => null)
     if (!source || source.length !== usableGaps.storyChars) {
-      const result = EMPTY('', regionCount, 'error', 'validation', 'source-unavailable')
-      emit(result)
+      const durationMs = Date.now() - started
+      const result: SupplementResult = {
+        ...EMPTY('', regionCount, 'error', 'validation', 'source-unavailable', false),
+        durationMs,
+      }
+      emit({
+        status: result.status,
+        failureStage: result.failureStage,
+        degraded: result.degraded,
+        error: result.error,
+        revealCount: regionCount,
+        durationMs,
+      })
       return result
     }
     sourceText = source
