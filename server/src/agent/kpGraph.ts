@@ -34,7 +34,7 @@ import {
   loadScriptContext,
   sceneUnlocked,
 } from './scriptContext.js'
-import { classifyIntentByRules } from './kpIntent.js'
+import { detectEndgameIntent, resolvePlayerAction, type ActionResolutionSource, type PlayerActionResolution } from './kpIntent.js'
 import { combatFollowUps, pendingInsanity, type InsanityCheck, type ReadSanity, type ResolveTarget } from './kpToolHistory.js'
 
 export { extractSanStateFromHistory, parseToolResultContent, shouldTriggerInsanity, type SanState } from './kpToolHistory.js'
@@ -105,6 +105,10 @@ const KPState = Annotation.Root({
   agentType:           Annotation<string>({ reducer: (_: unknown, r: string) => r, default: () => 'generic' }),
   storyContext:        Annotation<Record<string, unknown> | null>({ reducer: (_: unknown, r: Record<string, unknown> | null) => r, default: () => null }),
   narrativeStallLevel: Annotation<number>({ reducer: (_: unknown, r: number) => r, default: () => 0 }),
+  effectiveUserText:   Annotation<string>({ reducer: (_: unknown, r: string) => r, default: () => '' }),
+  actionResolutionSource: Annotation<ActionResolutionSource>({ reducer: (_: unknown, r: ActionResolutionSource) => r, default: () => 'none' }),
+  noTools:             Annotation<boolean>({ reducer: (_, r) => r, default: () => false }),
+  blockedTools:        Annotation<string[]>({ reducer: (_: unknown, r: string[]) => r, default: () => [] }),
   _traceEvents:        Annotation<KpTraceEvent[]>({ reducer: (prev: KpTraceEvent[], r: unknown) => (prev || []).concat(Array.isArray(r) ? r : [r]), default: () => [] }),
 })
 
@@ -122,6 +126,10 @@ export interface KpAgentState {
   agentType: string
   storyContext: Record<string, unknown> | null
   narrativeStallLevel: number
+  effectiveUserText: string
+  actionResolutionSource: ActionResolutionSource
+  blockedTools: string[]
+  noTools: boolean
   _traceEvents: KpTraceEvent[]
 }
 
@@ -136,20 +144,34 @@ const INTENT_TYPES = [
 
 /**
  * End-game intent: strong player expressions that the story has concluded.
- * The word list is deliberately narrow — ordinary movement ("离开房间") must
- * NOT match; only explicit endings / terminations do.
+ * Resolution lives in kpIntent so quotes, negation and past reports are
+ * handled locally alongside action intents.
  */
-const ENDGAME_PATTERNS = [
-  /结束冒险/, /完结/, /封存/, /不玩了/, /团灭/, /永久疯狂/, /成功逃离/, /真相大白/, /终止游戏/, /结局吧/, /到此为止/,
-]
-
-function detectEndgameIntent(userText: string): boolean {
-  const text = String(userText || '').trim()
-  if (!text) return false
-  for (let i = 0; i < ENDGAME_PATTERNS.length; i++) {
-    if (ENDGAME_PATTERNS[i].test(text)) return true
+function lastUserMessageText(messages: KpMessage[]): string {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === 'user') return String(messages[i].content ?? '').trim()
   }
-  return false
+  return ''
+}
+
+function resolutionState(resolution: PlayerActionResolution) {
+  return {
+    effectiveUserText: resolution.effectiveText,
+    actionResolutionSource: resolution.source,
+    blockedTools: resolution.blockedTools,
+    noTools: resolution.noTools,
+  }
+}
+
+function isLocalNonActionSource(source: string | undefined): source is 'cancellation' | 'past_report' | 'quoted' {
+  return source === 'cancellation' || source === 'past_report' || source === 'quoted'
+}
+
+function effectiveTextForPlanning(state: KpAgentState): string {
+  if (state.actionResolutionSource && state.actionResolutionSource !== 'none') {
+    return state.effectiveUserText || ''
+  }
+  return state.effectiveUserText || lastUserMessageText(state.messages || [])
 }
 
 function hasStructuredTerminalEndings(storyContext: Record<string, unknown> | null): boolean {
@@ -211,20 +233,18 @@ function createAnalyzeNode(invokeLLM: InvokeLLM) {
   return async function analyzeInput(state: KpAgentState, { context }: Runtime<typeof KPContext.State>) {
     const msgs = state.messages || []
     const insanityChecks = pendingInsanity(msgs, context?.resolveTarget, context?.readSanity)
+    const userText = lastUserMessageText(msgs)
+    const resolution = resolvePlayerAction(userText)
+    const resolved = resolutionState(resolution)
     if (msgs.at(-1)?.role === 'tool') {
-      return { playerIntent: 'tool_continuation', insanityChecks, retryCount: 0 }
+      return { playerIntent: 'tool_continuation', insanityChecks, retryCount: 0, ...resolved }
     }
 
-    let lastUser: KpMessage | null = null
-    for (let i = msgs.length - 1; i >= 0; i--) {
-      if (msgs[i].role === 'user') { lastUser = msgs[i]; break }
-    }
-    const userText = (lastUser && lastUser.content) ? lastUser.content.trim() : ''
-
-    if (!hasStructuredTerminalEndings(state.storyContext) && detectEndgameIntent(userText)) {
+    if (!hasStructuredTerminalEndings(state.storyContext) && detectEndgameIntent(resolution.effectiveText)) {
       return {
         playerIntent: 'endgame',
         retryCount: 0,
+        ...resolved,
         _traceEvents: [{ span: 'kp_agent', type: 'intent_classified', data: { intent: 'endgame', rawLLMOutput: '', source: 'detectEndgameIntent' } }],
       }
     }
@@ -234,29 +254,41 @@ function createAnalyzeNode(invokeLLM: InvokeLLM) {
         playerIntent: 'san_encounter',
         insanityChecks,
         retryCount: 0,
+        ...resolved,
         _traceEvents: [{ span: 'kp_agent', type: 'intent_classified', data: { intent: 'san_encounter', rawLLMOutput: '', source: 'sanHistory' } }],
       }
     }
 
     let playerIntent = 'narrative'
     let rawLLMOutput = ''
-    if (userText) {
-      // Rule-first short-circuit (perf): deterministic keyword match skips the
-      // classifier LLM call. Fall back to the classifier when no rule hits.
-      const ruleIntent = classifyIntentByRules(userText)
-      if (ruleIntent) {
-        playerIntent = ruleIntent
-        rawLLMOutput = ''
-        return {
-          playerIntent: playerIntent,
-          retryCount: 0,
-          _traceEvents: [{ span: 'kp_agent', type: 'intent_classified', data: { intent: playerIntent, rawLLMOutput: rawLLMOutput, source: 'rule' } }],
-        }
+    if (resolution.intent) {
+      playerIntent = resolution.intent
+      const source = resolution.source === 'active' ? 'rule' : 'local_' + resolution.source
+      return {
+        playerIntent,
+        retryCount: 0,
+        ...resolved,
+        _traceEvents: [{
+          span: 'kp_agent',
+          type: 'intent_classified',
+          data: {
+            intent: playerIntent,
+            rawLLMOutput: '',
+            source,
+            blockedTools: resolution.blockedTools.length ? resolution.blockedTools : undefined,
+          },
+        }],
       }
+    }
+    if (userText) {
+      // Rule-first short-circuit (perf): deterministic keyword/action match
+      // skips the classifier LLM call. Ambiguous text still uses the existing
+      // classifier fallback, with canceled/past clauses removed when possible.
       try {
+        const classifierText = resolution.effectiveText.trim() ? resolution.effectiveText : userText
         const result = await invokeLLM([
           { role: 'system', content: '只回复一个英文意图关键词，例如 narrative 或 investigate。不要解释。' },
-          { role: 'user', content: INTENT_CLASSIFIER_PROMPT + userText },
+          { role: 'user', content: INTENT_CLASSIFIER_PROMPT + classifierText },
         ])
         rawLLMOutput = typeof result === 'string' ? result : ((result && result.content) || '')
         playerIntent = parseIntent(rawLLMOutput)
@@ -268,6 +300,7 @@ function createAnalyzeNode(invokeLLM: InvokeLLM) {
     return {
       playerIntent: playerIntent,
       retryCount: 0,
+      ...resolved,
       _traceEvents: [{ span: 'kp_agent', type: 'intent_classified', data: { intent: playerIntent, rawLLMOutput: rawLLMOutput } }],
     }
   }
@@ -321,11 +354,11 @@ const TOOL_PLANS: Record<string, { required: string[]; plan: string }> = {
   move: {
     required: [],
     plan: '场景移动。如果目标在故事情报中存在，调用 transition_scene(sceneName)。' +
-      '如果目标不在故事中，告知无事发生并引导回到主线。',
+      '目的地缺少依据时先澄清，不擅自切换场景。',
   },
   explore: {
     required: [],
-    plan: '探索环境。基本描述无需检定。如有隐藏细节可触发侦查检定。使用全感官描写，营造氛围。',
+    plan: '探索环境。基本描述无需检定。如有隐藏细节可触发侦查检定。只描写有依据的细节。',
   },
   use_item: {
     required: [],
@@ -333,7 +366,7 @@ const TOOL_PLANS: Record<string, { required: string[]; plan: string }> = {
   },
   narrative: {
     required: [],
-    plan: '一般叙事。推进剧情和氛围。若玩家未推动剧情，简短回应即可。不要重复已描述的内容。',
+    plan: '一般叙事。日常行动简短确认即可。不要重复已描述的内容。',
   },
   tool_continuation: {
     required: [],
@@ -358,6 +391,8 @@ function createPlanNode(agentKind: string, userId?: number) {
     const plan = TOOL_PLANS[intent] || TOOL_PLANS.narrative
 
     const continuing = intent === 'tool_continuation'
+    const blockedTools = state.blockedTools || []
+    const localNonAction = state.noTools || isLocalNonActionSource(state.actionResolutionSource)
     const stallLevel = !continuing && agentKind === 'narrative' ? computeStallLevelFromHistory(state.messages) : 0
     let required = continuing ? combatFollowUps(state.messages) : plan.required.slice()
     let continuationHint = ''
@@ -371,7 +406,7 @@ function createPlanNode(agentKind: string, userId?: number) {
       continuationHint += insanityHint(state.insanityChecks)
     }
 
-    if (intent !== 'endgame') {
+    if (!localNonAction && (intent === 'investigate' || intent === 'explore' || intent === 'move')) {
       if (stallLevel >= 4) required.push('transition_scene')
       else if (stallLevel >= 2) required.push('grant_clue')
     }
@@ -381,24 +416,19 @@ function createPlanNode(agentKind: string, userId?: number) {
     }
 
     // Phase 2.5: narrative/generic SAN auto-check hint from storyContext
-    if (!continuing && (agentKind === 'narrative' || agentKind === 'generic') && (state.storyContext?.sanity as Record<string, unknown> | undefined)?.autoCheck) {
+    if (!continuing && !localNonAction && (agentKind === 'narrative' || agentKind === 'generic') && (state.storyContext?.sanity as Record<string, unknown> | undefined)?.autoCheck) {
       if (required.indexOf('san_check') < 0) required.push('san_check')
     }
 
     // Phase 2.6: external anti-stall force transition flag (renderer side)
-    if (!continuing && agentKind === 'narrative' && state.storyContext?.forceTransitionScene) {
+    if (!continuing && !localNonAction && agentKind === 'narrative' && state.storyContext?.forceTransitionScene) {
       if (required.indexOf('transition_scene') < 0) required.push('transition_scene')
     }
 
 
     // Phase 3: resourceAgent structured tool mapping
     if (agentKind === 'resource' && intent === 'use_item') {
-      const msgs = state.messages || []
-      let lastUser: KpMessage | null = null
-      for (let u = msgs.length - 1; u >= 0; u--) {
-        if (msgs[u].role === 'user') { lastUser = msgs[u]; break }
-      }
-      const text = (lastUser && lastUser.content) ? String(lastUser.content).toLowerCase() : ''
+      const text = effectiveTextForPlanning(state).toLowerCase()
 
       if (/luck|幸运/.test(text) && required.indexOf('spend_luck') < 0) {
         required.push('spend_luck')
@@ -423,7 +453,7 @@ function createPlanNode(agentKind: string, userId?: number) {
       && Number(state.storyContext?.storyOwnerId) > 0
       ? Number(state.storyContext?.storyOwnerId)
       : userId
-    if (agentKind === 'narrative' && storyOwnerId && state.storyContext?.scriptId) {
+    if (!state.noTools && agentKind === 'narrative' && storyOwnerId && state.storyContext?.scriptId) {
       try {
         const scriptCtx = state.storyContext.preparedScript as import('./scriptContext.js').ScriptContext | undefined
           ?? await loadScriptContext(storyOwnerId, String(state.storyContext.scriptId))
@@ -435,12 +465,7 @@ function createPlanNode(agentKind: string, userId?: number) {
           }
         }
         if (scriptCtx) {
-          const msgs = state.messages || []
-          let lastUser: KpMessage | null = null
-          for (let u = msgs.length - 1; u >= 0; u--) {
-            if (msgs[u].role === 'user') { lastUser = msgs[u]; break }
-          }
-          const userText = (lastUser && lastUser.content) ? String(lastUser.content) : ''
+          const userText = effectiveTextForPlanning(state)
           const currentSceneName =
             (typeof state.storyContext.sceneName === 'string' && state.storyContext.sceneName) ||
             (typeof state.storyContext.sceneId === 'string' && state.storyContext.sceneId) ||
@@ -463,21 +488,21 @@ function createPlanNode(agentKind: string, userId?: number) {
                 const missingDescriptions = gate.missing
                   .map((id) => scriptCtx.clues.find((c) => c.id === id)?.description || id)
                   .join('；')
-                gatingHint = `【门控】目标场景「${mentioned.name}」尚未解锁，需要先获得线索：${missingDescriptions}。请向玩家说明缺少这些前置线索；本轮不要调用 transition_scene。`
+                gatingHint = `【门控】目标场景「${mentioned.name}」尚未解锁，需要先获得线索：${missingDescriptions}。请只说明尚缺前置条件，不得披露未获得的线索内容；本轮不要调用 transition_scene。`
               }
               const idx = required.indexOf('transition_scene')
               if (idx >= 0) required.splice(idx, 1)
             } else if (gate.unlocked === true) {
               gatingHint = `【门控】目标场景「${mentioned.name}」已解锁（前置线索已获得），可以调用 transition_scene(sceneName: "${mentioned.name}")。`
             }
-          } else if (currentScene) {
+          } else if (currentScene && (intent === 'investigate' || intent === 'explore' || intent === 'skill_check' || /读|看|搜|查/.test(userText))) {
             // 2) Exploration gate: list the scene's obtainable clues so the
             //    LLM stops defaulting to skill_check-only turns.
             const blocked = getBlockedClues(currentScene, obtainedIds, scriptCtx)
             const hints: string[] = []
             if (available.length > 0) {
               const list = available.map((a) => `- ${a.clue.description}${a.reason === 'unlocked-by-clue' ? '（前置线索已满足，可授予）' : ''}`).join('\n')
-              hints.push(`当前场景「${currentScene.name}」中可授予的线索：\n${list}\n请通过 grant_clue 授予其中合适的线索，并传入该线索对应的精确 clueId。`)
+              hints.push(`当前场景「${currentScene.name}」中可授予的线索：\n${list}\n仅限 KP 裁定。只在本轮行动相符且满足获取条件后才能通过 grant_clue 授予，隐秘线索需相应检定成功，并传入精确 clueId。`)
             }
             if (blocked.length > 0) {
               const explanations = blocked.map(({ clue, missing, reason }) => {
@@ -490,7 +515,7 @@ function createPlanNode(agentKind: string, userId?: number) {
                 const missingDescriptions = missing
                   .map((id) => scriptCtx.clues.find((candidate) => candidate.id === id)?.description || id)
                   .join('、')
-                return `- 「${clue.description}」尚缺前置线索：${missingDescriptions}；请向玩家说明并先不要授予。`
+                return `- 「${clue.description}」尚缺前置线索：${missingDescriptions}；请向玩家解释条件尚未满足，不披露线索内容，先不要授予。`
               })
               hints.push(`以下未获得线索暂时锁定：\n${explanations.join('\n')}`)
             }
@@ -512,14 +537,32 @@ function createPlanNode(agentKind: string, userId?: number) {
       required = filtered
     }
 
+    if (blockedTools.length) required = required.filter(name => !blockedTools.includes(name) || (name === 'trigger_insanity' && state.insanityChecks.length))
+    const effectiveBlockedTools = blockedTools.filter(name => !required.includes(name))
     let finalPlan = state.insanityChecks.length && !continuing ? TOOL_PLANS.tool_continuation.plan : plan.plan
+    if (state.noTools && !required.length) finalPlan = '本轮无需工具。只确认最新有效行动；如仅撤销或意图不明，保持状态并澄清。'
     if (continuationHint) finalPlan += `\n\n${continuationHint}`
     if (gatingHint) finalPlan += `\n\n${gatingHint}`
+    if (effectiveBlockedTools.length) {
+      finalPlan += `\n\n【动作解析】本轮禁止调用的工具：${effectiveBlockedTools.join('、')}。不要为被取消、否定或转述的动作调用这些工具。`
+    }
     return {
       requiredTools: required,
+      blockedTools: effectiveBlockedTools,
       toolPlan: finalPlan,
       narrativeStallLevel: stallLevel,
-      _traceEvents: [{ span: 'kp_agent', type: 'tool_plan_created', data: { requiredTools: required, plan: finalPlan, stallLevel, gatingHint: gatingHint || undefined } }],
+      _traceEvents: [{
+        span: 'kp_agent',
+        type: 'tool_plan_created',
+        data: {
+          requiredTools: required,
+          blockedTools: effectiveBlockedTools.length ? effectiveBlockedTools : undefined,
+          resolutionSource: state.actionResolutionSource,
+          plan: finalPlan,
+          stallLevel,
+          gatingHint: gatingHint || undefined,
+        },
+      }],
     }
   }
 }
@@ -546,6 +589,21 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
         toolInstruction += '- ' + label + '\n'
       }
       toolInstruction += '先调用工具，然后写简短的过渡叙事。不要在文字中编造工具应该返回的数值。\n'
+    }
+
+    const blockedTools = state.blockedTools || []
+    let actionResolutionGuard = ''
+    if (blockedTools.length > 0) {
+      actionResolutionGuard += '\n\n### 本轮禁止调用的工具\n玩家本轮已取消、否定或仅转述了相关动作，严禁调用以下工具（即使调用也会被校验移除）:\n'
+      for (let i = 0; i < blockedTools.length; i++) actionResolutionGuard += '- ' + blockedTools[i] + '\n'
+    }
+    if (state.noTools && !requiredTools.length) actionResolutionGuard += '\n本轮不调用工具，不改变规则状态、授予线索或切换场景。\n'
+    const resolutionSource = state.actionResolutionSource
+    if (isLocalNonActionSource(resolutionSource)) {
+      const sourceLabel = resolutionSource === 'past_report'
+        ? '过去陈述/更正'
+        : resolutionSource === 'quoted' ? '引用转述' : '取消/否定'
+      actionResolutionGuard += '\n\n### 本轮动作解析\n玩家本轮属于' + sourceLabel + '。被取消、否定、过去或转述的动作不得执行，也不要补做工具结算；只回应玩家本轮保留的新行动或叙事。\n'
     }
 
     let storyContextBlock = ''
@@ -581,7 +639,7 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
           }
         }
       }
-      storyContextBlock += '请让叙事和行动选项尽量围绕上述线索和 NPC 展开。玩家跑题时，可以简短回应，但需要把话题拉回当前场景或主线。\n'
+      storyContextBlock += '仅在与最新有效行动相关时使用上述信息。不要替玩家选择后续行动。\n'
     }
 
     let agentHint = ''
@@ -595,19 +653,18 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
         '禁止在文字中编造 SAN 数值或疯狂状态变更。'
     } else if (agentKind === 'narrative' || agentKind === 'generic') {
       agentHint =
-        '\n\n【叙事守则】在每一轮回复中，请：' +
-        '1）先用 1～2 句通过视觉/听觉/气味等感官强化当前场景氛围；' +
-        '2）明确反馈玩家上一行动的直接结果；' +
-        '3）给出 2～3 个清晰的下一步可选行动（使用列表或显式提示“你可以选择：…”），引导玩家与场景中的线索或 NPC 互动。' +
-      '如需要推进剧情或给出重要信息，请优先调用 transition_scene / grant_clue / skill_check 等工具，而不是单纯在文本中硬塞信息。' +
-      '当你描述调查员首次目睹超自然现象、惨烈尸体、不可名状的恐怖、或任何足以撼动理智的场景时，**必须**调用 san_check，并根据恐怖程度设定 successLoss/failureLoss。' +
+        '\n\n【叙事守则】按玩家最新有效行动及真实工具结果回应，已撤销的动作不得执行。' +
+        '日常动作简短确认即可。感官、环境、NPC 行为、物件和线索须有可靠依据。' +
+        '证据充足时可以生动叙述，推测要标明，不得为营造氛围、提供选项或推动剧情而添加事实。' +
+        '证据不足时只确认已知事实或澄清，尊重玩家的下一步选择。' +
+        '当你描述调查员首次目睹超自然现象、惨烈尸体、不可名状的恐怖、或任何足以撼动理智的场景时，**必须**调用 san_check，并根据恐怖程度设定 successLoss/failureLoss。' +
       '当故事已明确结束（真相揭示、逃离成功/失败、团灭/永久疯狂等），**必须**调用 end_game(outcome,title,summary)，然后停止继续推进对话。'
     }
 
     if (agentKind === 'generic') {
       agentHint +=
         '\n\n【genericAgent 限制】你主要负责规则问答、规则说明或简单闲聊：' +
-        '1）简要回答后，应自动补上一句自然的过渡，把话题拉回当前场景或主线；' +
+        '1）简要回答即可，必要时结合当前场景提醒玩家；' +
         '2）不要主动调用 transition_scene 或 grant_clue 等高影响剧情工具，把这些留给叙事 Agent；' +
         '3）如需要让玩家回到故事，请用自然语言提醒当前场景和可以采取的行动，而不是开启全新世界观或无关剧情。'
     }
@@ -616,7 +673,7 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
       '\n\n【输出规则】只输出给调查员看的剧情与对话。不要出现规则说明、意图分类、工具名称等内部内容。' +
       '绝对禁止在文字中编造骰子结果或数值变化，所有检定和数值变更必须通过工具实现。' +
       '【极度严厉警告】如果你需要使用工具（如 san_check 等），请直接触发底层的 Tool Call 机制！**绝对禁止**在回复的文本中写出“请调用xxx”或任何带有参数的代码指令。工具调用必须隐形！' +
-      agentHint
+      agentHint + actionResolutionGuard
 
     const enhancedMsgs = msgs.slice()
     let systemIdx = -1
@@ -653,8 +710,16 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
 /*  Node 4: Validate (programmatic — no LLM call)                      */
 /* ================================================================== */
 
+function allowedToolCalls(state: KpAgentState): KpToolCall[] {
+  const calls = state.toolCalls ?? []
+  const blocked = state.blockedTools || []
+  if (state.noTools) return calls.filter(call => state.requiredTools.includes(call.name))
+  if (!blocked.length) return calls
+  return calls.filter(call => !blocked.includes(call.name))
+}
+
 function missingToolsFor(state: KpAgentState) {
-  const names = (state.toolCalls ?? []).map(call => call.name)
+  const names = allowedToolCalls(state).map(call => call.name)
   const missing = coversRequiredTools(names, state.requiredTools).missing
   if (state.playerIntent === 'combat' && names.includes('opposed_check')) {
     return missing.filter(name => name !== 'skill_check')
@@ -665,15 +730,19 @@ function missingToolsFor(state: KpAgentState) {
 function createValidateNode() {
   return async function validate(state: KpAgentState) {
     const { response, retryCount } = state
+    const rawToolCalls = state.toolCalls ?? []
+    const allowedCalls = allowedToolCalls(state)
+    const removedBlockedCalls = rawToolCalls.length - allowedCalls.length
     const missingTools = missingToolsFor(state)
     const simulated = hasTextSimulation(response)
     const result = missingTools.length === 0 ? 'valid' : retryCount >= 1 ? 'max_retries' : 'missing_tools'
     return {
       validationResult: result,
       response: simulated ? cleanTextSimulation(response) : response,
+      ...(removedBlockedCalls > 0 ? { toolCalls: allowedCalls } : {}),
       _traceEvents: [{
         span: 'kp_agent', type: 'validation_result',
-        data: { result, hasSimulation: simulated, missingTools, retryCount },
+        data: { result, hasSimulation: simulated, missingTools, retryCount, blockedToolCallsRemoved: removedBlockedCalls || undefined },
       }],
     }
   }
@@ -776,6 +845,7 @@ function createForceToolNode(invokeLLM: InvokeLLM) {
     const forcePrompt =
       '你是 COC 7th 守密人 AI 的工具调度模块。\n' +
       '你必须根据当前对话上下文调用以下工具: ' + toolList + '\n\n' +
+      '只结算玩家最新有效行动，禁止为撤销、否定、转述或改口前的行为调用工具。\n' +
       '规则:\n' +
       '1. 只输出工具调用，不要输出任何叙事文字\n' +
       '2. 只补充上述缺失工具，根据对话中的角色技能信息确定参数，不要重复已完成的结算。\n' +
@@ -834,14 +904,24 @@ function createForceToolNode(invokeLLM: InvokeLLM) {
       }
     }
 
-    const first = state.toolCalls ?? []
-    const retry = typeof result === 'string' ? [] : result?.toolCalls ?? []
+    const first = allowedToolCalls(state)
+    const retryRaw = typeof result === 'string' ? [] : result?.toolCalls ?? []
+    const blocked = state.blockedTools || []
+    const retry = blocked.length ? retryRaw.filter(call => !blocked.includes(call.name)) : retryRaw
     const merged = mergeRetryCalls(first, retry, missing, context?.resolveTarget, state.playerIntent)
 
     return {
       toolCalls: merged.length > 0 ? merged : undefined,
       retryCount: retryCount + 1,
-      _traceEvents: [{ span: 'kp_agent', type: 'force_tools_invoked', data: { requiredTools: missing, newToolCount: merged.filter((call) => !first.includes(call)).length } }],
+      _traceEvents: [{
+        span: 'kp_agent',
+        type: 'force_tools_invoked',
+        data: {
+          requiredTools: missing,
+          newToolCount: merged.filter((call) => !first.includes(call)).length,
+          blockedRetryCallsRemoved: (retryRaw.length - retry.length) || undefined,
+        },
+      }],
     }
   }
 }
