@@ -515,15 +515,40 @@ export async function verifyOriginal(
         // Only a contiguous source span can substantiate a citation. For prose
         // responses retain a matching clause, never an unsupported remainder.
         const inSource = (value: string) => loc.windows.some(w => storyText.slice(w.start, w.end).includes(value))
-        const evidence = parsed.quote || parsed.answer.split(/[，。！？；\n]/).find(part => part.trim().length >= 6 && inSource(part.trim()))?.trim()
-        if (!parsed.found || !evidence || !inSource(evidence)) {
+        const hasSubstantiatedQuote = parsed.quote.length >= 4 && inSource(parsed.quote)
+        const isCloseQuoteClause = (clause: string, target: string) => {
+          if (clause.length < 4 || clause.length < Math.ceil(target.length * 0.75) || target.length > clause.length + 4) return false
+          let qi = 0
+          for (const ch of clause) {
+            const next = target.indexOf(ch, qi)
+            if (next < 0) return false
+            if (/[不没未无非别禁]/.test(target.slice(qi, next))) return false
+            qi = next + 1
+          }
+          return !/[不没未无非别禁]/.test(target.slice(qi))
+        }
+        const quoteSubstantiatesAnswer = (rawAnswer: string, verifiedQuote: string) => {
+          const clauses = rawAnswer.split(/[，。！？；\n]+/).map(part => part.trim()).filter(Boolean)
+          const quoteClauses = verifiedQuote.split(/[，。！？；\n]+/).map(part => part.trim()).filter(Boolean)
+          if (!clauses.length || !quoteClauses.length) return false
+          return clauses.every(clause =>
+            inSource(clause) || quoteClauses.some(target => isCloseQuoteClause(clause, target)),
+          )
+        }
+        const proseEvidence = parsed.quote
+          ? ''
+          : parsed.answer.split(/[，。！？；\n]/).find(part => part.trim().length >= 6 && inSource(part.trim()))?.trim() ?? ''
+        const verified = parsed.found && (parsed.quote
+          ? hasSubstantiatedQuote && quoteSubstantiatesAnswer(parsed.answer, parsed.quote)
+          : Boolean(proseEvidence))
+        if (!verified) {
           return {
             content: (spoiler.level === 'kp_only' ? VERIFY_SPOILER_MARKER : '') + renderUnavailable('未找到可核验的原文引用'),
             meta: { ok: false, tier: loc.tier, spoiler: spoiler.level, cached: false, chars: loc.chars,
               reason: 'unverified-citation', durationMs: Date.now() - started },
           }
         }
-        answer = parsed.quote ? parsed.answer : evidence
+        answer = parsed.quote ? parsed.answer : proseEvidence
         quote = parsed.quote
         break
       }

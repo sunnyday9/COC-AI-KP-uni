@@ -395,39 +395,61 @@ export async function buildSupplement(
       }
     : undefined
 
+  const topN = Number.isFinite(input?.rerankTopN) && (input?.rerankTopN as number) > 0
+    ? (input?.rerankTopN as number)
+    : DEFAULT_RERANK_TOP_N
+  const initialTopK = Number.isFinite(input?.recallTopK) && (input?.recallTopK as number) > 0
+    ? (input?.recallTopK as number)
+    : DEFAULT_RECALL_TOP_K
+  const desired = Math.min(topN, MAX_SUPPLEMENT_CHUNKS)
+  const maxRefetchTopK = Math.min(initialTopK * 4, Math.max(initialTopK, 40))
+
   const vectorQuery = deps.queryVectors ?? ((params) => defaultVectorQuery(params, deps.preparedStory))
   const statsByQuery = new Map<string, EvidenceDropStats>()
   const rawByQuery = new Map<string, number>()
   let retrievalFailed = false
   const retrieve: RetrieveFn = async (q) => {
-    let res: Awaited<ReturnType<VectorQuery>>
-    try {
-      res = await vectorQuery({
-        userId,
-        scriptId,
-        query: q,
-        topK: Number.isFinite(input?.recallTopK) && (input?.recallTopK as number) > 0
-          ? (input?.recallTopK as number)
-          : DEFAULT_RECALL_TOP_K,
-        getEmbedding: embedding,
-      })
-    } catch (error) {
-      retrievalFailed = true
-      throw error
+    let topK = initialTopK
+    let prevRawCount = -1
+    let lastAccepted: PolicyCandidate[] = []
+    while (true) {
+      let res: Awaited<ReturnType<VectorQuery>>
+      try {
+        res = await vectorQuery({
+          userId,
+          scriptId,
+          query: q,
+          topK,
+          getEmbedding: embedding,
+        })
+      } catch (error) {
+        if (topK === initialTopK) {
+          retrievalFailed = true
+          throw error
+        }
+        return lastAccepted
+      }
+      const chunks = Array.isArray(res?.chunks) ? res.chunks.slice(0, topK) : []
+      rawByQuery.set(q, chunks.length)
+      const candidates: PolicyCandidate[] = chunks.map((c) => ({
+        id: String(c.id ?? ''),
+        content: String(c.content ?? ''),
+        start: offsetOf(c.metadata),
+        // 相似度 = 1 - 距离（vectorStore 返回的是距离）
+        score: 1 - (Number.isFinite(c.distance) ? c.distance : 1),
+        ...(c.metadata && typeof c.metadata === 'object' && !Array.isArray(c.metadata) ? { metadata: c.metadata } : {}),
+      }))
+      const filtered = applyPreRankPolicy(candidates, policyContext)
+      statsByQuery.set(q, filtered.stats)
+      lastAccepted = filtered.accepted
+      const hadDrops = filtered.accepted.length < chunks.length
+      const exhausted = chunks.length >= topK && chunks.length > prevRawCount
+      if (filtered.accepted.length >= desired || !hadDrops || !exhausted || topK >= maxRefetchTopK) {
+        return filtered.accepted
+      }
+      prevRawCount = chunks.length
+      topK = Math.min(topK * 2, maxRefetchTopK)
     }
-    const chunks = Array.isArray(res?.chunks) ? res.chunks.slice(0, input.recallTopK || DEFAULT_RECALL_TOP_K) : []
-    rawByQuery.set(q, chunks.length)
-    const candidates: PolicyCandidate[] = chunks.map((c) => ({
-      id: String(c.id ?? ''),
-      content: String(c.content ?? ''),
-      start: offsetOf(c.metadata),
-      // 相似度 = 1 - 距离（vectorStore 返回的是距离）
-      score: 1 - (Number.isFinite(c.distance) ? c.distance : 1),
-      ...(c.metadata && typeof c.metadata === 'object' && !Array.isArray(c.metadata) ? { metadata: c.metadata } : {}),
-    }))
-    const filtered = applyPreRankPolicy(candidates, policyContext)
-    statsByQuery.set(q, filtered.stats)
-    return filtered.accepted
   }
 
   // 低分改写与重排共用同一份候选（`retrieval.chunks` 已带偏移，正是装配需要的形态）
@@ -438,10 +460,6 @@ export async function buildSupplement(
     sceneName,
     threshold: deps.rewriteThreshold,
   })
-
-  const topN = Number.isFinite(input?.rerankTopN) && (input?.rerankTopN as number) > 0
-    ? (input?.rerankTopN as number)
-    : DEFAULT_RERANK_TOP_N
   // Ask rerank for every eligible candidate so assembly can refill after policy/overlap drops.
   const reranked = await retrieveSupplement({
     query: retrieval.query,

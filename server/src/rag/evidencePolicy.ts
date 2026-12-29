@@ -192,6 +192,7 @@ export function prepareAuthorization(ctx: Pick<EvidencePolicyContext, 'dossier' 
   const ids = new Set(clueIdsFrom(auth?.knownClueIds))
   const known = [...textList(auth?.knownClues), ...textList(auth?.worldFacts)].map(normalizedAuthorizationText)
   const current = ctx.currentScene ? findScene(dossier, ctx.currentScene) : null
+  const secrets = (dossier.truths ?? []).flatMap(t => [t.detail, t.title]).map(normalizedAuthorizationText).filter(Boolean)
   const local: string[] = []
   const other: string[] = []
   for (const clue of dossier.clues ?? []) {
@@ -203,10 +204,16 @@ export function prepareAuthorization(ctx: Pick<EvidencePolicyContext, 'dossier' 
     }
     const located = clue.location ? findScene(dossier, clue.location) : null
     const here = current && (located ? located.id === current.id : current.clueIds?.includes(clue.id))
+    const isOpenPublic = here
+      && clue.public === true
+      && !textValue(clue.obtainCondition)
+      && !(Array.isArray(clue.requiredClues) && clue.requiredClues.length > 0)
+      && !hasHiddenMarker(description)
+      && !secrets.some(secret => description.includes(secret))
+    if (isOpenPublic) continue
     if (here) local.push(description)
     else other.push(description)
   }
-  const secrets = (dossier.truths ?? []).flatMap(t => [t.detail, t.title]).map(normalizedAuthorizationText).filter(Boolean)
   return { known: known.filter(Boolean), local, other, secrets }
 }
 

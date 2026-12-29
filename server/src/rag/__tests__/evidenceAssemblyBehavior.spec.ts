@@ -481,13 +481,13 @@ describe('local vector store and source offsets', () => {
         ...art.dossier,
         clues: [
           { id: 'public-notice', description: TEXTS.core, location: 'current', public: true },
-          { id: 'secret-clue', description: TEXTS.hidden, location: 'current' },
+          { id: 'secret-clue', description: TEXTS.hiddenClue, location: 'current' },
         ],
       },
     }
     const ranked = [
       vectorChunk(art, 'public-core', 'core', 0.01),
-      vectorChunk(art, 'hidden-secret', 'hidden', 0.02),
+      vectorChunk(art, 'hidden-secret', 'hiddenClue', 0.02),
     ]
     const res = await buildSupplement(
       { ...input, authorization: { planning: false } },
