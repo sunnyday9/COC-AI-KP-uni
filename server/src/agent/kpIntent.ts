@@ -46,15 +46,18 @@ const ENDGAME = /结束冒险|完结|封存|不玩了|团灭|永久疯狂|成功
 const QUOTED = /“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|‘[^’]*(?:’|$)|"[^"]*(?:"|$)|'[^']*(?:'|$)/g
 const PAST = /^(?:我们?|他|她|你|对方)?(?:刚才|刚刚|之前|此前|先前|原本|原先|本来|本想|原想|曾经|上次|昨天|说过|说错|还没动手|还没有动手)/
 const REPORT_CLAUSE = /^(?:上面|下面|里面|外面|背面|这里|那里|纸上|信上|告示上?|通知上?|牌子上?|黑板上?|墙上?|屏幕上?|书上|日志上|记录上|它|他|她|那|这).{0,8}(?:写着|写有|注明|印着|刻着|标着|显示|提到|记录着?|说(?:着)?|发现|停止|取消|放弃)|(?:发现|看到|看见|听到|显示|写着|写有|注明|印着|刻着|标着).{0,8}(?:取消|撤销|撤回|作废|放弃|停止)/
-const CANCEL_DIRECT = /算了(?!算)|停手|收回(?:刚才|之前|命令|行动)|不干了|不做了/
-const CANCEL_VERB = /取消|撤销|撤回|作废|放弃|停止/
-const CANCEL_TARGET = /(?:刚才|之前|先前|原本|本想|命令|行动|动作|决定|计划|打算|这次|这个|上述|检定|攻击|侦查|搜索|检查|移动|结束|回合|继续|尝试|操作|施法|急救|治疗|查看|阅读|看|读|去)/
-const READ_VERB = /(?<![照好难眼])(?:读(?![者物书本])|看(?!护|守|管|病|诊|法|待|重|轻|齐|来|起|似|出|成|作|错|好|坏|清|懂|透|破|样子))/
+const CANCEL_DIRECT = /^(?:我|咱|我们|先|还是|还是先|等等|不)?(?:算了(?!算)|停手|收回(?:刚才|之前|命令|行动)|不干了|不做了)(?:吧|了)?$/
+const CANCEL_PREFIX = /^(?:我|咱|我们)?(?:现在|刚才|先|还是|还是先|决定|打算|准备|要|把|将)?(?:取消|撤销|撤回|作废|放弃|停止)/
+const CANCEL_WORLD_OBJECT = /^(?:我|咱|我们)?(?:现在|刚才|先|还是|还是先|决定|打算|准备|要|把|将)?(?:取消|撤销|撤回|作废|放弃|停止)(?:聚会|活动|会议|预约|订单|资格|通知|航班|演出|比赛|行程|登记|运转|运行|呼吸|心跳|流动|工作|发出|响动|转动|渗漏|滴水|燃烧|晃动|摇晃|振动|哭泣|尖叫|流血|抵抗|挣扎|防守|希望|机会|逃跑|开关|按钮|标志|提示|牌|灯|阀)/
+const CANCEL_TRAILING = /(?:刚才|之前|先前|命令|行动|动作|检定|攻击|侦查|搜索|检查|移动|结束|回合).{0,6}(?:取消|撤销|撤回|作废|放弃|停止)(?:吧|了|掉)?$/
+const NEGATED_READ_VERB = /(?<![照好难眼])(?:读(?![者物书本])|看(?:到|见)?(?!护|守|管|病|诊|法|待|重|轻|齐|来|起|似|出|成|作|错|好|坏|清|懂|透|破|样子))/
 const MOVE_SHORT_VERB = /(?<![失死褪消抹免省删逝])去(?!(?:掉|年|世|除|留|声|过|了|找|碰|动|试|做|打|开|抢|攻击|侦查|检定|查|拿|收|站|等|坐|向|问|看|读|帮|救|治|谈|说|听|睡|吃|喝|买|卖|处|意|职))/
-const UNCLASSIFIED_ACTION = new RegExp(`${READ_VERB.source}|${MOVE_SHORT_VERB.source}|问|查证|帮|急救|治疗|施法|法术|安抚|照看`)
-const NEGATED = /(?:不太|并不|没太|不再|不要|不必|不用|不想|并非|没有|尚未|并未|懒得|拒绝|禁止|避免|免得|别(?!人|的|处)|没|不)(?:太|怎么|真的|再|也|打算|准备|做|想|要|会|愿意|去|进行|继续|立刻|马上|急着|是|动|碰|拿|使用|发动|尝试|执行|让|给|向|对|用|懒得)*$/
+const REOPEN_READ = /(?:读|阅读|念)(?![者物书本])|(?<![照好难眼])看(?!着|护|守|管|病|诊|法|待|重|轻|齐|来|起|似|出|成|作|错|好|坏|清|懂|透|破|样子)[^，。；！？]{0,6}(?:告示|公告|便条|字条|纸条|通知|信|书|册|日记|记录|档案|文件|招牌|登记牌|牌子|黑板|时间表|课程表|演出牌|铭牌|说明)/
+const REOPEN_MOVE = /去(?:往|到)?(?:走廊|大厅|门厅|庭院|花园|地下室|仓库|街道|楼上|楼下|后台|前台|隔壁|外面|里面|那边|那里|[^，。；！？的了着]{1,8}(?:室|厅|间|廊|楼|层|门|口|处|房|屋|棚|院|馆|台|站|港|场|街|路|巷|园|洞|梯|库|仓|窖|柜|堂|阁|亭|桥|塔|岸|边))/
+const NEGATED = /(?:不太|并不|没太|从未|从来不|从来没|不再|不要|不必|不用|不想|并非|没有|尚未|并未|懒得|拒绝|禁止|避免|免得|不参加|不参与|不愿意|不肯|别(?!人|的|处)|没|不)(?:太|怎么|真的|再|也|打算|准备|做|想|要|会|愿意|肯|参加|参与|去|帮忙|进行|继续|立刻|马上|急着|是|动|碰|拿|使用|发动|尝试|执行|让|给|向|对|用|懒得)*$/
 const REVISION = /改成|改为|改做|改用|换成|转而|改主意|改变主意|而是/
-const MUNDANE = /(?:拿走|拿起|放下|收好|收起|带走|拿回|取回)(?:了)?(?:自己的|我自己的)|(?:只|仅)(?:拿|收好|站|等|坐|留在)|站在?原地|把自己的[^，。；！？]{1,20}(?:收好|收起|拿走|拿起|放下)/
+const MUNDANE_CLAUSE = /^(?:我|咱|我们)?(?:但后来|但是|不过|后来|现在|先|还是|就|继续|然后|再|并|同时|改为|改成|改做)*(?:(?:把(?:自己|我自己的|个人)(?:的)?[^，。；！？、并和与然后再]{1,16}(?:收好|收起|拿走|拿起|放下|放好|放回|整理好))|(?:(?:只|仅)?(?:拿(?:走|起)?|放下|放好|放回|收好|收起|带走|拿回|取回)(?:了)?(?:自己|我自己的|个人)(?:的)?[^，。；！？、并和与然后再]{1,16})|(?:(?:只|仅)(?:拿(?:走|起)?|收(?:好|起)|放(?:下|好|回))[^，。；！？、并和与然后再]{1,12})|(?:整理(?:了)?(?:自己|我自己的|个人)(?:的)?[^，。；！？、并和与然后再]{1,16})|(?:(?:只|仅)?(?:站在?|留在?|坐在?)原地(?:不动|等待|等)?)|(?:等待|原地待命|什么都不做|什么也不做|不做任何事|不动手))(?:而已|罢了)?$/
+const BARE_CONNECTOR = /^(?:但我|但是|不过|但后来|后来|现在|然后|接着|随后|改成|改为|改做|改用|换成|转而|而是|我|咱|我们|还是)$/
 const POSITIVE = /不得不|忍不住|毫不犹豫|别忘了|不要忘记|不顾一切|不停地?|不假思索|不动声色|特别|分别|告别|区别/g
 
 function intents(text: string): string[] {
@@ -65,33 +68,27 @@ function intents(text: string): string[] {
 
 function actionTokens(text: string): string[] {
   const hits = intents(text)
-  if (READ_VERB.test(text)) hits.push('__read__')
+  if (NEGATED_READ_VERB.test(text)) hits.push('__read__')
   if (MOVE_SHORT_VERB.test(text)) hits.push('__move__')
   return hits
 }
-
-const FIRST_PERSON_CANCEL = /^(?:我|咱|我们|先|我先|还是|还是先|现在)?(?:取消|撤销|撤回|作废|放弃|停止)(?!(?:聚会|活动|会议|预约|订单|资格|通知|航班|演出|比赛|行程|登记|运转|运行|呼吸|心跳|流动|工作|发出|响动|转动|渗漏|滴水|燃烧|晃动|摇晃|振动|哭泣|尖叫|流血|抵抗|挣扎|防守|希望|机会|逃跑))/
 
 function isPlayerCancellation(text: string): boolean {
   const clean = text.replace(POSITIVE, '').replace(/\s+/g, '')
   if (REPORT_CLAUSE.test(clean)) return false
   if (CANCEL_DIRECT.test(clean)) return true
-  if (!CANCEL_VERB.test(clean)) return false
-  return actionTokens(clean).length > 0
-    || CANCEL_TARGET.test(clean)
-    || FIRST_PERSON_CANCEL.test(clean)
-    || /(?:取消|撤销|撤回|作废|放弃|停止)(?:吧|了|掉|一下)?$/.test(clean)
+  if (CANCEL_PREFIX.test(clean) && !CANCEL_WORLD_OBJECT.test(clean)) return true
+  return CANCEL_TRAILING.test(clean)
 }
 
 function isNegated(text: string): boolean {
   const clean = text.replace(POSITIVE, '').replace(/\s+/g, '')
-  if (REPORT_CLAUSE.test(clean)) return false
   if (isPlayerCancellation(clean)) return true
-  const matches = [...INTENT_RULES_ORDER.map(rule => rule.re), ENDGAME, READ_VERB, MOVE_SHORT_VERB]
+  const matches = [...INTENT_RULES_ORDER.map(rule => rule.re), ENDGAME, NEGATED_READ_VERB, MOVE_SHORT_VERB]
     .map(re => clean.search(re)).filter(i => i >= 0)
   if (matches.length) {
     const prefix = clean.slice(0, Math.min(...matches))
-    return NEGATED.test(prefix) || /(?:不太|不要|不再|不打算|并不|别再|没有|拒绝|禁止|懒得).{0,10}$/.test(prefix)
+    return NEGATED.test(prefix) || /(?:不太|从未|从来不|从来没|不要|不再|不打算|并不|不参加|不参与|不愿意|不肯|别再|没有|拒绝|禁止|懒得).{0,10}$/.test(prefix)
   }
   return /^(?:我们?|先|我先)?(?:不要|不再|不动|不去|不碰|不拿|别碰|别动|别拿|不做|放弃|算了)/.test(clean)
 }
@@ -118,10 +115,9 @@ function resolveStatement(raw: string): Resolution {
     if (!clause || /^[，,。；;！!？?]+$/.test(clause)) continue
     const words = clause.replace(/[，,。；;！!？?]+$/, '').trim()
     const past = PAST.test(words)
-    const report = REPORT_CLAUSE.test(words.replace(/\s+/g, ''))
-    const cancel = !report && isPlayerCancellation(words)
-    const negated = !report && isNegated(words)
-    const revision = !report && REVISION.test(words)
+    const cancel = isPlayerCancellation(words)
+    const negated = isNegated(words)
+    const revision = REVISION.test(words)
     if (!past && (revision || cancel)) {
       const cancelled = actionTokens(words)
       for (let i = retained.length - 1; i >= 0; i--) {
@@ -147,21 +143,20 @@ export function resolvePlayerAction(userText: string): PlayerActionResolution {
   const raw = String(userText ?? '').trim()
   const statements = raw.split(/\n(?=【[^】]+】)/).map(resolveStatement)
   const inactive = new Set(statements.flatMap(s => [...s.removed]))
-  const stripLead = (value: string) => value.replace(/^[，,。；;！!？?]+/, '').trim()
-  const retainedClauses = statements.flatMap(s => s.retained.map(stripLead)).filter(Boolean)
-  const effectiveText = statements.map(s => stripLead(s.retained.join(''))).filter(Boolean).join('\n')
+  const stripClause = (value: string) => value.replace(/^[，,。；;！!？?]+/, '').replace(/[，,。；;！!？?]+$/, '').trim()
+  const retainedClauses = statements
+    .flatMap(s => s.retained.map(stripClause))
+    .filter(clause => clause && !BARE_CONNECTOR.test(clause))
+  const effectiveText = statements.map(s => s.retained.join('').replace(/^[，,。；;！!？?]+/, '').trim()).filter(Boolean).join('\n')
   const active = intents(effectiveText)
   const source: ActionResolutionSource = active.length ? 'active' : statements.find(s => s.source !== 'none')?.source ?? 'none'
   const intent = active.find(name => name !== 'endgame') ?? (source !== 'none' ? 'narrative' : null)
-  const hasUnclassifiedAction = UNCLASSIFIED_ACTION.test(effectiveText)
-  const mundaneOnly = retainedClauses.length > 0
-    && retainedClauses.every(clause => MUNDANE.test(clause) && !UNCLASSIFIED_ACTION.test(clause))
-  const noTools = !active.length && ((!!raw && !effectiveText) || mundaneOnly ||
-    (source !== 'none' && !hasUnclassifiedAction))
+  const mundaneOnly = retainedClauses.length > 0 && retainedClauses.every(clause => MUNDANE_CLAUSE.test(clause))
+  const noTools = !active.length && ((!!raw && !effectiveText) || mundaneOnly)
   const needed = new Set(active.flatMap(name => BLOCKED_TOOLS_BY_INTENT[name] ?? []))
   if (!noTools) {
-    if (READ_VERB.test(effectiveText)) needed.add('grant_clue')
-    if (MOVE_SHORT_VERB.test(effectiveText)) needed.add('transition_scene')
+    if (REOPEN_READ.test(effectiveText)) needed.add('grant_clue')
+    if (REOPEN_MOVE.test(effectiveText)) needed.add('transition_scene')
   }
   const blocked = new Set([...inactive].flatMap(name => BLOCKED_TOOLS_BY_INTENT[name] ?? []))
   if (source !== 'none' && !active.length && !blocked.size) {

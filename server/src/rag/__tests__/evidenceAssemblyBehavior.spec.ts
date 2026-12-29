@@ -582,7 +582,7 @@ describe('local vector store and source offsets', () => {
         { id: 'c2', description: '暗格纸条', location: 's1', public: 'true' },
       ],
       npcs: [],
-    }), 'story-1', '测试')
+    }))
     expect(parsed?.clues[0]?.public).toBe(true)
     expect(parsed?.clues[1]?.public).toBeUndefined()
   })

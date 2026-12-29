@@ -516,16 +516,24 @@ export async function verifyOriginal(
         // responses retain a matching clause, never an unsupported remainder.
         const inSource = (value: string) => loc.windows.some(w => storyText.slice(w.start, w.end).includes(value))
         const hasSubstantiatedQuote = parsed.quote.length >= 4 && inSource(parsed.quote)
+        const isBenignSkip = (target: string, start: number, end: number) => {
+          for (let i = start; i < end; i++) {
+            const ch = target[i]!
+            if (/[的得地]/.test(ch)) continue
+            if (ch === '上' && i > 0 && /[^\s不没未无非别禁以]/.test(target[i - 1]!) && /[刻写印标挂放贴绘画摆留]/.test(target[i + 1] ?? '')) continue
+            return false
+          }
+          return true
+        }
         const isCloseQuoteClause = (clause: string, target: string) => {
-          if (clause.length < 4 || clause.length < Math.ceil(target.length * 0.75) || target.length > clause.length + 4) return false
+          if (clause.length < 4) return false
           let qi = 0
           for (const ch of clause) {
             const next = target.indexOf(ch, qi)
-            if (next < 0) return false
-            if (/[不没未无非别禁]/.test(target.slice(qi, next))) return false
+            if (next < 0 || !isBenignSkip(target, qi, next)) return false
             qi = next + 1
           }
-          return !/[不没未无非别禁]/.test(target.slice(qi))
+          return isBenignSkip(target, qi, target.length)
         }
         const quoteSubstantiatesAnswer = (rawAnswer: string, verifiedQuote: string) => {
           const clauses = rawAnswer.split(/[，。！？；\n]+/).map(part => part.trim()).filter(Boolean)

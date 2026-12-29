@@ -407,11 +407,12 @@ export async function buildSupplement(
   const vectorQuery = deps.queryVectors ?? ((params) => defaultVectorQuery(params, deps.preparedStory))
   const statsByQuery = new Map<string, EvidenceDropStats>()
   const rawByQuery = new Map<string, number>()
+  const refetchErrorByQuery = new Map<string, string>()
   let retrievalFailed = false
   const retrieve: RetrieveFn = async (q) => {
     let topK = initialTopK
-    let prevRawCount = -1
-    let lastAccepted: PolicyCandidate[] = []
+    let bestRawCount = -1
+    let bestAccepted: PolicyCandidate[] = []
     while (true) {
       let res: Awaited<ReturnType<VectorQuery>>
       try {
@@ -427,9 +428,13 @@ export async function buildSupplement(
           retrievalFailed = true
           throw error
         }
-        return lastAccepted
+        refetchErrorByQuery.set(q, errorMessage(error))
+        return bestAccepted
       }
       const chunks = Array.isArray(res?.chunks) ? res.chunks.slice(0, topK) : []
+      if (bestRawCount >= 0 && chunks.length <= bestRawCount) {
+        return bestAccepted
+      }
       rawByQuery.set(q, chunks.length)
       const candidates: PolicyCandidate[] = chunks.map((c) => ({
         id: String(c.id ?? ''),
@@ -441,13 +446,13 @@ export async function buildSupplement(
       }))
       const filtered = applyPreRankPolicy(candidates, policyContext)
       statsByQuery.set(q, filtered.stats)
-      lastAccepted = filtered.accepted
+      bestAccepted = filtered.accepted
+      bestRawCount = chunks.length
       const hadDrops = filtered.accepted.length < chunks.length
-      const exhausted = chunks.length >= topK && chunks.length > prevRawCount
+      const exhausted = chunks.length >= topK
       if (filtered.accepted.length >= desired || !hadDrops || !exhausted || topK >= maxRefetchTopK) {
-        return filtered.accepted
+        return bestAccepted
       }
-      prevRawCount = chunks.length
       topK = Math.min(topK * 2, maxRefetchTopK)
     }
   }
@@ -485,8 +490,9 @@ export async function buildSupplement(
   const recallCount = rawByQuery.get(retrieval.query) ?? retrieval.chunks.length
   const stats = addStats(assembled, activeStats)
   const retrievalError = retrieval.error
+  const refetchError = refetchErrorByQuery.get(retrieval.query)
   const embeddingError = embeddingFailed ? (embeddingFailureMessage || 'embedding-unavailable') : undefined
-  const error = embeddingError ?? retrievalError ?? reranked.error
+  const error = embeddingError ?? retrievalError ?? refetchError ?? reranked.error
   let status: SupplementStatus
   let failureStage: SupplementFailureStage = null
   if (embeddingFailed) {
@@ -494,6 +500,9 @@ export async function buildSupplement(
     failureStage = 'embedding'
   } else if (retrievalError && retrieval.chunks.length === 0) {
     status = 'error'
+    failureStage = 'retrieval'
+  } else if (refetchError) {
+    status = assembled.blocks.length === 0 ? 'error' : 'degraded'
     failureStage = 'retrieval'
   } else if (reranked.degraded || reranked.error) {
     status = 'degraded'
