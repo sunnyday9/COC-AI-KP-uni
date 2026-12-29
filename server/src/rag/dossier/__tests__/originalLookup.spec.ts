@@ -275,6 +275,19 @@ describe('originalLookup: verifyOriginal 端到端（注入 LLM）', () => {
     expect(res.content).not.toContain('藏着信')
   })
 
+  it.each([
+    { answer: '祭坛上刻着三颗眼状纹样，而且地窖里关着失踪的画家。', quote: '祭坛上刻着三颗眼状纹样', found: true },
+    { answer: '祭坛上没有三颗眼状纹样', quote: '祭坛上刻着三颗眼状纹样', found: true },
+    { answer: '有纹样', quote: '纹样', found: true },
+  ])('rejects fabricated remainders, polarity flips, or too-short quotes ($answer)', async reply => {
+    const { deps } = mkDeps(async () => JSON.stringify(reply))
+    const res = await verifyOriginal({ question: '祭坛上刻着什么纹样？', scene: '祭坛厅' }, deps)
+    expect(res.meta.ok).toBe(false)
+    expect(res.content).toContain('未取得')
+    expect(res.content).not.toContain('地窖里关着失踪的画家')
+    expect(res.content).not.toContain('没有三颗眼状纹样')
+  })
+
   it('定位 → 一次全新上下文 LLM 调用（原文窗口 + 问题）→ 渲染结论', async () => {
     const { ask, deps } = mkDeps()
     const res = await verifyOriginal({ question: '祭坛上刻着什么纹样？', scene: '祭坛厅' }, deps)

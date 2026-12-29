@@ -445,4 +445,57 @@ describe('local vector store and source offsets', () => {
     })
   })
 
+  it('refetches beyond initial recallTopK when pre-rerank drops exhaust the initial window', async () => {
+    const art = makeArt()
+    const allChunks = [
+      vectorChunk(art, 'wrong-scene', 'wrong', 0.01),
+      vectorChunk(art, 'future-truth', 'reveal', 0.02),
+      vectorChunk(art, 'valid-current', 'core', 0.03),
+    ]
+    const seenTopK: number[] = []
+    const res = await buildSupplement(
+      { ...input, recallTopK: 2, rerankTopN: 1 },
+      {
+        loadGaps: async () => art.gaps,
+        loadDossier: async () => art.dossier,
+        getEmbedding: async () => [1, 0, 0],
+        queryVectors: async ({ topK }) => {
+          seenTopK.push(topK)
+          return { chunks: allChunks.slice(0, topK) }
+        },
+        rerank: async (_, passages) => passages.map((_, index) => ({ index, score: 1 - index / 10 })),
+      },
+    )
+    expect(seenTopK.length).toBeGreaterThan(1)
+    expect(seenTopK[0]).toBe(2)
+    expect(seenTopK[1]).toBeGreaterThan(2)
+    expect(res.status).toBe('success')
+    expect(res.blocks.map(b => b.id)).toEqual(['valid-current'])
+  })
+
+  it('admits explicitly public current-scene clues without planning while keeping conditional clues blocked', async () => {
+    const art = makeArt()
+    const publicArt = {
+      ...art,
+      dossier: {
+        ...art.dossier,
+        clues: [
+          { id: 'public-notice', description: TEXTS.core, location: 'current', public: true },
+          { id: 'secret-clue', description: TEXTS.hidden, location: 'current' },
+        ],
+      },
+    }
+    const ranked = [
+      vectorChunk(art, 'public-core', 'core', 0.01),
+      vectorChunk(art, 'hidden-secret', 'hidden', 0.02),
+    ]
+    const res = await buildSupplement(
+      { ...input, authorization: { planning: false } },
+      depsFor(publicArt, ranked).deps,
+    )
+    expect(res.blocks.map(b => b.id)).toEqual(['public-core'])
+    expect(res.blocks[0]?.kpOnly).toBe(false)
+    expect(res.droppedUnauthorized).toBe(1)
+  })
+
 })
