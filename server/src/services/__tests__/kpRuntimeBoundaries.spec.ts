@@ -252,3 +252,34 @@ it.each([
   expect(result.blockedTools).toContain(blockedTool)
   expect(result.toolCalls ?? []).toEqual([])
 })
+
+it.each([
+  '我攻击它，我立刻取消刚才的攻击',
+  '我攻击它，我决定不做了',
+  '我攻击它，我现在不做了',
+  '我攻击它，我先停手',
+  '我攻击它，我马上停止攻击',
+  '我攻击它，我收回刚才的话',
+])('cancels prior attack when followed by prefixed correction %s', async content => {
+  const result = await createKPGraph(async () => ({
+    content: '已停手。',
+    toolCalls: [
+      { id: 'c', name: 'skill_check', arguments: '{}' },
+      { id: 'a', name: 'melee_attack', arguments: '{}' },
+    ],
+  })).invoke({ messages: [{ role: 'user', content }], storyContext })
+  expect(result.playerIntent).toBe('narrative')
+  expect(result.actionResolutionSource).toBe('cancellation')
+  expect(result.noTools).toBe(true)
+  expect(result.blockedTools).toContain('melee_attack')
+  expect(result.toolCalls ?? []).toEqual([])
+})
+
+it('does not treat negated cancellation as cancelling a live attack', async () => {
+  const result = await createKPGraph(async () => ({
+    content: '继续攻击。',
+    toolCalls: [{ id: 'a', name: 'melee_attack', arguments: '{}' }],
+  })).invoke({ messages: [{ role: 'user', content: '我攻击它，我不取消攻击' }], storyContext })
+  expect(result.playerIntent).toBe('combat')
+  expect(result.toolCalls?.map(c => c.name)).toEqual(['melee_attack'])
+})
