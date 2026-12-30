@@ -40,6 +40,12 @@ vi.mock('../../rag/dossier/prefetch.js', () => ({
   runPrefetch: vi.fn(async () => null),
 }))
 
+vi.mock('../../rag/supplementService.js', async (importOriginal) => {
+  const service = await importOriginal<typeof import('../../rag/supplementService.js')>()
+  return { ...service, buildSupplement: vi.fn(service.buildSupplement) }
+})
+
+import { buildSupplement } from '../../rag/supplementService.js'
 import { assembleTurnKnowledge } from '../turnKnowledge.js'
 import { computeCoverageGaps } from '../../rag/dossier/coverageGaps.js'
 import { CROSS_SCENE_PREFIX } from '../../rag/supplementAssembly.js'
@@ -49,6 +55,7 @@ const REVISION = 'rev-turn-retrieval-1'
 const TEXTS = {
   core: '登记棚的玻璃顶透进清晨的光，墙上挂着一排编号铜牌，登记桌边放着空白标签，窗边还有两把旧椅子。',
   texture: '工作台的抽屉里铺着旧报纸，边角留下潮湿的水渍，空气里有淡淡的霉味。',
+  listenResult: '木门摩擦声来自走廊左端。',
   hidden: '铜牌背面刻着一行小字：北侧仓库。',
   marker: '不属于本次行动的未获线索：工作台夹层有一把钥匙。',
   wrong: '后山的储藏处堆着三只尚未拆封的木箱，门外的泥地上没有留下脚印。',
@@ -59,7 +66,7 @@ const TEXTS = {
 type FactKey = keyof typeof TEXTS
 
 function makeArt() {
-  const order: FactKey[] = ['core', 'texture', 'hidden', 'marker']
+  const order: FactKey[] = ['core', 'texture', 'hidden', 'marker', 'listenResult']
   let document = ''
   const facts = new Map<FactKey, { text: string; start: number; end: number }>()
   const append = (key: FactKey) => {
@@ -292,6 +299,24 @@ describe('assembleTurnKnowledge real retrieval integration', () => {
     })
     expect(JSON.stringify(errorEvent)).not.toContain('fixture_index_error_SECRET')
     expect(errorEvent).not.toHaveProperty('error')
+  })
+})
+
+describe('legacy conditional evidence', () => {
+  it.each(['rag', 'dossier'] as const)('labels an unclassified listening result as KP-only in %s', async workflow => {
+    const art = makeArt()
+    const fact = art.facts.get('listenResult')!
+    harness.chunks = [chunk(art, 'listenResult', 0.01)]
+    const knowledge = await assembleTurnKnowledge({
+      ...baseInput(art), workflow, playerText: '我做聆听检定，确认木门摩擦声的来处。',
+    })
+    const result = await vi.mocked(buildSupplement).mock.results.at(-1)!.value
+    expect(result.blocks).toEqual([expect.objectContaining({
+      id: 'chunk-listenResult', kpOnly: true,
+      source: expect.objectContaining({ start: fact.start, end: fact.end, visibility: 'kp_only' }),
+    })])
+    expect(knowledge.wireInjectionText).toContain('仅限 KP')
+    expect(knowledge.wireInjectionText).toContain(TEXTS.listenResult)
   })
 })
 

@@ -376,6 +376,29 @@ describe('validation strips blocked model calls before execution', () => {
   })
 })
 
+describe('stationary action authorization after a cancellation', () => {
+  it.each(['站原地', '站原处', '站在原处'])('keeps the world unchanged when the player only says %s', async (action) => {
+    const world = makeWorld()
+    const before = structuredClone(world)
+    const { state, calls } = await runGraph({
+      userText: `我取消攻击，不要挥拳，只${action}`,
+      responder: () => ({ content: DEFAULT_RESPONSE, toolCalls: [
+        { id: 'cancelled-check', name: 'skill_check', arguments: '{"skillName":"格斗","characterId":"actor"}' },
+        { id: 'unrelated-clue', name: 'grant_clue', arguments: '{"description":"门后有一份新记录。"}' },
+        { id: 'unrelated-scene', name: 'transition_scene', arguments: '{"sceneName":"后院"}' },
+      ] }),
+    })
+    const executed = executeCalls(state.toolCalls, world)
+    expect(calls.map(call => call.phase)).toEqual(['generate'])
+    expect(state.requiredTools).toEqual([])
+    expect(state.validationResult).toBe('valid')
+    expect(executed.toolResults).toEqual([])
+    expect(executed.displayMessages).toEqual([])
+    expect(world).toEqual(before)
+    expect(calls[0].system).toContain('本轮不调用工具')
+  })
+})
+
 describe('retained actions keep allowed tools while stripping blocked ones', () => {
   it('strips blocked skill_check and executes allowed grant_clue after a local cancellation', async () => {
     const world = makeWorld()
