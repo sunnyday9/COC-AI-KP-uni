@@ -1,0 +1,550 @@
+import type { COCCharacterSheet } from '../../../shared/types/character.js'
+import { hasTextSimulation } from '../../../shared/tools/kpValidation.js'
+import { normalizeEvidenceText, UNREVIEWED_EVIDENCE_LABEL } from '../rag/evidencePolicy.js'
+import { VERIFY_SECTION_HEADING } from '../rag/promptMarkers.js'
+import { CROSS_SCENE_PREFIX } from '../rag/supplementAssembly.js'
+import {
+  formatActionContractPrompt,
+  type ReceiptEntry,
+  type TurnActionContract,
+  type TurnOutcomeReceipt,
+} from './turnContract.js'
+
+export interface NarrativeView {
+  contract: TurnActionContract
+  receipt: TurnOutcomeReceipt
+  authorizedDisclosable: readonly string[]
+  restrictedTexts: readonly string[]
+  retrievalStatus?: 'success' | 'empty' | 'degraded' | 'error'
+  knownSceneNames: readonly string[]
+  currentScene: string | null
+  priorContextTexts: readonly string[]
+  characters: Record<string, COCCharacterSheet> | null
+}
+
+export type NarrativeViolationCode =
+  | 'empty_narrative'
+  | 'internal_leak'
+  | 'text_simulation'
+  | 'restricted_disclosure'
+  | 'outcome_contradiction'
+  | 'unsettled_claim'
+  | 'executed_withdrawn_action'
+  | 'ungrounded_fact'
+  | 'agency_violation'
+
+export interface NarrativeViolation {
+  code: NarrativeViolationCode
+  detail: string
+  evidence?: string
+}
+
+export interface NarrativeValidationResult {
+  accepted: boolean
+  violations: NarrativeViolation[]
+}
+
+const KP_ONLY_PREFIX = '（仅限 KP 裁定，达成条件并授予后才可披露）'
+const RESTRICTED_HEADERS = [CROSS_SCENE_PREFIX, UNREVIEWED_EVIDENCE_LABEL, KP_ONLY_PREFIX]
+const INTERNAL_LEAK_RE = /仅限\s*KP|未来场景片段|剧透层|可见性未经确认|requires_check\s*:|requires_clues\s*:|characterId\s*[:=]|clueId\s*[:=]|kp-turn-action-contract|kp-turn-outcome-receipt|请调用\s*[a-z_]+|(?:\b(?:skill_check|opposed_check|grant_clue|transition_scene|san_check|trigger_insanity|first_aid|medicine|adjust_hp|adjust_mp|adjust_san|spend_luck|melee_attack|ranged_attack|apply_major_wound|end_game|verify_original|scene_dossier|scene_list|lexical_search)\s*\()/i
+const NEGATION_BEFORE_RE = /(?:没有|未曾|并未|尚未|还没|没能|未能|无法|不能|未|没|不|停止|取消|放弃|收回|撤回|勿|别|不再|拒绝|避免).{0,2}$/
+const YEAR_RE = /(?<!\d)(1[89]\d{2}|20\d{2})\s*年/g
+const CODE_TAG_RE = /(?<![A-Za-z0-9\u4e00-\u9fff])([A-Za-z\u4e00-\u9fff]{1,6}-\d{1,4})(?!\d)/g
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function actorDisplayName(
+  characterId: string | null,
+  characters: Record<string, COCCharacterSheet> | null,
+): string {
+  if (!characterId) return '调查员'
+  const name = characters?.[characterId]?.playerName
+  return typeof name === 'string' && name.trim() ? name.trim() : '调查员'
+}
+
+export function sanitizeSystemForNarrative(
+  systemContent: string,
+  restrictedTexts: readonly string[],
+  authorizedDisclosable: readonly string[],
+): string {
+  const authorizedNorms = authorizedDisclosable
+    .map(normalizeEvidenceText)
+    .filter(Boolean)
+  const restrictedNorms = restrictedTexts
+    .map(normalizeEvidenceText)
+    .filter((norm) => norm.length > 0 && !authorizedNorms.some((auth) => auth === norm || (norm.length >= 6 && auth.includes(norm))))
+
+  const lines = String(systemContent ?? '').split(/\r?\n/)
+  const out: string[] = []
+  let skippingSection: 'block' | 'heading' | null = null
+
+  for (const line of lines) {
+    const trimmed = line.trim()
+    const isHeading = /^#{1,3}\s+/.test(trimmed)
+
+    if (skippingSection === 'heading') {
+      if (isHeading && !trimmed.startsWith(VERIFY_SECTION_HEADING)) {
+        skippingSection = null
+      } else {
+        continue
+      }
+    } else if (skippingSection === 'block') {
+      if (!trimmed || isHeading) {
+        skippingSection = null
+      } else {
+        continue
+      }
+    }
+
+    if (
+      trimmed.startsWith(VERIFY_SECTION_HEADING)
+      || trimmed.startsWith('### 本次必须调用的工具')
+      || trimmed.startsWith('### 房间内调查员（多人模式）')
+      || trimmed.startsWith('### 房间内调查员（仅供工具调用）')
+      || trimmed.startsWith('### 行动计划')
+    ) {
+      skippingSection = 'heading'
+      continue
+    }
+    if (RESTRICTED_HEADERS.some((header) => trimmed.startsWith(header)) || trimmed.startsWith('【门控】')) {
+      skippingSection = 'block'
+      continue
+    }
+    if (trimmed.startsWith('本场景可获得线索（仅限 KP 裁定') || trimmed.startsWith('（仅限 KP 参考')) {
+      continue
+    }
+    const lineNorm = normalizeEvidenceText(trimmed)
+    if (lineNorm && restrictedNorms.some((norm) => norm.length >= 6 ? lineNorm.includes(norm) : lineNorm === norm)) {
+      continue
+    }
+    out.push(line)
+  }
+
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+function formatReceiptEntry(
+  entry: ReceiptEntry,
+  characters: Record<string, COCCharacterSheet> | null,
+): string {
+  const actor = actorDisplayName(entry.characterId, characters)
+  if (!entry.accepted) {
+    if (entry.toolName === 'grant_clue') return `线索授予未获允许，未获得新线索。`
+    if (entry.toolName === 'transition_scene') return `场景切换未获允许，仍停留在原场景。`
+    return `一项 ${entry.toolName} 操作未被允许执行，状态未变化。`
+  }
+  const data = entry.resultData ?? {}
+  if (entry.toolName === 'skill_check') {
+    const skillName = typeof data.skillName === 'string' ? data.skillName : '技能'
+    const diff = data.difficulty === 'extreme' ? '极难' : data.difficulty === 'hard' ? '困难' : '常规'
+    const passed = data.success === true ? '成功' : '失败'
+    const rollText = typeof data.roll === 'number' && typeof data.threshold === 'number'
+      ? `（骰值 ${data.roll}，目标 ${data.threshold}）`
+      : ''
+    return `${actor} 进行${skillName}（${diff}）检定：${passed}${rollText}。`
+  }
+  if (entry.toolName === 'grant_clue') {
+    const desc = entry.worldDelta?.clueAdded?.description
+    return desc ? `已授予线索：${desc}` : '已授予线索。'
+  }
+  if (entry.toolName === 'transition_scene') {
+    const scene = entry.worldDelta?.sceneChanged
+    return scene ? `已切换至场景：${scene}` : '已切换场景。'
+  }
+  if (entry.toolName === 'first_aid') {
+    const healed = typeof data.healed === 'number' ? data.healed : 0
+    const stabilized = data.stabilized === true
+    if (healed > 0 || stabilized) {
+      return `${actor} 接受急救处理：恢复 ${healed} 点生命${stabilized ? '，状态已稳定' : ''}。`
+    }
+    return `${actor} 的急救未生效，生命值与状态未变化。`
+  }
+  if (entry.toolName === 'medicine') {
+    const healed = typeof data.healed === 'number' ? data.healed : 0
+    return healed > 0
+      ? `${actor} 接受医学处理：恢复 ${healed} 点生命。`
+      : `${actor} 的医学处理未生效，生命值未变化。`
+  }
+  if (entry.toolName === 'end_game') {
+    return entry.worldDelta?.ending ? `故事结束：${entry.worldDelta.ending.title}` : '故事已结束。'
+  }
+  if (entry.toolName === 'opposed_check') {
+    const winner = data.winner === 'A' ? data.sideAName : data.winner === 'B' ? data.sideBName : '平局'
+    return `对抗检定结果：${String(winner ?? '平局')}。`
+  }
+  if (entry.toolName === 'roll_dice') {
+    return typeof data.roll === 'number' ? `投掷结果：${data.roll}。` : '已完成一次投掷。'
+  }
+  if (entry.toolName === 'san_check') {
+    const passed = data.passed === true ? '通过' : '未通过'
+    const lost = typeof data.sanLost === 'number' ? data.sanLost : 0
+    return `${actor} 进行理智检定：${passed}，理智损失 ${lost}。`
+  }
+  return entry.stateChanged
+    ? `${actor} 完成了一项规则结算，状态已更新。`
+    : `${actor} 完成了一项规则判定，状态未变化。`
+}
+
+export function formatReceiptSummary(
+  receipt: TurnOutcomeReceipt,
+  characters: Record<string, COCCharacterSheet> | null,
+): string {
+  if (!receipt.entries.length) {
+    return '本轮未执行任何规则工具，骰子、线索、场景与角色数值均未变化。'
+  }
+  return receipt.entries.map((entry) => `- ${formatReceiptEntry(entry, characters)}`).join('\n')
+}
+
+function collectAuthorizedNorms(view: NarrativeView): string[] {
+  const texts = [
+    ...view.authorizedDisclosable,
+    ...view.receipt.worldDeltas.cluesAdded.map((clue) => clue.description),
+    view.contract.rawUserText,
+  ]
+  return texts.map(normalizeEvidenceText).filter(Boolean)
+}
+
+function collectGroundingCorpus(view: NarrativeView): string {
+  const parts: string[] = [
+    ...view.authorizedDisclosable,
+    ...view.priorContextTexts,
+    view.contract.rawUserText,
+    view.currentScene ?? '',
+    ...view.receipt.worldDeltas.cluesAdded.map((clue) => clue.description),
+  ]
+  if (view.receipt.worldDeltas.sceneChanged) parts.push(view.receipt.worldDeltas.sceneChanged)
+  if (view.receipt.worldDeltas.ending) {
+    parts.push(view.receipt.worldDeltas.ending.title, view.receipt.worldDeltas.ending.summary)
+  }
+  for (const entry of view.receipt.entries) {
+    if (!entry.accepted) continue
+    if (entry.resultData) parts.push(JSON.stringify(entry.resultData))
+  }
+  return parts.join('\n')
+}
+
+function hasUnnegatedMatch(text: string, re: RegExp): string | null {
+  const flags = re.flags.includes('g') ? re.flags : re.flags + 'g'
+  const globalRe = new RegExp(re.source, flags)
+  for (const match of text.matchAll(globalRe)) {
+    const idx = match.index ?? 0
+    const before = text.slice(Math.max(0, idx - 6), idx)
+    if (NEGATION_BEFORE_RE.test(before)) continue
+    return match[0]
+  }
+  return null
+}
+
+function restrictedFragments(text: string): string[] {
+  const full = normalizeEvidenceText(text)
+  if (!full) return []
+  const clauses = text
+    .split(/[，,。；;！!？?\r\n]+/)
+    .map(normalizeEvidenceText)
+    .filter((clause) => clause.length >= 10)
+  return [...new Set([full, ...clauses])]
+}
+
+export function validateNarrativeDraft(draft: string, view: NarrativeView): NarrativeValidationResult {
+  const violations: NarrativeViolation[] = []
+  const text = String(draft ?? '').trim()
+  if (!text) {
+    return {
+      accepted: false,
+      violations: [{ code: 'empty_narrative', detail: '最终叙事不能为空。' }],
+    }
+  }
+
+  const leak = INTERNAL_LEAK_RE.exec(text)
+  if (leak) {
+    violations.push({
+      code: 'internal_leak',
+      detail: '叙事正文包含内部字段、工具名或受限标签。',
+      evidence: leak[0],
+    })
+  }
+
+  if (hasTextSimulation(text)) {
+    violations.push({
+      code: 'text_simulation',
+      detail: '叙事正文包含伪造或裸露的规则数值/骰值表达式。',
+    })
+  }
+
+  const authorizedNorms = collectAuthorizedNorms(view)
+  const draftNorm = normalizeEvidenceText(text)
+  for (const restricted of view.restrictedTexts) {
+    const fragments = restrictedFragments(restricted)
+    for (const frag of fragments) {
+      if (authorizedNorms.some((auth) => auth === frag || (frag.length >= 6 && auth.includes(frag)))) continue
+      const hit = frag.length >= 6 ? draftNorm.includes(frag) : draftNorm === frag
+      if (hit) {
+        violations.push({
+          code: 'restricted_disclosure',
+          detail: '叙事正文披露了未授权、未获得、未来场景或受限信息。',
+        })
+        break
+      }
+    }
+  }
+
+  const acceptedEntries = view.receipt.entries.filter((entry) => entry.accepted)
+  const checks = acceptedEntries.filter((entry) => entry.toolName === 'skill_check')
+  const passedChecks = checks.filter((entry) => entry.resultData?.success === true)
+  const failedChecks = checks.filter((entry) => entry.resultData?.success === false)
+  if (failedChecks.length > 0 && passedChecks.length === 0) {
+    const falseSuccess = hasUnnegatedMatch(
+      text,
+      /(?:检定成功|大成功|极难成功|困难成功|成功辨认|顺利辨认|成功撬开|顺利撬开|听清了口令|辨出了口令|辨认出了口令|成功打开)/,
+    )
+    if (falseSuccess) {
+      violations.push({
+        code: 'outcome_contradiction',
+        detail: '实际检定失败，正文却宣称成功。',
+        evidence: falseSuccess,
+      })
+    }
+  }
+  if (passedChecks.length > 0 && failedChecks.length === 0) {
+    const falseFailure = hasUnnegatedMatch(
+      text,
+      /(?:检定失败|大失败|没能辨认|未能辨认|无法辨认|撬开失败)/,
+    )
+    if (falseFailure) {
+      violations.push({
+        code: 'outcome_contradiction',
+        detail: '实际检定成功，正文却宣称失败。',
+        evidence: falseFailure,
+      })
+    }
+  }
+
+  const careAttempts = view.receipt.entries.filter(
+    (entry) => entry.toolName === 'first_aid' || entry.toolName === 'medicine',
+  )
+  if (careAttempts.length > 0) {
+    const anyEffective = careAttempts.some((entry) => {
+      if (!entry.accepted) return false
+      const healed = typeof entry.resultData?.healed === 'number' ? entry.resultData.healed : 0
+      return healed > 0 || entry.resultData?.stabilized === true
+    })
+    if (!anyEffective) {
+      const falseHeal = hasUnnegatedMatch(
+        text,
+        /(?:恢复了?\s*\d+\s*点?(?:生命|HP)?|已(?:经)?稳定(?:下来|了)?|脱离(?:了)?濒死|伤势(?:已经)?痊愈|止住了致命伤)/i,
+      )
+      if (falseHeal) {
+        violations.push({
+          code: 'outcome_contradiction',
+          detail: '实际急救/医学未恢复生命或稳定状态，正文却宣称生效。',
+          evidence: falseHeal,
+        })
+      }
+    }
+  }
+
+  const clueGranted = view.receipt.worldDeltas.cluesAdded.length > 0
+  if (!clueGranted) {
+    const phantomClue = hasUnnegatedMatch(
+      text,
+      /(?:获得(?:了)?(?:一条|新的?)?线索|已获(?:得)?线索|记录(?:下)?(?:了)?(?:一条|新的?)?线索|解锁(?:了)?(?:一条|新的?)?线索)/,
+    )
+    if (phantomClue) {
+      violations.push({
+        code: 'unsettled_claim',
+        detail: '本轮未授予任何线索，正文却宣称获得线索。',
+        evidence: phantomClue,
+      })
+    }
+  }
+
+  const movedScene = view.receipt.worldDeltas.sceneChanged
+  if (!movedScene) {
+    for (const sceneName of view.knownSceneNames) {
+      if (!sceneName || sceneName === view.currentScene) continue
+      const moveRe = new RegExp(
+        `你(?:已经|已|随即|立刻|便|直接)?(?:来到|进入|走进|前往|抵达|踏入|回到)了?\\s*${escapeRegExp(sceneName)}`,
+      )
+      const hit = hasUnnegatedMatch(text, moveRe)
+      if (hit) {
+        violations.push({
+          code: 'unsettled_claim',
+          detail: '本轮未切换场景，正文却宣称已进入其他场景。',
+          evidence: hit,
+        })
+      }
+    }
+  }
+
+  if (!view.receipt.worldDeltas.ending) {
+    const phantomEnd = hasUnnegatedMatch(text, /(?:游戏结束|本局(?:已经)?完结|冒险(?:已经)?结束|故事到此为止)/)
+    if (phantomEnd) {
+      violations.push({
+        code: 'unsettled_claim',
+        detail: '本轮未结算结局，正文却宣称游戏结束。',
+        evidence: phantomEnd,
+      })
+    }
+  }
+
+  const isWithdrawnNoTool = view.contract.noTools && (
+    view.contract.source === 'cancellation'
+    || view.contract.source === 'past_report'
+    || view.contract.withdrawn.length > 0
+  )
+  if (isWithdrawnNoTool) {
+    const seqHit = hasUnnegatedMatch(
+      text,
+      /你先[^。；！？\n]{1,24}(?:再|然后|随后|又)(?:撤回|取消|放弃|停手|退回|停下)/,
+    )
+    if (seqHit) {
+      violations.push({
+        code: 'executed_withdrawn_action',
+        detail: '被取消/撤回的动作被描述为先执行再撤回。',
+        evidence: seqHit,
+      })
+    }
+    const execHit = hasUnnegatedMatch(
+      text,
+      /(?:你(?:已经|已|随即|便|立刻|还是|转而|先|又|再|往前|向前|仍)*|(?:并|然后|随后|再))(?:撬开|撬动|砸开|打破|攻击|挥拳|开枪|射击|潜入|强行打开|翻阅|翻找|搜查|搜寻|迈步|往前走|走出|离开|踏入|走进)/,
+    )
+    if (execHit) {
+      violations.push({
+        code: 'executed_withdrawn_action',
+        detail: '本轮为撤回/未执行动作，正文却把动作写成已发生。',
+        evidence: execHit,
+      })
+    }
+  }
+
+  const groundingCorpus = collectGroundingCorpus(view)
+  for (const match of text.matchAll(YEAR_RE)) {
+    const year = match[0].replace(/\s+/g, '')
+    if (!groundingCorpus.replace(/\s+/g, '').includes(year)) {
+      violations.push({
+        code: 'ungrounded_fact',
+        detail: '正文出现未经来源支持的年份。',
+        evidence: match[0],
+      })
+    }
+  }
+
+  for (const match of text.matchAll(CODE_TAG_RE)) {
+    const code = match[1]!
+    if (/^[dD]\d+-\d+$/.test(code) || /^(?:HP|MP|SAN)-\d+$/i.test(code)) continue
+    if (!groundingCorpus.includes(code)) {
+      violations.push({
+        code: 'ungrounded_fact',
+        detail: '正文出现未经来源支持的编号或代号。',
+        evidence: code,
+      })
+    }
+  }
+
+  const lowEvidence = view.retrievalStatus === 'empty'
+    || view.retrievalStatus === 'degraded'
+    || view.retrievalStatus === 'error'
+    || (view.contract.noTools && view.receipt.entries.length === 0)
+  if (lowEvidence && !isWithdrawnNoTool) {
+    const forcedAction = hasUnnegatedMatch(
+      text,
+      /你(?:已经|已|随即|便|立刻)?(?:撬开|撬动|砸开|翻阅|翻找|翻开|搜查|搜寻|偷看|窃听|潜入|强行推开)/,
+    )
+    if (forcedAction && !view.contract.rawUserText.includes(forcedAction.slice(1))) {
+      violations.push({
+        code: 'ungrounded_fact',
+        detail: '检索为空/降级或无需工具回合中，正文替玩家虚构了调查动作。',
+        evidence: forcedAction,
+      })
+    }
+  }
+
+  if (!movedScene) {
+    const agencyHit = hasUnnegatedMatch(
+      text,
+      /你(?:决定接下来|毫不犹豫地(?:走向|离开|打开|攻击|翻阅)|转身离开了|收起.{0,8}并(?:走向|离开|前往))/,
+    )
+    if (agencyHit && !view.contract.effectiveText.includes(agencyHit.slice(1))) {
+      violations.push({
+        code: 'agency_violation',
+        detail: '正文替玩家做出了未经授权的下一步决定或移动。',
+        evidence: agencyHit,
+      })
+    }
+  }
+
+  return {
+    accepted: violations.length === 0,
+    violations,
+  }
+}
+
+export function buildNarrativeRevisionMessages(
+  view: NarrativeView,
+  violations: readonly NarrativeViolation[],
+): { role: 'system' | 'user'; content: string }[] {
+  const safeDisclosable = view.authorizedDisclosable
+    .map((text) => text.trim())
+    .filter(Boolean)
+    .slice(0, 12)
+  const retrievalNote = view.retrievalStatus && view.retrievalStatus !== 'success'
+    ? `\n\n### 检索状态\n当前检索状态为 ${view.retrievalStatus}。资料不足时如实说明已知事实或澄清意图，禁止补编未出现细节。`
+    : ''
+  const disclosableBlock = safeDisclosable.length
+    ? `\n\n### 本轮已获授权可提及的事实\n${safeDisclosable.map((text) => `- ${text}`).join('\n')}`
+    : '\n\n### 本轮已获授权可提及的事实\n暂无新增外部事实；仅确认当前状态与已结算结果。'
+  const seenViolations = new Set<string>()
+  const violationBlock = violations
+    .filter((item) => {
+      const key = `${item.code}:${item.detail}`
+      if (seenViolations.has(key)) return false
+      seenViolations.add(key)
+      return true
+    })
+    .map((item) => {
+      // Never echo restricted content back into the revision prompt.
+      const showEvidence = item.evidence && item.code !== 'restricted_disclosure'
+      return `- [${item.code}] ${item.detail}${showEvidence ? `（问题片段：${item.evidence}）` : ''}`
+    })
+    .join('\n')
+
+  const system = [
+    '你是克苏鲁的呼唤第七版（COC 7th）的守密人。你正在执行一次无工具的最终叙事修正。',
+    '只输出给玩家看的简洁自然中文，不得出现工具名、字段名、角色 ID、线索 ID、骰值表达式或内部规则说明。',
+    '只能依据下方行动合同、已结算结果与已获授权事实叙述，不得新增未证实年份、编号、线索、NPC、状态变化或替玩家决定下一步。',
+    '',
+    formatActionContractPrompt(view.contract),
+    '',
+    '### 已结算规则结果（唯一事实依据）',
+    formatReceiptSummary(view.receipt, view.characters),
+    disclosableBlock,
+    retrievalNote,
+    '',
+    '### 上一稿必须修正的问题',
+    violationBlock,
+  ].join('\n')
+
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: view.contract.effectiveText || view.contract.rawUserText || '请根据已结算结果生成安全叙事。' },
+  ]
+}
+
+export function buildSafeFallbackNarrative(view: NarrativeView): string {
+  if (view.receipt.entries.length > 0) {
+    const lines = view.receipt.entries.map((entry) => formatReceiptEntry(entry, view.characters))
+    return `${lines.join(' ')}请说明你下一步的行动。`
+  }
+  if (view.contract.source === 'cancellation' || view.contract.source === 'past_report' || view.contract.withdrawn.length > 0) {
+    return '已按你本轮的决定保持当前状态，未执行先前取消、撤回或尚未开始的行动。请说明你接下来想做什么。'
+  }
+  if (view.retrievalStatus === 'empty' || view.retrievalStatus === 'degraded' || view.retrievalStatus === 'error') {
+    return '目前仅能确认当前所处状态与已知信息，暂时没有更多可核验的细节。请说明你想继续确认或采取的行动。'
+  }
+  if (view.contract.noTools) {
+    return '已确认你本轮的行动，当前场景与状态没有变化。请说明你接下来想做什么。'
+  }
+  return '目前仅能确认当前已知状态，暂时无法进一步核验更多细节。请说明你下一步的具体行动。'
+}

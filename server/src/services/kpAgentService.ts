@@ -127,6 +127,37 @@ export function buildInvokeLLM(
   }
 }
 
+/**
+ * Tool-free narrative-only invocation used for the single bounded revision pass
+ * after a settled turn receipt fails final acceptance. Physically omits `tools`
+ * and disables streaming so no dice roll, state mutation, or raw chunk can escape.
+ */
+export function buildInvokeNarrative(
+  userId: number,
+  ai: ReturnType<typeof getAiConfig>,
+  opts: { execution?: KeeperExecution; sessionKey?: string } = {},
+): (msgs: KpMessage[]) => Promise<string> {
+  return async (msgs: KpMessage[]) => {
+    const { chatForAgent } = await import('./aiService.js')
+    const call = (signal?: AbortSignal) => chatForAgent(userId, {
+      messages: msgs,
+      temperature: ai.temperature,
+      maxTokens: ai.maxTokens,
+      stream: false,
+      ...(opts.sessionKey ? { sessionKey: opts.sessionKey } : {}),
+      ...(opts.execution ? { keeperSettings: opts.execution.ai, signal } : {}),
+    })
+    const result = opts.execution
+      ? await requestKeeper(opts.execution, call).catch((error: unknown) => {
+        opts.execution?.signal.throwIfAborted()
+        if (error instanceof KeeperPressureError) throw error
+        throw new Error('Keeper provider request failed')
+      })
+      : await call()
+    return result?.content ?? ''
+  }
+}
+
 /* ═══════════════════ Graph instance cache (perf) ═══════════════════ */
 
 type KpGraph = ReturnType<typeof import('../agent/kpGraph.js').createKPGraph>
