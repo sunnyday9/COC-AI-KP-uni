@@ -414,6 +414,11 @@ describe('stationary action authorization after a cancellation', () => {
     '我取消攻击，不需要包扎',
     '我取消攻击，没必要包扎',
     '我取消攻击，无需包扎',
+    '我取消攻击，看他包扎伤口',
+    '我取消攻击，他正在施法',
+    '我取消攻击，他往走廊走',
+    '我取消攻击，他朝我走来',
+    '我取消攻击，推开他',
   ])('keeps the world unchanged when the player says %s', async (userText) => {
     const world = makeWorld()
     const before = structuredClone(world)
@@ -451,6 +456,8 @@ describe('stationary action authorization after a cancellation', () => {
     { userText: '我取消攻击，打开抽屉', call: { id: 'open', name: 'grant_clue', arguments: '{"description":"抽屉里的纸条"}' }, tool: 'grant_clue' },
     { userText: '我取消攻击，潜行过去', call: { id: 'stealth', name: 'skill_check', arguments: '{"skillName":"潜行","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
     { userText: '我取消攻击，躲到桌子后面', call: { id: 'hide', name: 'skill_check', arguments: '{"skillName":"潜行","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
+    { userText: '我取消攻击，躲起来', call: { id: 'hide2', name: 'skill_check', arguments: '{"skillName":"潜行","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
+    { userText: '我取消攻击，藏起来', call: { id: 'hide3', name: 'skill_check', arguments: '{"skillName":"潜行","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
   ])('keeps revised authorized tools on non-stationary phrasing $userText', async ({ userText, call, tool }) => {
     const { state } = await runGraph({
       userText,
