@@ -126,6 +126,8 @@ export interface KpTurnDeps {
   mutatorFactory: (characterId: string | null) => TurnCharacterMutators
   /** Authorized investigator IDs for this turn, when restricted by the caller. */
   allowedCharacterIds?: Set<string>
+  /** Optional map from merged-turn speaker header (e.g. account username) to bound characterId; null marks ambiguity. */
+  speakerCharacterIds?: Record<string, string | null>
   /** wire 采样元数据（T1，spec #36「唯一新缝」）：提供且回合完整完成（图未中断、
    *  产生了最终叙事）时，把完整 wire 消息序列落库（见 wireSampleService）。 */
   sampling?: KpWireSamplingMeta
@@ -466,6 +468,7 @@ export async function runKpTurn(
     characters: turn.characters,
     activeCharacterId: turn.activeCharacterId,
     allowedCharacterIds: turn.allowedCharacterIds,
+    speakerCharacterIds: turn.speakerCharacterIds,
   })
   const actionContractPrompt = formatActionContractPrompt(actionContract)
   const snapshotClues = () => [

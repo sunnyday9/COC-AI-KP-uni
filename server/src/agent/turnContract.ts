@@ -155,22 +155,27 @@ export function hashTurnState(snapshot: TurnStateSnapshot): string {
   return crypto.createHash('sha256').update(payload).digest('hex')
 }
 
-function resolveSpeakerCharacterId(
-  speaker: string | undefined,
-  actors: readonly TurnActorRef[],
-  fallbackId: string | null,
-): string | null {
-  if (!speaker) return fallbackId
-  const matches = actors.filter((actor) => actor.displayName === speaker)
-  return matches.length === 1 ? matches[0]!.characterId : null
-}
-
 export interface BuildTurnActionContractInput {
   turnId: string
   userText: string
   characters: Record<string, COCCharacterSheet> | null
   activeCharacterId: string | null
   allowedCharacterIds?: ReadonlySet<string>
+  speakerCharacterIds?: Readonly<Record<string, string | null>>
+}
+
+function resolveSpeakerCharacterId(
+  speaker: string | undefined,
+  actors: readonly TurnActorRef[],
+  fallbackId: string | null,
+  speakerCharacterIds?: Readonly<Record<string, string | null>>,
+): string | null {
+  if (!speaker) return fallbackId
+  if (speakerCharacterIds && Object.hasOwn(speakerCharacterIds, speaker)) {
+    return speakerCharacterIds[speaker] ?? null
+  }
+  const matches = actors.filter((actor) => actor.displayName === speaker)
+  return matches.length === 1 ? matches[0]!.characterId : null
 }
 
 export function buildTurnActionContract(input: BuildTurnActionContractInput): TurnActionContract {
@@ -194,14 +199,14 @@ export function buildTurnActionContract(input: BuildTurnActionContractInput): Tu
     source: details.source,
     ...(details.intent ? { intent: details.intent } : {}),
     ...(entry.expectedTools ? { expectedTools: entry.expectedTools } : {}),
-    characterId: resolveSpeakerCharacterId(entry.speaker, actors, input.activeCharacterId),
+    characterId: resolveSpeakerCharacterId(entry.speaker, actors, input.activeCharacterId, input.speakerCharacterIds),
     state: 'authorized',
   }))
   const withdrawn: ContractActionItem[] = details.withdrawnEntries.map((entry, index) => ({
     id: `withdrawn_${index + 1}`,
     label: entry.text,
     source: details.source === 'none' ? 'cancellation' : details.source,
-    characterId: resolveSpeakerCharacterId(entry.speaker, actors, input.activeCharacterId),
+    characterId: resolveSpeakerCharacterId(entry.speaker, actors, input.activeCharacterId, input.speakerCharacterIds),
     state: 'withdrawn',
   }))
   const pending: ContractActionItem[] = details.noTools
@@ -262,11 +267,28 @@ export function updateContractWithReceipts(
       characterId: entry.characterId,
       state: 'settled',
     }))
-  const acceptedEntries = entries.filter((entry) => entry.accepted)
+  const remaining = entries.filter((entry) => entry.accepted)
+  const resolvedIds = new Set<string>()
+  const consumeFor = (item: ContractActionItem): void => {
+    const idx = remaining.findIndex((entry) => isActionResolvedByEntry(item, entry))
+    if (idx >= 0) {
+      remaining.splice(idx, 1)
+      resolvedIds.add(item.id)
+    }
+  }
+  if (!contract.noTools) {
+    // Match items with explicit expectedTools first so generic clauses cannot steal a targeted receipt.
+    for (const item of contract.authorized) {
+      if (item.expectedTools && item.expectedTools.length > 0) consumeFor(item)
+    }
+    for (const item of contract.authorized) {
+      if (!resolvedIds.has(item.id) && (!item.expectedTools || item.expectedTools.length === 0)) consumeFor(item)
+    }
+  }
   const pending: ContractActionItem[] = contract.noTools
     ? []
     : contract.authorized
-        .filter((item) => !acceptedEntries.some((entry) => isActionResolvedByEntry(item, entry)))
+        .filter((item) => !resolvedIds.has(item.id))
         .map((item) => ({ ...item, state: 'pending' }))
   return { ...contract, pending, executed, settled }
 }

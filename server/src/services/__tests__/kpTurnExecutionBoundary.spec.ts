@@ -738,4 +738,84 @@ describe('KP turn execution and narrative delivery boundary', () => {
     expect(h2).not.toBe(h1)
     expect(h3).not.toBe(h1)
   })
+
+  it('closes round-2 re-review probes: ASCII prose, 6-gram partial leak, withdrawn open/use, 1-to-1 pending, username headers, long CJK code prefix', () => {
+    const emptyReceiptFor = (contract: ReturnType<typeof buildTurnActionContract>) => ({
+      schemaVersion: TURN_OUTCOME_RECEIPT_VERSION,
+      contractVersion: TURN_ACTION_CONTRACT_VERSION,
+      turnId: contract.turnId, actorIds: [], activeCharacterId: null,
+      beforeStateHash: 'a', afterStateHash: 'a', entries: [], successfulChecks: [],
+      worldDeltas: { cluesAdded: [] },
+      actionContract: contract,
+    })
+
+    const asciiContract = buildTurnActionContract({ turnId: 't_ascii', userText: '我查看桌面。', characters: null, activeCharacterId: null })
+    const asciiView = {
+      contract: asciiContract,
+      receipt: emptyReceiptFor(asciiContract),
+      authorizedDisclosable: ['use the key'],
+      restrictedTexts: ['key', '起雾后先切断西侧风速计。'],
+      knownSceneNames: [], currentScene: '门厅', priorContextTexts: [], characters: null,
+    }
+    expect(validateNarrativeDraft('You found the key.', { ...asciiView, authorizedDisclosable: [] }).accepted).toBe(false)
+    expect(validateNarrativeDraft('你摸到了 key。', asciiView).accepted).toBe(true)
+    expect(sanitizeSystemForNarrative('Intro.\nYou found the key.\nSafe.', ['key'], [])).not.toContain('key')
+    expect(validateNarrativeDraft('你听清了口令：先切断西侧风速计。', asciiView).accepted).toBe(false)
+
+    const cancelUseReplace = buildTurnActionContract({ turnId: 't_cu', userText: '我不使用钥匙，我改成打开柜门。', characters: null, activeCharacterId: null })
+    expect(validateNarrativeDraft('你使用了钥匙，然后打开了柜门。', {
+      contract: cancelUseReplace, receipt: emptyReceiptFor(cancelUseReplace),
+      authorizedDisclosable: [], restrictedTexts: [], knownSceneNames: [], currentScene: '档案室', priorContextTexts: [], characters: null,
+    }).accepted).toBe(false)
+
+    const cancelOpen = buildTurnActionContract({ turnId: 't_co', userText: '我取消打开柜门。', characters: null, activeCharacterId: null })
+    expect(validateNarrativeDraft('你打开了柜门。', {
+      contract: cancelOpen, receipt: emptyReceiptFor(cancelOpen),
+      authorizedDisclosable: [], restrictedTexts: [], knownSceneNames: [], currentScene: '档案室', priorContextTexts: [], characters: null,
+    }).accepted).toBe(false)
+
+    const cancelUse = buildTurnActionContract({ turnId: 't_cuse', userText: '我取消使用手电。', characters: null, activeCharacterId: null })
+    expect(validateNarrativeDraft('你使用了手电。', {
+      contract: cancelUse, receipt: emptyReceiptFor(cancelUse),
+      authorizedDisclosable: [], restrictedTexts: [], knownSceneNames: [], currentScene: '档案室', priorContextTexts: [], characters: null,
+    }).accepted).toBe(false)
+
+    const benignCheck = buildTurnActionContract({ turnId: 't_bc', userText: '我不搜查房间，我改成使用手电。', characters: null, activeCharacterId: null })
+    expect(validateNarrativeDraft('你打开手电，检查了一下电池。', {
+      contract: benignCheck, receipt: emptyReceiptFor(benignCheck),
+      authorizedDisclosable: [], restrictedTexts: [], knownSceneNames: [], currentScene: '档案室', priorContextTexts: [], characters: null,
+    }).accepted).toBe(true)
+
+    const twoSteps = buildTurnActionContract({
+      turnId: 't_two', userText: '【程栩】先做聆听检定，再急救自己。',
+      characters: { a: makeSheet('程栩') }, activeCharacterId: 'a', allowedCharacterIds: new Set(['a']),
+    })
+    const onlyCare = updateContractWithReceipts(twoSteps, [{
+      seq: 1, toolCallId: 'tc_fa', toolName: 'first_aid', characterId: 'a',
+      rawArguments: '{}', accepted: true, resultSummary: '{}', stateChanged: true,
+    }])
+    expect(onlyCare.pending.map((item) => item.label)).toEqual(['先做聆听检定'])
+
+    const combinedClause = buildTurnActionContract({
+      turnId: 't_comb', userText: '先聆听再急救自己。', characters: null, activeCharacterId: null,
+    })
+    expect(combinedClause.authorized[0]?.expectedTools).toEqual(expect.arrayContaining(['first_aid', 'medicine', 'skill_check']))
+
+    const byUser = buildTurnActionContract({
+      turnId: 't_uname', userText: '【alice】我做聆听检定。\n【bob】然后急救程栩。',
+      characters: { a: makeSheet('程栩'), b: makeSheet('邓蕙') },
+      activeCharacterId: 'b', allowedCharacterIds: new Set(['a', 'b']),
+      speakerCharacterIds: { alice: 'a', bob: 'b' },
+    })
+    expect(byUser.authorized.map((item) => item.characterId)).toEqual(['a', 'b'])
+
+    const codeContract = buildTurnActionContract({ turnId: 't_code', userText: '我核对档案。', characters: null, activeCharacterId: null })
+    const codeCheck = validateNarrativeDraft('你确认了档案编号幽灵-7的记录。', {
+      contract: codeContract, receipt: emptyReceiptFor(codeContract),
+      authorizedDisclosable: ['档案编号K-3的记录。'], restrictedTexts: [],
+      knownSceneNames: [], currentScene: '档案室', priorContextTexts: [], characters: null,
+    })
+    expect(codeCheck.accepted).toBe(false)
+    expect(codeCheck.violations.some((v) => v.code === 'ungrounded_fact' && v.evidence === '幽灵-7')).toBe(true)
+  })
 })

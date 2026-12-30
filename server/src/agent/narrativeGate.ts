@@ -50,42 +50,98 @@ const RESTRICTED_HEADERS = [CROSS_SCENE_PREFIX, UNREVIEWED_EVIDENCE_LABEL, KP_ON
 const INTERNAL_LEAK_RE = /仅限\s*KP|未来场景片段|剧透层|可见性未经确认|requires_check\s*:|requires_clues\s*:|characterId\s*[:=]|clueId\s*[:=]|kp-turn-action-contract|kp-turn-outcome-receipt|请调用\s*[a-z_]+|(?:\b(?:skill_check|opposed_check|grant_clue|transition_scene|san_check|trigger_insanity|first_aid|medicine|adjust_hp|adjust_mp|adjust_san|spend_luck|melee_attack|ranged_attack|apply_major_wound|end_game|verify_original|scene_dossier|scene_list|lexical_search)\s*\()/i
 const NEGATION_BEFORE_RE = /(?:没有|未曾|并未|尚未|还没|没能|未能|无法|不能|未|没|不|停止|取消|放弃|收回|撤回|勿|别|不再|拒绝|避免).{0,2}$/
 const YEAR_RE = /(?<!\d)(1[89]\d{2}|20\d{2})\s*年/g
-const CODE_TAG_RE = /(?<![A-Za-z0-9\u4e00-\u9fff])([A-Za-z\u4e00-\u9fff]{1,6}-\d{1,4})(?!\d)/g
+const ASCII_CODE_TAG_RE = /(?<![A-Za-z0-9])([A-Za-z]{1,6}-\d{1,4})(?!\d)/g
+const CJK_CODE_TAG_RE = /([\u4e00-\u9fff]{2}-\d{1,4})(?!\d)/g
 const PURE_ASCII_RE = /^[a-z0-9_]+$/i
+const PARTIAL_NGRAM_LEN = 6
 const WITHDRAWN_ACTION_RE_BY_TOKEN: Record<string, RegExp> = {
   combat: /(?:攻击|挥拳|拳击|殴打|开枪|射击|格斗|砍向|刺向|扑向|打倒|击中)/,
-  investigate: /(?:侦查|搜索|搜查|搜寻|翻找|翻阅|检查)/,
+  investigate: /(?:侦查|搜索|搜查|搜寻|翻找|翻阅)/,
   move: /(?:前往|走进|进入|来到|离开|跑去|奔向|走向|走去|返回|回到|迈步|往前走)/,
   __move__: /(?:前往|走进|进入|来到|离开|跑去|奔向|走向|走去|返回|回到|迈步|往前走)/,
   __read__: /(?:翻阅|阅读|细读|通读|读完|看完了)/,
+  use_item: /(?:使用|掏出|拿出|服用|佩戴)/,
+  talk_npc: /(?:交谈|询问|打听|说服|恐吓)/,
+  skill_check: /(?:进行.{0,6}检定|投掷|掷骰)/,
+  endgame: /(?:游戏结束|结束冒险|本局完结|终止游戏)/,
   san_encounter: /(?:陷入疯狂|失去理智|理智崩溃)/,
 }
+const WITHDRAWN_VERB_OBJ_RE = /(打开|翻开|拉开|掀开|推开|使用|检查|调查|搜索|搜查|拿走|拿起|迈步|往前走)(?:了|过)?([\u4e00-\u9fffA-Za-z0-9]{1,6})/g
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function matchesRestrictedFragment(haystackNorm: string, fragNorm: string): boolean {
-  if (!fragNorm || fragNorm.length < 2 || !haystackNorm) return false
-  if (PURE_ASCII_RE.test(fragNorm) && fragNorm.length < 5) {
-    return new RegExp(`(?:^|[^a-z0-9_])${escapeRegExp(fragNorm)}(?:$|[^a-z0-9_])`, 'i').test(haystackNorm)
-  }
-  return haystackNorm.includes(fragNorm)
+function normalizeAsciiPreservingSpaces(text: string): string {
+  return String(text ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^a-z0-9_\u4e00-\u9fff]+/g, ' ')
+    .trim()
 }
 
-function isAuthorizedFragment(fragNorm: string, authorizedNorms: readonly string[]): boolean {
-  return authorizedNorms.some((auth) => auth === fragNorm || matchesRestrictedFragment(auth, fragNorm))
+function matchesRestrictedFragment(
+  haystackNorm: string,
+  fragNorm: string,
+  haystackAscii?: string,
+): boolean {
+  if (!fragNorm || fragNorm.length < 2) return false
+  if (PURE_ASCII_RE.test(fragNorm) && fragNorm.length < 5) {
+    const target = haystackAscii ?? haystackNorm
+    if (!target) return false
+    return new RegExp(`(?:^|[^a-z0-9_])${escapeRegExp(fragNorm)}(?:$|[^a-z0-9_])`, 'i').test(target)
+  }
+  return !!haystackNorm && haystackNorm.includes(fragNorm)
+}
+
+function isAuthorizedFragment(
+  fragNorm: string,
+  authorizedNorms: readonly string[],
+  authorizedAscii: readonly string[],
+): boolean {
+  return authorizedNorms.some((auth, index) => auth === fragNorm || matchesRestrictedFragment(auth, fragNorm, authorizedAscii[index]))
+}
+
+function hasRestrictedNgramOverlap(
+  draftNorm: string,
+  restrictedClauses: readonly string[],
+  authorizedNorms: readonly string[],
+): boolean {
+  if (draftNorm.length < PARTIAL_NGRAM_LEN) return false
+  for (const clause of restrictedClauses) {
+    if (clause.length < PARTIAL_NGRAM_LEN) continue
+    for (let i = 0; i <= clause.length - PARTIAL_NGRAM_LEN; i++) {
+      const gram = clause.slice(i, i + PARTIAL_NGRAM_LEN)
+      if (authorizedNorms.some((auth) => auth.includes(gram))) continue
+      if (draftNorm.includes(gram)) return true
+    }
+  }
+  return false
 }
 
 function evidenceOverlapsRestricted(evidence: string, restrictedTexts: readonly string[]): boolean {
   const evNorm = normalizeEvidenceText(evidence)
+  const evAscii = normalizeAsciiPreservingSpaces(evidence)
   if (!evNorm || evNorm.length < 2) return false
   for (const restricted of restrictedTexts) {
     const rNorm = normalizeEvidenceText(restricted)
+    const rAscii = normalizeAsciiPreservingSpaces(restricted)
     if (!rNorm) continue
-    if (matchesRestrictedFragment(rNorm, evNorm) || matchesRestrictedFragment(evNorm, rNorm)) return true
+    if (matchesRestrictedFragment(rNorm, evNorm, rAscii) || matchesRestrictedFragment(evNorm, rNorm, evAscii)) return true
   }
   return false
+}
+
+function extractWithdrawnVerbObjects(clauses: readonly string[]): { verb: string; object: string }[] {
+  const pairs: { verb: string; object: string }[] = []
+  for (const clause of clauses) {
+    for (const match of clause.matchAll(WITHDRAWN_VERB_OBJ_RE)) {
+      const verb = match[1]!
+      const object = match[2]!.replace(/(?:吧|了|掉|着|吗|呢)$/g, '').trim()
+      if (verb && object) pairs.push({ verb, object })
+    }
+  }
+  return pairs
 }
 
 function redactViolationEvidence(
@@ -119,9 +175,12 @@ export function sanitizeSystemForNarrative(
   const authorizedNorms = authorizedDisclosable
     .map(normalizeEvidenceText)
     .filter(Boolean)
+  const authorizedAscii = authorizedDisclosable
+    .map(normalizeAsciiPreservingSpaces)
+    .filter(Boolean)
   const restrictedNorms = restrictedTexts
     .map(normalizeEvidenceText)
-    .filter((norm) => norm.length >= 2 && !isAuthorizedFragment(norm, authorizedNorms))
+    .filter((norm) => norm.length >= 2 && !isAuthorizedFragment(norm, authorizedNorms, authorizedAscii))
 
   const lines = String(systemContent ?? '').split(/\r?\n/)
   const out: string[] = []
@@ -163,7 +222,8 @@ export function sanitizeSystemForNarrative(
       continue
     }
     const lineNorm = normalizeEvidenceText(trimmed)
-    if (lineNorm && restrictedNorms.some((norm) => matchesRestrictedFragment(lineNorm, norm))) {
+    const lineAscii = normalizeAsciiPreservingSpaces(trimmed)
+    if (lineNorm && restrictedNorms.some((norm) => matchesRestrictedFragment(lineNorm, norm, lineAscii))) {
       continue
     }
     out.push(line)
@@ -244,12 +304,11 @@ export function formatReceiptSummary(
   return receipt.entries.map((entry) => `- ${formatReceiptEntry(entry, characters)}`).join('\n')
 }
 
-function collectAuthorizedNorms(view: NarrativeView): string[] {
-  const texts = [
+function collectAuthorizedTexts(view: NarrativeView): string[] {
+  return [
     ...view.authorizedDisclosable,
     ...view.receipt.worldDeltas.cluesAdded.map((clue) => clue.description),
   ]
-  return texts.map(normalizeEvidenceText).filter(Boolean)
 }
 
 function collectGroundingCorpus(view: NarrativeView): string {
@@ -319,19 +378,21 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
     })
   }
 
-  const authorizedNorms = collectAuthorizedNorms(view)
+  const authorizedTexts = collectAuthorizedTexts(view)
+  const authorizedNorms = authorizedTexts.map(normalizeEvidenceText).filter(Boolean)
+  const authorizedAscii = authorizedTexts.map(normalizeAsciiPreservingSpaces).filter(Boolean)
   const draftNorm = normalizeEvidenceText(text)
+  const draftAscii = normalizeAsciiPreservingSpaces(text)
   for (const restricted of view.restrictedTexts) {
     const fragments = restrictedFragments(restricted)
-    for (const frag of fragments) {
-      if (isAuthorizedFragment(frag, authorizedNorms)) continue
-      if (matchesRestrictedFragment(draftNorm, frag)) {
-        violations.push({
-          code: 'restricted_disclosure',
-          detail: '叙事正文披露了未授权、未获得、未来场景或受限信息。',
-        })
-        break
-      }
+    const exactHit = fragments.some((frag) => !isAuthorizedFragment(frag, authorizedNorms, authorizedAscii)
+      && matchesRestrictedFragment(draftNorm, frag, draftAscii))
+    const partialHit = !exactHit && hasRestrictedNgramOverlap(draftNorm, fragments, authorizedNorms)
+    if (exactHit || partialHit) {
+      violations.push({
+        code: 'restricted_disclosure',
+        detail: '叙事正文披露了未授权、未获得、未来场景或受限信息。',
+      })
     }
   }
 
@@ -453,7 +514,7 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
     }
     const execHit = hasUnnegatedMatch(
       text,
-      /(?:你(?:已经|已|随即|便|立刻|还是|转而|先|又|再|往前|向前|仍)*|(?:并|然后|随后|再))(?:撬开|撬动|砸开|打破|攻击|挥拳|开枪|射击|潜入|强行打开|翻阅|翻找|搜查|搜寻|迈步|往前走|走出|离开|踏入|走进)/,
+      /(?:你(?:已经|已|随即|便|立刻|还是|转而|先|又|再|往前|向前|仍)*|(?:并|然后|随后|再))(?:撬开|撬动|砸开|打破|攻击|挥拳|开枪|射击|潜入|强行打开|打开|使用|翻阅|翻找|搜查|搜寻|询问|交谈|说服|恐吓|检定|投掷|迈步|往前走|走出|离开|踏入|走进)/,
     )
     if (execHit) {
       violations.push({
@@ -462,7 +523,8 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
         evidence: execHit,
       })
     }
-  } else if (hasWithdrawn) {
+  }
+  if (hasWithdrawn) {
     const authorizedTokens = new Set(actionTokens(view.contract.effectiveText))
     const withdrawnTokenSet = new Set([
       ...(view.contract.withdrawnTokens ?? []),
@@ -477,6 +539,20 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
         violations.push({
           code: 'executed_withdrawn_action',
           detail: '本轮已被取消或撤回的动作仍被写成已执行。',
+          evidence: hit,
+        })
+        break
+      }
+    }
+    const withdrawnPairs = extractWithdrawnVerbObjects(view.contract.withdrawn.map((item) => item.label))
+    for (const { verb, object } of withdrawnPairs) {
+      const pairRe = new RegExp(`${escapeRegExp(verb)}(?:了|着|过)?${escapeRegExp(object)}`)
+      if (pairRe.test(view.contract.effectiveText)) continue
+      const hit = hasUnnegatedMatch(text, pairRe)
+      if (hit) {
+        violations.push({
+          code: 'executed_withdrawn_action',
+          detail: '本轮已被取消或撤回的具体动作仍被写成已执行。',
           evidence: hit,
         })
         break
@@ -507,15 +583,17 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
     }
   }
 
-  for (const match of text.matchAll(CODE_TAG_RE)) {
-    const code = match[1]!
-    if (/^[dD]\d+-\d+$/.test(code) || /^(?:HP|MP|SAN)-\d+$/i.test(code)) continue
-    if (!groundingCorpus.includes(code)) {
-      violations.push({
-        code: 'ungrounded_fact',
-        detail: '正文出现未经来源支持的编号或代号。',
-        evidence: code,
-      })
+  for (const re of [ASCII_CODE_TAG_RE, CJK_CODE_TAG_RE]) {
+    for (const match of text.matchAll(re)) {
+      const code = match[1]!
+      if (/^[dD]\d+-\d+$/.test(code) || /^(?:HP|MP|SAN)-\d+$/i.test(code)) continue
+      if (!groundingCorpus.includes(code)) {
+        violations.push({
+          code: 'ungrounded_fact',
+          detail: '正文出现未经来源支持的编号或代号。',
+          evidence: code,
+        })
+      }
     }
   }
 

@@ -1339,6 +1339,16 @@ export class RoomService {
     if (preparedStory && !preparedScript) throw new RoomStoryUnavailableError()
     const characterMap = this.getCharacterMap()
     const batch = this.activeTurnBatch
+    const speakerCharacterIds: Record<string, string | null> = {}
+    for (const entry of batch) {
+      if (!entry.username) continue
+      const nextId = entry.characterId?.trim() || null
+      if (!Object.hasOwn(speakerCharacterIds, entry.username)) {
+        speakerCharacterIds[entry.username] = nextId
+      } else if (speakerCharacterIds[entry.username] !== nextId) {
+        speakerCharacterIds[entry.username] = null
+      }
+    }
     const checkpointOpening = this.openingInFlight && getRoom(this.roomId) === this
     const managedTurn = execution !== undefined && getRoom(this.roomId) === this
     const draft = SHARED_ROOMS_ENABLED || managedTurn || checkpointOpening || batch.some((entry) => entry.actionId) ? {
@@ -1413,6 +1423,7 @@ export class RoomService {
         activeCharacterId,
         mutatorFactory,
         allowedCharacterIds, // D5：归属校验（窗口内行动者可用的角色卡集）
+        ...(Object.keys(speakerCharacterIds).length > 0 ? { speakerCharacterIds } : {}),
         isOwnerCurrent,
         onOwnerChanged: () => {
           if (draft) draft.ownerChanged = true

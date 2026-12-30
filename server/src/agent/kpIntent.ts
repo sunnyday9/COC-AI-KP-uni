@@ -120,16 +120,23 @@ export function actionTokens(text: string): string[] {
   return hits
 }
 
+const PRIMARY_TOOLS_BY_INTENT: Record<string, string[]> = {
+  ...BLOCKED_TOOLS_BY_INTENT,
+  skill_check: ['skill_check', 'opposed_check', 'roll_dice', 'inspiration_check', 'spend_luck'],
+  use_item: ['first_aid', 'medicine', 'spend_luck', 'adjust_mp', 'adjust_san', 'adjust_hp', 'grant_clue'],
+}
+
 function expectedToolsForClause(clause: string): string[] {
   if (MUNDANE_CLAUSE.test(clause)) return []
   const clauseText = clause.replace(THIRD_PARTY_WATCHED, '').replace(THIRD_PARTY_SUBJECT, '')
-  const tools = new Set(intents(clauseText).flatMap(name => BLOCKED_TOOLS_BY_INTENT[name] ?? []))
+  const tools = new Set(intents(clauseText).flatMap(name => PRIMARY_TOOLS_BY_INTENT[name] ?? []))
   if (REOPEN_READ.test(clauseText) || REOPEN_OPEN.test(clauseText)) tools.add('grant_clue')
   if (REOPEN_MOVE.test(clauseText)) tools.add('transition_scene')
   if (REOPEN_CARE.test(clauseText)) {
     tools.add('first_aid')
     tools.add('medicine')
-  } else if (REOPEN_LISTEN.test(clauseText) || REOPEN_SKILL.test(clauseText)) {
+  }
+  if (REOPEN_LISTEN.test(clauseText) || REOPEN_SKILL.test(clauseText)) {
     tools.add('skill_check')
   }
   if (REOPEN_SPELL.test(clauseText)) {
