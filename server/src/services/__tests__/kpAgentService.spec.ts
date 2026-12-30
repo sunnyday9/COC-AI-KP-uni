@@ -129,7 +129,7 @@ describe('runKpTurn force-tools recovery', () => {
       { name: 'adjust_hp', args: { characterId: 'c' } },
     ])
     const end = onEnd.mock.calls[0][0]
-    expect(end.content).toBe('房门震动。\n\n脚步声停了。')
+    expect(end.content).toBe('脚步声停了。')
     expect(new Set(end.toolCalls.map(call => call.id)).size).toBe(7)
   }, REAL_GRAPH_TIMEOUT_MS)
 })
@@ -173,7 +173,7 @@ describe('runKpTurn routing with real tool execution', () => {
     ])
     expect(chat.mock.calls[2][1].messages.at(-1)?.content).toContain('以下工具: trigger_insanity。')
     expect(end.toolCalls.map(c => c.name)).toEqual(['san_check', 'trigger_insanity'])
-    expect(end.content).toBe('视野扭曲了。\n\n同伴扶住了你。')
+    expect(end.content).toBe('同伴扶住了你。')
     expect(b).toMatchObject({ derived: { san: san - loss }, dailySanLoss: daily + loss, insanityState: 'indefinite' })
     expect(a).toEqual(sheet('甲'))
   }, REAL_GRAPH_TIMEOUT_MS)
