@@ -29,10 +29,18 @@ export interface PlayerActionResolution {
   blockedTools: string[]
 }
 
+export interface StatementClauseEntry {
+  text: string
+  speaker?: string
+  expectedTools?: string[]
+}
+
 export interface PlayerActionResolutionDetails extends PlayerActionResolution {
   rawText: string
   retainedClauses: string[]
   withdrawnClauses: string[]
+  retainedEntries: StatementClauseEntry[]
+  withdrawnEntries: StatementClauseEntry[]
   withdrawnTokens: string[]
   activeIntents: string[]
   neededTools: string[]
@@ -105,11 +113,29 @@ function intents(text: string): string[] {
   return hits
 }
 
-function actionTokens(text: string): string[] {
+export function actionTokens(text: string): string[] {
   const hits = intents(text)
   if (NEGATED_READ_VERB.test(text)) hits.push('__read__')
   if (MOVE_SHORT_VERB.test(text)) hits.push('__move__')
   return hits
+}
+
+function expectedToolsForClause(clause: string): string[] {
+  if (MUNDANE_CLAUSE.test(clause)) return []
+  const clauseText = clause.replace(THIRD_PARTY_WATCHED, '').replace(THIRD_PARTY_SUBJECT, '')
+  const tools = new Set(intents(clauseText).flatMap(name => BLOCKED_TOOLS_BY_INTENT[name] ?? []))
+  if (REOPEN_READ.test(clauseText) || REOPEN_OPEN.test(clauseText)) tools.add('grant_clue')
+  if (REOPEN_MOVE.test(clauseText)) tools.add('transition_scene')
+  if (REOPEN_CARE.test(clauseText)) {
+    tools.add('first_aid')
+    tools.add('medicine')
+  } else if (REOPEN_LISTEN.test(clauseText) || REOPEN_SKILL.test(clauseText)) {
+    tools.add('skill_check')
+  }
+  if (REOPEN_SPELL.test(clauseText)) {
+    for (const tool of ['cast_spell', 'adjust_mp', 'adjust_san']) tools.add(tool)
+  }
+  return [...tools]
 }
 
 function isPlayerCancellation(text: string): boolean {
@@ -132,7 +158,13 @@ function isNegated(text: string): boolean {
   return /^(?:我们?|先|我先)?(?:不要|不再|不动|不去|不碰|不拿|别碰|别动|别拿|不做|放弃|算了)/.test(clean)
 }
 
-type Resolution = { retained: string[]; withdrawn: string[]; removed: Set<string>; source: ActionResolutionSource }
+type Resolution = {
+  speaker?: string
+  retained: string[]
+  withdrawn: string[]
+  removed: Set<string>
+  source: ActionResolutionSource
+}
 
 /** Resolve corrections within one speaker's message, never across a merged room turn. */
 function resolveStatement(raw: string): Resolution {
@@ -142,6 +174,8 @@ function resolveStatement(raw: string): Resolution {
   function discard(text: string) {
     for (const token of actionTokens(text)) removed.add(token)
   }
+  const speakerMatch = raw.match(/^\s*(?:【([^】]+)】|\[([^\]]+)\])\s*/)
+  const speaker = (speakerMatch?.[1] ?? speakerMatch?.[2])?.trim() || undefined
   const text = raw.replace(/^\s*(?:【[^】]+】|\[[^\]]+\])\s*/, '').replace(QUOTED, quote => {
     if (intents(quote).length) {
       discard(quote)
@@ -179,7 +213,7 @@ function resolveStatement(raw: string): Resolution {
       retained.push(clause)
     }
   }
-  return { retained, withdrawn, removed, source }
+  return { speaker, retained, withdrawn, removed, source }
 }
 
 export function resolvePlayerActionDetails(userText: string): PlayerActionResolutionDetails {
@@ -187,12 +221,25 @@ export function resolvePlayerActionDetails(userText: string): PlayerActionResolu
   const statements = raw.split(/\n(?=【[^】]+】)/).map(resolveStatement)
   const inactive = new Set(statements.flatMap(s => [...s.removed]))
   const stripClause = (value: string) => value.replace(/^[，,。；;！!？?]+/, '').replace(/[，,。；;！!？?]+$/, '').trim()
-  const retainedClauses = statements
-    .flatMap(s => s.retained.map(stripClause))
-    .filter(clause => clause && !BARE_CONNECTOR.test(clause))
-  const withdrawnClauses = statements
-    .flatMap(s => s.withdrawn.map(stripClause))
-    .filter(clause => clause && !BARE_CONNECTOR.test(clause))
+  const retainedEntries: StatementClauseEntry[] = statements
+    .flatMap(s => s.retained
+      .map(stripClause)
+      .filter(clause => clause && !BARE_CONNECTOR.test(clause))
+      .map(text => ({
+        text,
+        ...(s.speaker ? { speaker: s.speaker } : {}),
+        expectedTools: expectedToolsForClause(text),
+      })))
+  const withdrawnEntries: StatementClauseEntry[] = statements
+    .flatMap(s => s.withdrawn
+      .map(stripClause)
+      .filter(clause => clause && !BARE_CONNECTOR.test(clause))
+      .map(text => ({
+        text,
+        ...(s.speaker ? { speaker: s.speaker } : {}),
+      })))
+  const retainedClauses = retainedEntries.map(entry => entry.text)
+  const withdrawnClauses = withdrawnEntries.map(entry => entry.text)
   const effectiveText = statements.map(s => s.retained.join('').replace(/^[，,。；;！!？?]+/, '').trim()).filter(Boolean).join('\n')
   const playerActionText = effectiveText.replace(THIRD_PARTY_WATCHED, '').replace(THIRD_PARTY_SUBJECT, '')
   const active = intents(playerActionText)
@@ -231,6 +278,8 @@ export function resolvePlayerActionDetails(userText: string): PlayerActionResolu
     blockedTools,
     retainedClauses,
     withdrawnClauses,
+    retainedEntries,
+    withdrawnEntries,
     withdrawnTokens: [...inactive],
     activeIntents: active,
     neededTools: [...needed],

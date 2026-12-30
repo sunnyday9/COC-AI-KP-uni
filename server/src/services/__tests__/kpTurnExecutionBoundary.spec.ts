@@ -4,7 +4,13 @@ import { saveSettings } from '../settingsService.js'
 import { listWireSamplesForRoom } from '../wireSampleService.js'
 import { runKpTurn, type KpTurnHandlers } from '../kpTurnService.js'
 import { createCharacterMutatorFactory } from '../../rule-engine/characterMutators.js'
-import { TURN_ACTION_CONTRACT_VERSION, TURN_OUTCOME_RECEIPT_VERSION } from '../../agent/turnContract.js'
+import {
+  buildTurnActionContract,
+  hashTurnState,
+  TURN_ACTION_CONTRACT_VERSION,
+  TURN_OUTCOME_RECEIPT_VERSION,
+  updateContractWithReceipts,
+} from '../../agent/turnContract.js'
 import { buildNarrativeRevisionMessages, sanitizeSystemForNarrative, validateNarrativeDraft } from '../../agent/narrativeGate.js'
 import type { ScriptContext } from '../../agent/scriptContext.js'
 import type { TurnClueEvidence } from '../turnKnowledge.js'
@@ -561,7 +567,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
     const baseContract = {
       schemaVersion: TURN_ACTION_CONTRACT_VERSION,
       turnId: 't', rawUserText: '看', effectiveText: '看', source: 'active' as const, intent: 'investigate',
-      noTools: false, blockedTools: [], allowedToolsHint: [], actors: [], activeCharacterId: null,
+      noTools: false, blockedTools: [], allowedToolsHint: [], withdrawnTokens: [], actors: [], activeCharacterId: null,
       allowedCharacterIds: [], authorized: [], withdrawn: [], pending: [], executed: [], settled: [],
     }
     const baseView = {
@@ -591,5 +597,145 @@ describe('KP turn execution and narrative delivery boundary', () => {
     expect(leakResult.accepted).toBe(false)
     expect(leakResult.violations).toMatchObject([{ code: 'restricted_disclosure' }])
     expect(leakResult.violations[0]?.evidence).toBeUndefined()
+  })
+
+  it('blocks player-echoed secrets, short locked clues, and non-restricted evidence leaks', () => {
+    const guessContract = buildTurnActionContract({
+      turnId: 't_guess',
+      userText: '我猜密文是起雾后先切断西侧风速计。',
+      characters: null,
+      activeCharacterId: null,
+    })
+    const guessView = {
+      contract: guessContract,
+      receipt: {
+        schemaVersion: TURN_OUTCOME_RECEIPT_VERSION,
+        contractVersion: TURN_ACTION_CONTRACT_VERSION,
+        turnId: 't_guess', actorIds: [], activeCharacterId: null,
+        beforeStateHash: 'a', afterStateHash: 'a', entries: [], successfulChecks: [],
+        worldDeltas: { cluesAdded: [] },
+        actionContract: guessContract,
+      },
+      authorizedDisclosable: [],
+      restrictedTexts: ['起雾后先切断西侧风速计。', '铜钥匙', '档案盒背面写着：不要碰铜钥匙，否则警报响起。', 'key', '幽灵-7 的秘密档案'],
+      knownSceneNames: [],
+      currentScene: '测风小屋',
+      priorContextTexts: [],
+      characters: null,
+    }
+    const echoed = validateNarrativeDraft('你猜对了，起雾后先切断西侧风速计。', guessView)
+    expect(echoed.accepted).toBe(false)
+    expect(echoed.violations.some((v) => v.code === 'restricted_disclosure')).toBe(true)
+
+    const shortClue = validateNarrativeDraft('你找到了铜钥匙。', guessView)
+    expect(shortClue.accepted).toBe(false)
+    expect(shortClue.violations.some((v) => v.code === 'restricted_disclosure')).toBe(true)
+
+    const shortClause = validateNarrativeDraft('记住不要碰铜钥匙。', guessView)
+    expect(shortClause.accepted).toBe(false)
+    expect(shortClause.violations.some((v) => v.code === 'restricted_disclosure')).toBe(true)
+
+    const scrubbed = sanitizeSystemForNarrative('背景。\n桌下有铜钥匙。\n安全说明。', ['铜钥匙'], [])
+    expect(scrubbed).not.toContain('铜钥匙')
+    expect(scrubbed).toContain('安全说明。')
+
+    expect(validateNarrativeDraft('一只 monkey 跳上了屋顶。', guessView).accepted).toBe(true)
+    expect(validateNarrativeDraft('你摸到了 key。', guessView).accepted).toBe(false)
+
+    const ghostResult = validateNarrativeDraft('你找到了 幽灵-7 的秘密档案。', guessView)
+    expect(ghostResult.accepted).toBe(false)
+    expect(ghostResult.violations.every((v) => !v.evidence?.includes('幽灵-7'))).toBe(true)
+    const revMsgs = buildNarrativeRevisionMessages(guessView, [
+      { code: 'ungrounded_fact', detail: '未支持编号', evidence: '幽灵-7' },
+    ])
+    expect(JSON.stringify(revMsgs)).not.toContain('幽灵-7')
+  })
+
+  it('catches withdrawn actions even when a replacement action enables tools', () => {
+    const contract = buildTurnActionContract({
+      turnId: 't_replace',
+      userText: '我不攻击他，我改成打开柜门。',
+      characters: null,
+      activeCharacterId: null,
+    })
+    expect(contract.noTools).toBe(false)
+    expect(contract.withdrawn.length).toBeGreaterThan(0)
+    const view = {
+      contract,
+      receipt: {
+        schemaVersion: TURN_OUTCOME_RECEIPT_VERSION,
+        contractVersion: TURN_ACTION_CONTRACT_VERSION,
+        turnId: 't_replace', actorIds: [], activeCharacterId: null,
+        beforeStateHash: 'a', afterStateHash: 'a', entries: [], successfulChecks: [],
+        worldDeltas: { cluesAdded: [] },
+        actionContract: contract,
+      },
+      authorizedDisclosable: [],
+      restrictedTexts: [],
+      knownSceneNames: [],
+      currentScene: '档案室',
+      priorContextTexts: [],
+      characters: null,
+    }
+    const bad = validateNarrativeDraft('你挥拳攻击了他，然后打开了柜门。', view)
+    expect(bad.accepted).toBe(false)
+    expect(bad.violations.some((v) => v.code === 'executed_withdrawn_action')).toBe(true)
+    expect(validateNarrativeDraft('你没有攻击他，只是打开了柜门。', view).accepted).toBe(true)
+  })
+
+  it('tracks pending per authorized action, attributes speakers per statement, and hashes phobias/manias', () => {
+    const chars: Record<string, COCCharacterSheet> = {
+      healer: makeSheet('文霁'),
+      patient: makeSheet('邓蕙', { insanityState: 'indefinite', phobias: [] }),
+    }
+    const multi = buildTurnActionContract({
+      turnId: 't_multi',
+      userText: '【文霁】我做聆听检定。\n【邓蕙】然后急救邓蕙。',
+      characters: chars,
+      activeCharacterId: 'patient',
+      allowedCharacterIds: new Set(['healer', 'patient']),
+    })
+    expect(multi.authorized.map((a) => a.characterId)).toEqual(['healer', 'patient'])
+    const afterCheck = updateContractWithReceipts(multi, [{
+      seq: 1, toolCallId: 'tc_1', toolName: 'skill_check', characterId: 'healer',
+      rawArguments: '{}', accepted: true, resultSummary: '{}', stateChanged: false,
+    }])
+    expect(afterCheck.pending).toHaveLength(1)
+    expect(afterCheck.pending[0]?.label).toContain('急救')
+    const afterCare = updateContractWithReceipts(multi, [
+      {
+        seq: 1, toolCallId: 'tc_1', toolName: 'skill_check', characterId: 'healer',
+        rawArguments: '{}', accepted: true, resultSummary: '{}', stateChanged: false,
+      },
+      {
+        seq: 2, toolCallId: 'tc_2', toolName: 'first_aid', characterId: 'patient',
+        rawArguments: '{}', accepted: true, resultSummary: '{}', stateChanged: true,
+      },
+    ])
+    expect(afterCare.pending).toHaveLength(0)
+
+    const dupChars: Record<string, COCCharacterSheet> = { a: makeSheet('林致'), b: makeSheet('林致') }
+    const dupContract = buildTurnActionContract({
+      turnId: 't_dup',
+      userText: '【林致】我做聆听检定。',
+      characters: dupChars,
+      activeCharacterId: 'b',
+      allowedCharacterIds: new Set(['a', 'b']),
+    })
+    expect(dupContract.authorized[0]?.characterId).toBeNull()
+
+    const h1 = hashTurnState({ characters: chars, scene: '门厅', clues: [], ending: null })
+    const withPhobia: Record<string, COCCharacterSheet> = {
+      ...chars,
+      patient: { ...chars.patient!, phobias: ['恐高'] },
+    }
+    const h2 = hashTurnState({ characters: withPhobia, scene: '门厅', clues: [], ending: null })
+    const withMania: Record<string, COCCharacterSheet> = {
+      ...chars,
+      patient: { ...chars.patient!, manias: ['囤积'] },
+    }
+    const h3 = hashTurnState({ characters: withMania, scene: '门厅', clues: [], ending: null })
+    expect(h2).not.toBe(h1)
+    expect(h3).not.toBe(h1)
   })
 })

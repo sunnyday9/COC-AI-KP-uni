@@ -3,6 +3,7 @@ import { hasTextSimulation } from '../../../shared/tools/kpValidation.js'
 import { normalizeEvidenceText, UNREVIEWED_EVIDENCE_LABEL } from '../rag/evidencePolicy.js'
 import { VERIFY_SECTION_HEADING } from '../rag/promptMarkers.js'
 import { CROSS_SCENE_PREFIX } from '../rag/supplementAssembly.js'
+import { actionTokens } from './kpIntent.js'
 import {
   formatActionContractPrompt,
   type ReceiptEntry,
@@ -50,9 +51,55 @@ const INTERNAL_LEAK_RE = /仅限\s*KP|未来场景片段|剧透层|可见性未�
 const NEGATION_BEFORE_RE = /(?:没有|未曾|并未|尚未|还没|没能|未能|无法|不能|未|没|不|停止|取消|放弃|收回|撤回|勿|别|不再|拒绝|避免).{0,2}$/
 const YEAR_RE = /(?<!\d)(1[89]\d{2}|20\d{2})\s*年/g
 const CODE_TAG_RE = /(?<![A-Za-z0-9\u4e00-\u9fff])([A-Za-z\u4e00-\u9fff]{1,6}-\d{1,4})(?!\d)/g
+const PURE_ASCII_RE = /^[a-z0-9_]+$/i
+const WITHDRAWN_ACTION_RE_BY_TOKEN: Record<string, RegExp> = {
+  combat: /(?:攻击|挥拳|拳击|殴打|开枪|射击|格斗|砍向|刺向|扑向|打倒|击中)/,
+  investigate: /(?:侦查|搜索|搜查|搜寻|翻找|翻阅|检查)/,
+  move: /(?:前往|走进|进入|来到|离开|跑去|奔向|走向|走去|返回|回到|迈步|往前走)/,
+  __move__: /(?:前往|走进|进入|来到|离开|跑去|奔向|走向|走去|返回|回到|迈步|往前走)/,
+  __read__: /(?:翻阅|阅读|细读|通读|读完|看完了)/,
+  san_encounter: /(?:陷入疯狂|失去理智|理智崩溃)/,
+}
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function matchesRestrictedFragment(haystackNorm: string, fragNorm: string): boolean {
+  if (!fragNorm || fragNorm.length < 2 || !haystackNorm) return false
+  if (PURE_ASCII_RE.test(fragNorm) && fragNorm.length < 5) {
+    return new RegExp(`(?:^|[^a-z0-9_])${escapeRegExp(fragNorm)}(?:$|[^a-z0-9_])`, 'i').test(haystackNorm)
+  }
+  return haystackNorm.includes(fragNorm)
+}
+
+function isAuthorizedFragment(fragNorm: string, authorizedNorms: readonly string[]): boolean {
+  return authorizedNorms.some((auth) => auth === fragNorm || matchesRestrictedFragment(auth, fragNorm))
+}
+
+function evidenceOverlapsRestricted(evidence: string, restrictedTexts: readonly string[]): boolean {
+  const evNorm = normalizeEvidenceText(evidence)
+  if (!evNorm || evNorm.length < 2) return false
+  for (const restricted of restrictedTexts) {
+    const rNorm = normalizeEvidenceText(restricted)
+    if (!rNorm) continue
+    if (matchesRestrictedFragment(rNorm, evNorm) || matchesRestrictedFragment(evNorm, rNorm)) return true
+  }
+  return false
+}
+
+function redactViolationEvidence(
+  violations: readonly NarrativeViolation[],
+  restrictedTexts: readonly string[],
+): NarrativeViolation[] {
+  return violations.map((item) => {
+    if (!item.evidence) return item
+    if (item.code === 'restricted_disclosure' || evidenceOverlapsRestricted(item.evidence, restrictedTexts)) {
+      const { evidence: _dropped, ...rest } = item
+      return rest
+    }
+    return item
+  })
 }
 
 function actorDisplayName(
@@ -74,7 +121,7 @@ export function sanitizeSystemForNarrative(
     .filter(Boolean)
   const restrictedNorms = restrictedTexts
     .map(normalizeEvidenceText)
-    .filter((norm) => norm.length > 0 && !authorizedNorms.some((auth) => auth === norm || (norm.length >= 6 && auth.includes(norm))))
+    .filter((norm) => norm.length >= 2 && !isAuthorizedFragment(norm, authorizedNorms))
 
   const lines = String(systemContent ?? '').split(/\r?\n/)
   const out: string[] = []
@@ -116,7 +163,7 @@ export function sanitizeSystemForNarrative(
       continue
     }
     const lineNorm = normalizeEvidenceText(trimmed)
-    if (lineNorm && restrictedNorms.some((norm) => norm.length >= 6 ? lineNorm.includes(norm) : lineNorm === norm)) {
+    if (lineNorm && restrictedNorms.some((norm) => matchesRestrictedFragment(lineNorm, norm))) {
       continue
     }
     out.push(line)
@@ -201,7 +248,6 @@ function collectAuthorizedNorms(view: NarrativeView): string[] {
   const texts = [
     ...view.authorizedDisclosable,
     ...view.receipt.worldDeltas.cluesAdded.map((clue) => clue.description),
-    view.contract.rawUserText,
   ]
   return texts.map(normalizeEvidenceText).filter(Boolean)
 }
@@ -239,11 +285,11 @@ function hasUnnegatedMatch(text: string, re: RegExp): string | null {
 
 function restrictedFragments(text: string): string[] {
   const full = normalizeEvidenceText(text)
-  if (!full) return []
+  if (!full || full.length < 2) return []
   const clauses = text
     .split(/[，,。；;！!？?\r\n]+/)
     .map(normalizeEvidenceText)
-    .filter((clause) => clause.length >= 10)
+    .filter((clause) => clause.length >= 4)
   return [...new Set([full, ...clauses])]
 }
 
@@ -278,9 +324,8 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
   for (const restricted of view.restrictedTexts) {
     const fragments = restrictedFragments(restricted)
     for (const frag of fragments) {
-      if (authorizedNorms.some((auth) => auth === frag || (frag.length >= 6 && auth.includes(frag)))) continue
-      const hit = frag.length >= 6 ? draftNorm.includes(frag) : draftNorm === frag
-      if (hit) {
+      if (isAuthorizedFragment(frag, authorizedNorms)) continue
+      if (matchesRestrictedFragment(draftNorm, frag)) {
         violations.push({
           code: 'restricted_disclosure',
           detail: '叙事正文披露了未授权、未获得、未来场景或受限信息。',
@@ -389,12 +434,12 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
     }
   }
 
-  const isWithdrawnNoTool = view.contract.noTools && (
+  const hasWithdrawn = (
     view.contract.source === 'cancellation'
     || view.contract.source === 'past_report'
     || view.contract.withdrawn.length > 0
   )
-  if (isWithdrawnNoTool) {
+  if (hasWithdrawn && view.contract.noTools) {
     const seqHit = hasUnnegatedMatch(
       text,
       /你先[^。；！？\n]{1,24}(?:再|然后|随后|又)(?:撤回|取消|放弃|停手|退回|停下)/,
@@ -416,6 +461,37 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
         detail: '本轮为撤回/未执行动作，正文却把动作写成已发生。',
         evidence: execHit,
       })
+    }
+  } else if (hasWithdrawn) {
+    const authorizedTokens = new Set(actionTokens(view.contract.effectiveText))
+    const withdrawnTokenSet = new Set([
+      ...(view.contract.withdrawnTokens ?? []),
+      ...view.contract.withdrawn.flatMap((item) => actionTokens(item.label)),
+    ])
+    for (const token of withdrawnTokenSet) {
+      if (authorizedTokens.has(token)) continue
+      const re = WITHDRAWN_ACTION_RE_BY_TOKEN[token]
+      if (!re) continue
+      const hit = hasUnnegatedMatch(text, re)
+      if (hit) {
+        violations.push({
+          code: 'executed_withdrawn_action',
+          detail: '本轮已被取消或撤回的动作仍被写成已执行。',
+          evidence: hit,
+        })
+        break
+      }
+    }
+    const withdrewStep = view.contract.withdrawn.some((item) => /迈步|往前走/.test(item.label))
+    if (withdrewStep && !/迈步|往前走/.test(view.contract.effectiveText)) {
+      const stepHit = hasUnnegatedMatch(text, /(?:迈步|往前走)/)
+      if (stepHit) {
+        violations.push({
+          code: 'executed_withdrawn_action',
+          detail: '本轮尚未执行或已撤回的移动被写成已发生。',
+          evidence: stepHit,
+        })
+      }
     }
   }
 
@@ -447,7 +523,7 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
     || view.retrievalStatus === 'degraded'
     || view.retrievalStatus === 'error'
     || (view.contract.noTools && view.receipt.entries.length === 0)
-  if (lowEvidence && !isWithdrawnNoTool) {
+  if (lowEvidence && !(hasWithdrawn && view.contract.noTools)) {
     const forcedAction = hasUnnegatedMatch(
       text,
       /你(?:已经|已|随即|便|立刻)?(?:撬开|撬动|砸开|翻阅|翻找|翻开|搜查|搜寻|偷看|窃听|潜入|强行推开)/,
@@ -475,9 +551,10 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
     }
   }
 
+  const sanitizedViolations = redactViolationEvidence(violations, view.restrictedTexts)
   return {
-    accepted: violations.length === 0,
-    violations,
+    accepted: sanitizedViolations.length === 0,
+    violations: sanitizedViolations,
   }
 }
 
@@ -496,18 +573,15 @@ export function buildNarrativeRevisionMessages(
     ? `\n\n### 本轮已获授权可提及的事实\n${safeDisclosable.map((text) => `- ${text}`).join('\n')}`
     : '\n\n### 本轮已获授权可提及的事实\n暂无新增外部事实；仅确认当前状态与已结算结果。'
   const seenViolations = new Set<string>()
-  const violationBlock = violations
+  const safeViolations = redactViolationEvidence(violations, view.restrictedTexts)
+  const violationBlock = safeViolations
     .filter((item) => {
       const key = `${item.code}:${item.detail}`
       if (seenViolations.has(key)) return false
       seenViolations.add(key)
       return true
     })
-    .map((item) => {
-      // Never echo restricted content back into the revision prompt.
-      const showEvidence = item.evidence && item.code !== 'restricted_disclosure'
-      return `- [${item.code}] ${item.detail}${showEvidence ? `（问题片段：${item.evidence}）` : ''}`
-    })
+    .map((item) => `- [${item.code}] ${item.detail}${item.evidence ? `（问题片段：${item.evidence}）` : ''}`)
     .join('\n')
 
   const system = [
