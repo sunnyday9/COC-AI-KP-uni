@@ -423,7 +423,7 @@ describe('stationary action authorization after a cancellation', () => {
       responder: () => ({ content: DEFAULT_RESPONSE, toolCalls: [call] }),
     })
     expect(state.noTools).toBe(false)
-    expect(state.toolCalls.map(item => item.name)).toContain(tool)
+    expect((state.toolCalls ?? []).map(item => item.name)).toContain(tool)
   })
 })
 
