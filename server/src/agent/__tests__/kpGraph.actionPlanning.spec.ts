@@ -478,10 +478,13 @@ describe('stationary action authorization after a cancellation', () => {
     expect((state.toolCalls ?? []).map(item => item.name)).toContain(tool)
   })
 
-  it('restricts reopened actions strictly to their matched tools', async () => {
+  it.each([
+    '我取消攻击，站在原地看他的治疗记录',
+    '我取消攻击，看着他的治疗记录',
+  ])('restricts reopened read actions strictly to grant_clue for %s', async (userText) => {
     const world = makeWorld()
     const { state } = await runGraph({
-      userText: '我取消攻击，站在原地看他的治疗记录',
+      userText,
       responder: () => ({ content: DEFAULT_RESPONSE, toolCalls: [
         { id: 'check', name: 'skill_check', arguments: '{"skillName":"格斗","characterId":"actor"}' },
         { id: 'clue', name: 'grant_clue', arguments: '{"description":"治疗记录内容"}' },
