@@ -428,6 +428,7 @@ export async function runKpTurn(
     sceneChanged?: string
     ending?: { outcome: string; title: string; summary: string; epilogueOptions?: string[]; keyFacts?: string[]; keyTurnIds?: string[] }
   } = { cluesAdded: [] }
+  const successfulChecks = new Set<string>()
   const generateId = (): string => `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
   const contextForTool = (name: string, args: Record<string, unknown>) => {
     const { characterId, characterSheet } = resolveToolCharacter(turn, name, args)
@@ -451,6 +452,7 @@ export async function runKpTurn(
         mutators.addClue(description, clueId)
       },
       transitionToScene: (sceneName) => {
+        if (sceneName !== currentSceneName) successfulChecks.clear()
         worldDeltas.sceneChanged = sceneName
         currentSceneName = sceneName
         if (graphStoryContext) {
@@ -463,7 +465,7 @@ export async function runKpTurn(
         worldDeltas.ending = ending
       },
       resolveNarrativeToolCall: scriptContext && resolveStoryToolCall
-        ? (toolName, params) => resolveStoryToolCall!(toolName, params, scriptContext!, obtainedClueIds, currentSceneName)
+        ? (toolName, params) => resolveStoryToolCall!(toolName, params, scriptContext!, obtainedClueIds, currentSceneName, successfulChecks)
         : undefined,
     })
   }
@@ -569,6 +571,11 @@ export async function runKpTurn(
       const { toolResults: tr, displayMessages: dm } = processToolCalls([tc], contextForTool, {
         onToolExecuted: turn.handlers.onToolExecuted,
       })
+      const check = tr[0]?.content
+      if (tc.name === 'skill_check' && check?.startsWith('{')) {
+        const result = JSON.parse(check) as { success: boolean; skillName: string }
+        if (result.success === true) successfulChecks.add(result.skillName)
+      }
       results.push(...tr)
       iterDisplay.push(...dm)
     }

@@ -142,6 +142,7 @@ export interface DossierScene {
 export interface DossierClue {
   id: string
   description: string
+  /** Supported rule gates include "requires_clues: id" and "requires_check: Listen". */
   obtainCondition?: string
   requiredClues?: string[]
   /** Where the clue is found (scene id or free text). */

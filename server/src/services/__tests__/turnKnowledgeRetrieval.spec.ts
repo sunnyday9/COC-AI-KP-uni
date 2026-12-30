@@ -40,12 +40,24 @@ vi.mock('../../rag/dossier/prefetch.js', () => ({
   runPrefetch: vi.fn(async () => null),
 }))
 
+vi.mock('../aiService.js', () => ({ chatForAgent: vi.fn() }))
+vi.mock('../roomMemory.js', () => ({
+  extractMemoryPoints: vi.fn(async () => []),
+  summarizeLongTerm: vi.fn(async () => ''),
+}))
+
 vi.mock('../../rag/supplementService.js', async (importOriginal) => {
   const service = await importOriginal<typeof import('../../rag/supplementService.js')>()
   return { ...service, buildSupplement: vi.fn(service.buildSupplement) }
 })
 
-import { buildSupplement } from '../../rag/supplementService.js'
+import { buildSupplement, type SupplementResult } from '../../rag/supplementService.js'
+import { getDb } from '../../db/index.js'
+import { chatForAgent } from '../aiService.js'
+import { createKeeperExecution, keeperLane, type KeeperAiSettings } from '../kpAdmission.js'
+import { buildRoomTurnMessages } from '../kpPromptService.js'
+import { createRoom, getOrCreateRoom, _clearRoomRegistryForTests } from '../roomService.js'
+import type { COCCharacterSheet } from '../../../../shared/types/character.js'
 import { assembleTurnKnowledge } from '../turnKnowledge.js'
 import { computeCoverageGaps } from '../../rag/dossier/coverageGaps.js'
 import { CROSS_SCENE_PREFIX } from '../../rag/supplementAssembly.js'
@@ -117,6 +129,10 @@ function chunk(art: ReturnType<typeof makeArt>, key: FactKey, distance: number) 
   }
 }
 
+function latestSupplement(): Promise<SupplementResult> {
+  return vi.mocked(buildSupplement).mock.results.at(-1)!.value
+}
+
 const baseInput = (art: ReturnType<typeof makeArt>) => ({
   ownerId: 1,
   storyOwnerId: 1,
@@ -135,6 +151,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  _clearRoomRegistryForTests()
+  vi.restoreAllMocks()
   vi.unstubAllEnvs()
 })
 
@@ -310,13 +328,149 @@ describe('legacy conditional evidence', () => {
     const knowledge = await assembleTurnKnowledge({
       ...baseInput(art), workflow, playerText: '我做聆听检定，确认木门摩擦声的来处。',
     })
-    const result = await vi.mocked(buildSupplement).mock.results.at(-1)!.value
+    const result = await latestSupplement()
     expect(result.blocks).toEqual([expect.objectContaining({
       id: 'chunk-listenResult', kpOnly: true,
       source: expect.objectContaining({ start: fact.start, end: fact.end, visibility: 'kp_only' }),
     })])
     expect(knowledge.wireInjectionText).toContain('仅限 KP')
     expect(knowledge.wireInjectionText).toContain(TEXTS.listenResult)
+  })
+})
+
+describe('legacy metadata and authoritative disclosure', () => {
+  it.each(['rag', 'dossier'] as const)('requires source-bound public metadata in %s', async workflow => {
+    const art = makeArt()
+    const core = chunk(art, 'core', 0.03)
+    harness.chunks = [
+      { ...chunk(art, 'texture', 0.01), metadata: { start: art.facts.get('texture')!.start, visibility: 'unknown' } },
+      { ...chunk(art, 'listenResult', 0.02), metadata: { start: art.facts.get('listenResult')!.start, visibility: 'visible' } },
+      { ...core, metadata: { ...core.metadata, visibility: 'visible', storyId: art.dossier.scriptId, sourceRevision: REVISION } },
+    ]
+    const knowledge = await assembleTurnKnowledge({ ...baseInput(art), workflow, playerText: '我环顾四周' })
+    const retrieved = await latestSupplement()
+    expect(retrieved.blocks.map(block => [block.id, block.source?.visibility, block.kpOnly])).toEqual([
+      ['chunk-texture', 'kp_only', true],
+      ['chunk-listenResult', 'kp_only', true],
+      ['chunk-core', 'visible', false],
+    ])
+    expect(knowledge.wireInjectionText).toContain(TEXTS.core)
+  })
+
+  it.each(['rag', 'dossier'] as const)('publishes a conditional fact only after the rule tool and room commit in %s', async workflow => {
+    const art = makeArt()
+    const clue = {
+      id: 'listen-result', description: TEXTS.listenResult, location: 'current',
+      obtainCondition: 'requires_check: Listen', public: true,
+    }
+    art.dossier.scenes[0]!.clueIds = [clue.id]
+    art.dossier.scenes[0]!.sceneText += '\n' + TEXTS.listenResult
+    art.dossier.clues.push(clue)
+    const fact = chunk(art, 'listenResult', 0.01)
+    harness.chunks = [{ ...fact, metadata: {
+      ...fact.metadata, visibility: 'visible', storyId: art.dossier.scriptId, sourceRevision: REVISION,
+    } }]
+
+    const userId = workflow === 'rag' ? 7601 : 7602
+    const actor = 'listening-investigator'
+    const username = '阿岚'
+    getDb().prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'fixture', 1)")
+      .run(userId, username + workflow)
+    const { roomId } = await createRoom(userId, art.dossier.scriptId, { workflow })
+    let room = await getOrCreateRoom(roomId, userId, username)
+    room.setScene('登记棚')
+    room.bindCharacter(userId, actor, {
+      playerName: username, occupationId: 'fixture', occupationName: '访客',
+      attributes: { str: 50, con: 50, siz: 50, dex: 50, app: 50, int: 50, pow: 50, edu: 50, luck: 50 },
+      skills: { Listen: 60, 'Spot Hidden': 60 }, occupationSkillKeys: [], personalInterestKeys: [],
+      derived: { hp: 10, hpMax: 10, mp: 10, mpMax: 10, san: 50, sanMax: 99 },
+    } satisfies COCCharacterSheet)
+    const mockProvider = vi.mocked(chatForAgent)
+    const checkText = '我做聆听检定，确认木门摩擦声的来处。'
+    const readText = '我回想已经知道的事。'
+    const unresolvedResponse = '你暂时无法确认声音的来源。'
+    const assemble = async (playerText: string) => {
+      const snapshot = room.snapshot()
+      const knowledge = await assembleTurnKnowledge({
+        ...baseInput(art), roomId, workflow, playerText,
+        openClues: snapshot.clues.map(known => known.id),
+        knownClues: snapshot.clues.map(known => known.description),
+      })
+      const retrieved = await latestSupplement()
+      return { knowledge, block: retrieved.blocks.find(block => block.id === fact.id), snapshot }
+    }
+
+    const before = await assemble(readText)
+    expect(before.knowledge.wireInjectionText).not.toContain(TEXTS.listenResult)
+    expect(before.block).toBeUndefined()
+    const runCheck = async (skillName: string, random: number, success: boolean, awarded: boolean) => {
+      const { knowledge, block, snapshot } = await assemble(checkText)
+      expect(block?.source?.visibility).toBe('kp_only')
+      expect(block?.kpOnly).toBe(true)
+      const dossierReferences = knowledge.sceneBlock.split('\n').filter(line => line.includes(TEXTS.listenResult))
+      expect(dossierReferences).toEqual(workflow === 'dossier'
+        ? ['本场景可获得线索（仅限 KP 裁定，线索须依条件授予）：' + TEXTS.listenResult]
+        : [])
+      const messages = buildRoomTurnMessages({
+        storyName: art.dossier.storyName, scene: snapshot.scene, clues: snapshot.clues,
+        messages: snapshot.messages, kpMemory: snapshot.kpMemory ?? [],
+        longTermSummary: snapshot.longTermSummary ?? '', characters: Object.values(snapshot.characters),
+      }, knowledge.ragContext, checkText, { workflow, ...knowledge })
+      mockProvider.mockReset()
+      mockProvider.mockResolvedValueOnce({ content: '', toolCalls: [
+        { id: 'check', name: 'skill_check', arguments: JSON.stringify({ skillName, skillValue: 60, characterId: actor }) },
+        { id: 'grant', name: 'grant_clue', arguments: JSON.stringify({ clueId: clue.id, description: clue.description }) },
+      ] })
+      mockProvider.mockImplementationOnce(async (_owner, input) => {
+        expect(room.snapshot().clues).toEqual([])
+        const toolMessages = input.messages.filter(message => message.role === 'tool')
+        const checkResult = toolMessages.find(message => message.tool_call_id === 'check')
+        const grant = toolMessages.find(message => message.tool_call_id === 'grant')?.content ?? ''
+        expect(checkResult?.content).toContain('"success":' + success)
+        if (awarded) {
+          expect(grant).toContain(TEXTS.listenResult)
+          expect(grant).not.toContain('error:')
+        } else {
+          expect(grant).toContain('required skill check has not succeeded')
+          expect(grant).not.toContain(TEXTS.listenResult)
+        }
+        return { content: grant.startsWith('error:') ? unresolvedResponse : TEXTS.listenResult }
+      })
+      const dice = vi.spyOn(Math, 'random').mockReturnValue(random)
+      const ai = { protocol: 'openai_chat', maxTokens: 256, temperature: 0 } as KeeperAiSettings
+      const execution = createKeeperExecution(ai, keeperLane(userId, ai), new AbortController().signal)
+      try {
+        await room.runKpTurnForRoom(userId, messages, {
+          workflow, scriptId: art.dossier.scriptId, storyOwnerId: userId, sceneId: '登记棚',
+          openClues: snapshot.clues.map(known => known.id),
+        }, actor, () => {}, new Set([actor]), knowledge.wireInjectionText, undefined, undefined, art.preparedStory, execution)
+      } finally {
+        execution.close()
+        dice.mockRestore()
+      }
+      expect(mockProvider).toHaveBeenCalledTimes(2)
+      const input = mockProvider.mock.calls[0]![1]
+      const system = input.messages.find(message => message.role === 'system')?.content
+      expect(system).toContain('仅限 KP 裁定，达成条件并授予后才可披露')
+      expect(system).toContain(TEXTS.listenResult)
+      const playerOutput = room.snapshot().messages.filter(message => message.role === 'kp').at(-1)?.content
+      expect(playerOutput).toBe(awarded ? TEXTS.listenResult : unresolvedResponse)
+      expect(room.snapshot().clues).toEqual(awarded ? [{ id: clue.id, description: clue.description }] : [])
+    }
+
+    await runCheck('聆听', 0.89, false, false)
+    expect((await assemble(readText)).block).toBeUndefined()
+    await runCheck('侦查', 0.19, true, false)
+    expect((await assemble(readText)).block).toBeUndefined()
+    await runCheck('聆听', 0.19, true, true)
+    expect((await assemble(readText)).block?.source?.visibility).toBe('known')
+
+    _clearRoomRegistryForTests()
+    room = await getOrCreateRoom(roomId, userId, username)
+    const restored = await assemble(readText)
+    expect(restored.snapshot.clues).toEqual([{ id: clue.id, description: clue.description }])
+    expect(restored.block?.source?.visibility).toBe('known')
+    expect(restored.block?.kpOnly).toBe(false)
   })
 })
 
@@ -359,7 +513,9 @@ describe('room authority and source binding', () => {
       chunk(art, 'texture', 0.05),
     ]
     const result = await assembleTurnKnowledge({ ...baseInput(art), workflow: 'rag', playerText: '我看工作台' })
-    expect(result.ragContext).toBe(TEXTS.texture)
+    const retrieved = await latestSupplement()
+    expect(retrieved.blocks.map(block => block.text)).toEqual([TEXTS.texture])
+    expect(result.ragContext).toContain(TEXTS.texture)
   })
 })
 

@@ -23,7 +23,7 @@
  * 对 dossierCore / coverageGaps / originalLookup 保持动态 import（轻核，Mimosa
  * 门禁安全边界：本模块静态图上不牵连任何重依赖链）。
  */
-import { scopedSceneDossier } from '../evidencePolicy.js'
+import { scopedSceneDossier, UNREVIEWED_EVIDENCE_LABEL } from '../evidencePolicy.js'
 import type { PreparedStoryArtifacts } from '../../services/preparedStoryStorage.js'
 import type { StoryWorkflow } from '../../services/kpPromptService.js'
 import { logger } from '../../utils/logging.js'
@@ -71,7 +71,7 @@ export async function runStoryLookup(
     knownClueIds: roomClues.map(c => c.id), knownClues: roomClues.map(c => c.description),
   }) : dossier
   if (toolName === 'scene_list') {
-    const scenes = listScenes(dossier).map(scene => roomClues && scene.id !== current?.id ? { ...scene, description: undefined } : scene)
+    const scenes = listScenes(scoped).map(scene => roomClues && scene.id !== current?.id ? { ...scene, description: undefined } : scene)
     if (scenes.length === 0) return { content: '剧本档案中暂无场景。' }
     return { content: scenes.map((s) => `- ${s.name}${s.description ? `：${s.description}` : ''}`).join('\n') }
   }
@@ -126,7 +126,9 @@ export async function runStoryLookup(
         durationMs: res.meta.durationMs,
       })
     }
-    return { content: res.content }
+    return { content: roomClues && res.meta.ok && res.meta.spoiler !== 'kp_only'
+      ? UNREVIEWED_EVIDENCE_LABEL + '\n' + res.content
+      : res.content }
   }
   return { content: `error: unknown tool "${toolName}"` }
 }

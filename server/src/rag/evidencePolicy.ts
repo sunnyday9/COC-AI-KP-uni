@@ -101,12 +101,14 @@ export interface EvidenceAcceptance {
   authorized: boolean
   crossScene: boolean
   kpOnly: boolean
+  unreviewed: boolean
 }
 
 export type EvidenceAssessment = EvidenceAcceptance | EvidenceRejection
 
 export interface PreparedAuthorization {
   known: string[]
+  publicFacts: string[]
   local: string[]
   other: string[]
   secrets: string[]
@@ -193,6 +195,7 @@ export function prepareAuthorization(ctx: Pick<EvidencePolicyContext, 'dossier' 
   const known = [...textList(auth?.knownClues), ...textList(auth?.worldFacts)].map(normalizedAuthorizationText)
   const current = ctx.currentScene ? findScene(dossier, ctx.currentScene) : null
   const secrets = (dossier.truths ?? []).flatMap(t => [t.detail, t.title]).map(normalizedAuthorizationText).filter(Boolean)
+  const publicFacts: string[] = []
   const local: string[] = []
   const other: string[] = []
   for (const clue of dossier.clues ?? []) {
@@ -210,14 +213,16 @@ export function prepareAuthorization(ctx: Pick<EvidencePolicyContext, 'dossier' 
       && !(Array.isArray(clue.requiredClues) && clue.requiredClues.length > 0)
       && !hasHiddenMarker(description)
       && !secrets.some(secret => description.includes(secret))
-    if (isOpenPublic) continue
-    if (here) local.push(description)
+    if (isOpenPublic) publicFacts.push(description)
+    else if (here) local.push(description)
     else other.push(description)
   }
-  return { known: known.filter(Boolean), local, other, secrets }
+  return { known: known.filter(Boolean), publicFacts, local, other, secrets }
 }
 
 const HIDDEN_MARKER = /未(?:获(?:得)?|公开)(?:的)?线索|尚未获得|仅限(?:守[秘密]人|kp)|守[秘密]人专用|不(?:得|可)向玩家(?:揭示|透露)|剧透警告/i
+
+export const UNREVIEWED_EVIDENCE_LABEL = '（仅限 KP 参考，可见性未经确认，不得向玩家披露）'
 
 /** Keep the scene narrative separate from the KP's conditional clues. */
 export function scopedSceneDossier(dossier: StoryDossier, sceneId: string, authorization: SupplementAuthorization): StoryDossier {
@@ -227,10 +232,16 @@ export function scopedSceneDossier(dossier: StoryDossier, sceneId: string, autho
     if (auth.known.includes(norm)) return true
     return !hasHiddenMarker(line) && ![...auth.secrets, ...auth.other, ...auth.local].some(t => norm.includes(t))
   }
-  const clean = (s: string) => s.split(/\r?\n/).filter(allowed).join('\n')
+  const label = (line: string) => {
+    const norm = normalizedAuthorizationText(line)
+    return !norm || auth.known.includes(norm) || auth.publicFacts.includes(norm)
+      ? line
+      : UNREVIEWED_EVIDENCE_LABEL + line
+  }
+  const clean = (s: string) => s.split(/\r?\n/).filter(allowed).map(label).join('\n')
   const scenes = dossier.scenes.map(scene => scene.id !== sceneId ? scene : {
     ...scene, sceneText: clean(scene.sceneText ?? ''), description: scene.description && clean(scene.description),
-    hooks: scene.hooks?.filter(allowed),
+    hooks: scene.hooks?.filter(allowed).map(label),
     clueIds: scene.clueIds?.filter(id => {
       const clue = dossier.clues?.find(c => c.id === id)
       const text = normalizedAuthorizationText(clue?.description)
@@ -246,11 +257,6 @@ const HIDDEN_VISIBILITY = new Set([
   'keeper-hidden',
   'hidden',
   'secret',
-  'future_truth',
-  'future-truth',
-  'future',
-  'wrong_scene',
-  'wrong-scene',
   'spoiler',
   'kp_only',
   'kp-only',
@@ -264,17 +270,23 @@ function hasHiddenMarker(content: string): boolean {
   return HIDDEN_MARKER.test(normalized)
 }
 
-function isHiddenMetadata(meta: Record<string, unknown>): boolean {
-  for (const key of ['visibility', 'playerVisibility', 'player_visibility', 'disclosure', 'knowledgeVisibility']) {
-    if (!(key in meta)) continue
-    const value = textValue(meta[key]).toLowerCase()
-    if (value && HIDDEN_VISIBILITY.has(value)) return true
-  }
-  return meta.hidden === true
-    || meta.playerDisclosable === false
-    || meta.player_disclosable === false
-    || meta.playerVisible === false
-    || meta.disclosable === false
+const EXCLUDED_VISIBILITY = new Set(['future_truth', 'future-truth', 'future', 'wrong_scene', 'wrong-scene'])
+
+function metadataVisibility(meta: Record<string, unknown>): 'visible' | 'restricted' | 'unreviewed' | 'excluded' {
+  const labels = ['visibility', 'playerVisibility', 'player_visibility', 'disclosure', 'knowledgeVisibility']
+    .filter(key => key in meta)
+    .map(key => textValue(meta[key]).toLowerCase())
+  if (labels.some(label => EXCLUDED_VISIBILITY.has(label))) return 'excluded'
+  if (labels.some(label => HIDDEN_VISIBILITY.has(label))
+      || meta.hidden === true
+      || meta.playerDisclosable === false
+      || meta.player_disclosable === false
+      || meta.playerVisible === false
+      || meta.disclosable === false
+      || meta.obtainCondition != null
+      || meta.revealCondition != null
+      || (Array.isArray(meta.requiredClues) && meta.requiredClues.length > 0)) return 'restricted'
+  return labels.length && labels.every(label => label === 'visible' || label === 'public') ? 'visible' : 'unreviewed'
 }
 
 function intersectsReveal(regions: RevealRegion[], start: number, length: number): boolean {
@@ -373,21 +385,28 @@ export function assessEvidenceCandidate(
     return { accepted: false, reason: 'wrong_scene' }
   }
   const local = authorization.local.some(t => normalized.includes(t))
+  const declaredVisibility = metadataVisibility(meta)
+  const boundPublic = declaredVisibility === 'visible' && typeof ctx.sourceText === 'string'
+    && !!expectedStory && STORY_KEYS.some(key => textValue(meta[key]) === expectedStory)
+    && !!expectedRevision && REVISION_KEYS.some(key => textValue(meta[key]) === expectedRevision)
   if (!known) {
+    if (declaredVisibility === 'excluded') return { accepted: false, reason: 'unauthorized' }
     if (hasHiddenMarker(content) || authorization.secrets.some(t => normalized.includes(t))) {
       return { accepted: false, reason: 'unauthorized' }
     }
     if (slot !== 'in' && (ctx.mode === 'plain' || ctx.scriptId)) return { accepted: false, reason: 'wrong_scene' }
     if (authorization.other.some(t => normalized.includes(t))) return { accepted: false, reason: 'wrong_scene' }
     if ((local && !ctx.authorization?.planning) ||
-        (isHiddenMetadata(meta) && !(ctx.authorization?.planning && authorization.local.includes(normalized)))) {
+        (declaredVisibility === 'restricted' && !(ctx.authorization?.planning && authorization.local.includes(normalized)))) {
       return { accepted: false, reason: 'unauthorized' }
     }
   }
+  const unreviewed = !known && !local && !boundPublic && !authorization.publicFacts.includes(normalized)
   return {
     accepted: true, attribution, slot, authorized: known,
     crossScene: slot === 'future' || (known && slot !== 'in'),
-    kpOnly: !known && (slot !== 'in' || local),
+    kpOnly: !known && (slot !== 'in' || local || unreviewed),
+    unreviewed,
   }
 }
 

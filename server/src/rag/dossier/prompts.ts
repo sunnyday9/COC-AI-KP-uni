@@ -50,6 +50,7 @@ export function buildDossierPrompt(input: DossierBatchInput): string {
     '',
     '规则：',
     '- clues[].public 仅在原文明确写出该信息公开可直接阅读、无需检定且无前置条件时填 true，其余一律填 false 或省略。',
+    '- 检定成功后才可揭示的事实要单独写为线索，并保留原文的具体获取条件。若唯一检定门槛是指定技能成功，使用 obtainCondition: "requires_check: 技能名称"，例如 "requires_check: 聆听"；复杂条件照录，不简化为普通检定。',
     '- 场景(scene)通常是一个可移动到的地点/场所；同一个地点被多次描写时合并成一个场景并把 sceneText 拼接。',
     '- **sceneText 是原文誊抄而非概括**：直接抄录本段中该场景的叙事文字（可多段拼接，保留氛围细节），不要在 sceneText 里加"调查员看到/这时……"这类转述衔接；衔接句最多一两句极短。宁可多抄，不要压缩成梗概。',
     '- 线索(clue)是调查员可以发现的具体信息/物件；开锁/解锁关系的场景(如"地下室需要钥匙")应通过 requiredClues 或 transitions 表达。',

@@ -25,7 +25,7 @@
  * 装配失败不阻断回合。检索状态与注入文本分开传递。
  */
 import { resolvePlayerAction } from '../agent/kpIntent.js'
-import { scopedSceneDossier } from '../rag/evidencePolicy.js'
+import { scopedSceneDossier, UNREVIEWED_EVIDENCE_LABEL } from '../rag/evidencePolicy.js'
 import { SHARED_ROOMS_ENABLED } from '../config.js'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -459,7 +459,8 @@ async function prefetchVerification(
         },
       },
     )
-    return res?.content ?? ''
+    if (!res?.content) return ''
+    return res.meta.spoiler === 'kp_only' ? res.content : UNREVIEWED_EVIDENCE_LABEL + '\n' + res.content
   } catch {
     // 预取链路失败（含动态 import 失败）→ 静默降级为空（回合照常）
     return ''
