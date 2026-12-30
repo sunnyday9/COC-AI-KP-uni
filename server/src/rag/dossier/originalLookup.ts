@@ -413,9 +413,9 @@ function parseAnswer(raw: string): { answer: string; quote: string; found: boole
 }
 
 /** 默认原文读取：readStoryForRag + 进程内 TTL 缓存（PDF OCR 很贵，逐次读不可行）。 */
-async function defaultLoadStoryText(userId: number, scriptId: string, now: () => number): Promise<string | null> {
+export async function loadStorySource(userId: number, scriptId: string, now: () => number, revision?: string): Promise<string | null> {
   if (SHARED_ROOMS_ENABLED) return null
-  const key = `${userId}:${scriptId}`
+  const key = JSON.stringify([userId, scriptId, revision])
   const hit = textCache.get(key)
   if (hit && now() - hit.at < CACHE_TTL_MS) return hit.text
   const raw = await readStoryForRag(userId, scriptId)
@@ -457,7 +457,7 @@ export async function verifyOriginal(
     deps.preparedStory?.gaps ?? (deps.loadGaps ?? (() => loadGaps(storyOwnerId, deps.scriptId)))().catch(() => null),
     deps.preparedStory?.dossier ?? (deps.loadDossier ?? (() => loadDossier(storyOwnerId, deps.scriptId)))().catch(() => null),
   ])
-  if (gaps?.sourceRevision !== dossier?.sourceRevision) {
+  if (gaps?.sourceRevision !== dossier?.sourceRevision || (dossier?.scriptId && dossier.scriptId !== deps.scriptId)) {
     return {
       content: renderUnavailable('剧本档案正在更新，请稍后查证'),
       meta: {
@@ -476,7 +476,7 @@ export async function verifyOriginal(
   try {
     storyText = deps.preparedStory?.sourceText ?? (deps.loadStoryText
       ? await deps.loadStoryText()
-      : await defaultLoadStoryText(storyOwnerId, deps.scriptId, now))
+      : await loadStorySource(storyOwnerId, deps.scriptId, now, dossier?.sourceRevision))
   } catch {
     storyText = null
   }
@@ -507,25 +507,66 @@ export async function verifyOriginal(
 
   let answer = ''
   let quote = ''
-  let lastErr = ''
   for (let attempt = 0; attempt < ASK_ATTEMPTS; attempt++) {
     try {
       const raw = await ask(messages, ASK_MAX_TOKENS)
       const parsed = parseAnswer(raw)
       if (parsed.answer) {
-        answer = parsed.answer
+        // Only a contiguous source span can substantiate a citation. For prose
+        // responses retain a matching clause, never an unsupported remainder.
+        const inSource = (value: string) => loc.windows.some(w => storyText.slice(w.start, w.end).includes(value))
+        const hasSubstantiatedQuote = parsed.quote.length >= 4 && inSource(parsed.quote)
+        const isBenignSkip = (target: string, start: number, end: number) => {
+          for (let i = start; i < end; i++) {
+            const ch = target[i]!
+            if (/[的得地]/.test(ch)) continue
+            if (ch === '上' && i > 0 && /[^\s不没未无非别禁以]/.test(target[i - 1]!) && /[刻写印标挂放贴绘画摆留]/.test(target[i + 1] ?? '')) continue
+            return false
+          }
+          return true
+        }
+        const isCloseQuoteClause = (clause: string, target: string) => {
+          if (clause.length < 4) return false
+          let qi = 0
+          for (const ch of clause) {
+            const next = target.indexOf(ch, qi)
+            if (next < 0 || !isBenignSkip(target, qi, next)) return false
+            qi = next + 1
+          }
+          return isBenignSkip(target, qi, target.length)
+        }
+        const quoteSubstantiatesAnswer = (rawAnswer: string, verifiedQuote: string) => {
+          const clauses = rawAnswer.split(/[，。！？；\n]+/).map(part => part.trim()).filter(Boolean)
+          const quoteClauses = verifiedQuote.split(/[，。！？；\n]+/).map(part => part.trim()).filter(Boolean)
+          if (!clauses.length || !quoteClauses.length) return false
+          return clauses.every(clause =>
+            inSource(clause) || quoteClauses.some(target => isCloseQuoteClause(clause, target)),
+          )
+        }
+        const proseEvidence = parsed.quote
+          ? ''
+          : parsed.answer.split(/[，。！？；\n]/).find(part => part.trim().length >= 6 && inSource(part.trim()))?.trim() ?? ''
+        const verified = parsed.found && (parsed.quote
+          ? hasSubstantiatedQuote && quoteSubstantiatesAnswer(parsed.answer, parsed.quote)
+          : Boolean(proseEvidence))
+        if (!verified) {
+          return {
+            content: (spoiler.level === 'kp_only' ? VERIFY_SPOILER_MARKER : '') + renderUnavailable('未找到可核验的原文引用'),
+            meta: { ok: false, tier: loc.tier, spoiler: spoiler.level, cached: false, chars: loc.chars,
+              reason: 'unverified-citation', durationMs: Date.now() - started },
+          }
+        }
+        answer = parsed.quote ? parsed.answer : proseEvidence
         quote = parsed.quote
-        lastErr = ''
         break
       }
-      lastErr = 'empty answer'
-    } catch (e) {
-      lastErr = e instanceof Error ? e.message : String(e)
+    } catch {
+      // Upstream errors can contain private payloads. Retry without reflecting them.
     }
     if (attempt < ASK_ATTEMPTS - 1) await new Promise((r) => setTimeout(r, ASK_BACKOFF_MS))
   }
   if (!answer) {
-    const content = renderUnavailable(`原文查证调用失败（${clip(lastErr || 'unknown', 60).text}）`)
+    const content = renderUnavailable('原文查证调用失败')
     return {
       content,
       meta: {

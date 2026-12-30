@@ -70,6 +70,7 @@ vi.mock('../../rag/supplementService.js', () => ({
 }))
 
 import { runKpTurn } from '../kpTurnService.js'
+import { buildSupplement } from '../../rag/supplementService.js'
 import type { WebSocket } from 'ws'
 import { handleRoomJoin, handleRoomLeave } from '../../ws/rooms.js'
 import { RoomService, createRoom, startRoom, createSoloRoom, joinRoom, joinRoomByInviteCode, getOrCreateRoom, transferOwnership, _clearRoomRegistryForTests } from '../roomService.js'
@@ -157,8 +158,17 @@ describe('RoomService 回合上下文收口', () => {
     runKpTurnMock.mockClear()
 
     room.addClue('泥泞脚印', 'c1')
+    vi.mocked(buildSupplement).mockClear()
     await room.submitPlayerChat(userId, '我检查校门')
     await vi.waitFor(() => expect(runKpTurnMock).toHaveBeenCalledTimes(1))
+
+    const supplementCall = vi.mocked(buildSupplement).mock.calls.at(-1)?.[0]
+    expect(supplementCall?.authorization).toEqual({
+      knownClueIds: ['c1'],
+      knownClues: ['泥泞脚印'],
+      planning: true,
+    })
+    expect(supplementCall?.authorization).not.toHaveProperty('actionText')
 
     const call = runKpTurnMock.mock.calls[0]!
     const messages = call[1].messages as { role: string; content: string }[]

@@ -146,6 +146,8 @@ export interface DossierClue {
   requiredClues?: string[]
   /** Where the clue is found (scene id or free text). */
   location?: string
+  /** True only for directly readable current-scene clues requiring no check or prerequisite. */
+  public?: boolean
 }
 
 /** 场景间切换边：from/to 引用场景 id 或名字（跨批生成时用名字，合并后按 id 归一化）。 */
@@ -388,6 +390,7 @@ function parseClue(c: unknown): DossierClue | null {
     obtainCondition: typeof cl.obtainCondition === 'string' ? cl.obtainCondition : undefined,
     requiredClues: strArray(cl.requiredClues),
     location: typeof cl.location === 'string' ? cl.location : undefined,
+    ...(typeof cl.public === 'boolean' ? { public: cl.public } : {}),
   }
 }
 

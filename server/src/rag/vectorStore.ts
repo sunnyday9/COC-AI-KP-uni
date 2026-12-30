@@ -462,6 +462,7 @@ export async function queryChunks(params: {
   topK?: number
   getEmbedding?: (text: string) => Promise<number[]>
   preparedIndex?: StoredIndex
+  requireIndex?: boolean
 }): Promise<{ chunks: { id: string; content: string; metadata: Record<string, unknown>; type: string; distance: number }[] }> {
   const query = params.query
   const userId = params.userId
@@ -475,7 +476,10 @@ export async function queryChunks(params: {
   const idx = params.preparedIndex
     ? getPreparedIndex(params.preparedIndex)
     : getOrLoadIndex(userId, scriptId)
-  if (!idx || idx.scriptId !== scriptId || !idx.docs.length) return { chunks: [] }
+  if (!idx || idx.scriptId !== scriptId || !idx.docs.length) {
+    if (params.requireIndex) throw new Error('story-index-unavailable')
+    return { chunks: [] }
+  }
 
   const queryTfidf = tfidfVector(tokenize(query || ''), idx.idf)
   let queryVector: number[] | null = null

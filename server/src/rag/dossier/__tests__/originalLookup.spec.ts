@@ -262,6 +262,45 @@ describe('originalLookup: verifyOriginal 端到端（注入 LLM）', () => {
 
   beforeEach(() => clearVerifyCaches())
 
+  it.each([
+    { answer: '柜子里有信', quote: '夹层里藏着信', found: true },
+    { answer: '柜子里有信', quote: '祭坛上刻着三颗眼状纹样', found: false },
+    { answer: '柜子里有信', quote: '', found: true },
+  ])('does not treat unverified text as a source ($quote, $found)', async reply => {
+    const { deps } = mkDeps(async () => JSON.stringify(reply))
+    const res = await verifyOriginal({ question: '柜子里有什么？', scene: '祭坛厅' }, deps)
+    expect(res.meta.ok).toBe(false)
+    expect(res.content).toContain('未取得')
+    expect(res.content).not.toContain('有信')
+    expect(res.content).not.toContain('藏着信')
+  })
+
+  it.each([
+    { answer: '祭坛上刻着三颗眼状纹样，而且地窖里关着失踪的画家。', quote: '祭坛上刻着三颗眼状纹样', found: true },
+    { answer: '祭坛上没有三颗眼状纹样', quote: '祭坛上刻着三颗眼状纹样', found: true },
+    { answer: '有纹样', quote: '纹样', found: true },
+  ])('rejects fabricated remainders, polarity flips, or too-short quotes ($answer)', async reply => {
+    const { deps } = mkDeps(async () => JSON.stringify(reply))
+    const res = await verifyOriginal({ question: '祭坛上刻着什么纹样？', scene: '祭坛厅' }, deps)
+    expect(res.meta.ok).toBe(false)
+    expect(res.content).toContain('未取得')
+    expect(res.content).not.toContain('地窖里关着失踪的画家')
+    expect(res.content).not.toContain('没有三颗眼状纹样')
+  })
+
+  it.each([
+    { source: '守门人拒绝让我们进入祭坛。', answer: '守门人让我们进入祭坛', quote: '守门人拒绝让我们进入祭坛', found: true },
+    { source: '档案室大门无法从内侧打开。', answer: '档案室大门从内侧打开', quote: '档案室大门无法从内侧打开', found: true },
+    { source: '管事否认见过那封密信。', answer: '管事见过那封密信', quote: '管事否认见过那封密信', found: true },
+  ])('rejects answers that drop multi-character polarity words ($answer)', async reply => {
+    const customText = makeStory().replace('场景A的第一段原文：祭坛上刻着三颗眼状纹样，香炉里积着黑色的灰。', `场景A的第一段原文：${reply.source}`)
+    const { deps } = mkDeps(async () => JSON.stringify({ answer: reply.answer, quote: reply.quote, found: reply.found }))
+    const res = await verifyOriginal({ question: '场景A发生了什么？', scene: '祭坛厅' }, { ...deps, loadStoryText: async () => customText })
+    expect(res.meta.ok).toBe(false)
+    expect(res.content).toContain('未取得')
+    expect(res.content).not.toContain(reply.answer)
+  })
+
   it('定位 → 一次全新上下文 LLM 调用（原文窗口 + 问题）→ 渲染结论', async () => {
     const { ask, deps } = mkDeps()
     const res = await verifyOriginal({ question: '祭坛上刻着什么纹样？', scene: '祭坛厅' }, deps)

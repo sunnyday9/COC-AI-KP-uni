@@ -3,7 +3,7 @@
  *
  * 用法（training 工作区内）：
  *   npm run export -- --out kp-context.jsonl [--db server/data/ai-kp.db] [--room <id>...]
- *     [--no-rooms] [--no-orphan-wire]
+ *     [--no-rooms] [--no-orphan-wire] [--rebuild-prompt-version v1|v2]
  *
  * IO 边界：--db / --out 相对路径分别解析到各自的允许根目录内，越界（../ 逃逸）
  * 一律拒绝——
@@ -17,13 +17,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { exportKpContext, renderJsonl } from './exporter.js'
+import { exportKpContext, renderJsonl, type ExportOptions } from './exporter.js'
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const DB_ROOT = path.resolve(process.env.KP_EXPORT_DB_ROOT ?? REPO_ROOT)
 const OUT_ROOT = path.resolve(process.env.KP_EXPORT_OUT_ROOT ?? path.join(REPO_ROOT, 'training', 'out'))
 
-const USAGE = `用法: npm run export -- --out <file.jsonl> [--db <path>] [--room <id>...] [--no-rooms] [--no-orphan-wire]
+const USAGE = `用法: npm run export -- --out <file.jsonl> [--db <path>] [--room <id>...] [--no-rooms] [--no-orphan-wire] [--rebuild-prompt-version v1|v2]
 IO 根目录: --db ⊆ ${DB_ROOT}（KP_EXPORT_DB_ROOT 可改） / --out ⊆ ${OUT_ROOT}（KP_EXPORT_OUT_ROOT 可改）`
 
 interface CliArgs {
@@ -32,6 +32,7 @@ interface CliArgs {
   rooms: string[]
   includeRooms: boolean
   includeOrphanWire: boolean
+  rebuildPromptVersion?: ExportOptions['rebuildPromptVersion']
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -55,6 +56,14 @@ function parseArgs(argv: string[]): CliArgs {
       case '--room': args.rooms.push(next()); break
       case '--no-rooms': args.includeRooms = false; break
       case '--no-orphan-wire': args.includeOrphanWire = false; break
+      case '--rebuild-prompt-version': {
+        const version = next()
+        if (version !== 'v1' && version !== 'v2') {
+          throw new Error('--rebuild-prompt-version 只接受 v1 或 v2')
+        }
+        args.rebuildPromptVersion = version
+        break
+      }
       case '--help': case '-h': throw new Error(USAGE)
       default: throw new Error(`未知参数: ${a}\n${USAGE}`)
     }
@@ -82,6 +91,7 @@ function main(): void {
     roomIds: args.rooms,
     includeRooms: args.includeRooms,
     includeOrphanWire: args.includeOrphanWire,
+    rebuildPromptVersion: args.rebuildPromptVersion,
   })
 
   const jsonl = renderJsonl(result.lines)

@@ -34,6 +34,7 @@ import {
   injectCharacterRoster,
   type RoomChatMessage,
   type RoomPromptInput,
+  type RoomPromptVersion,
 } from '../../server/src/services/kpPromptService.js'
 
 /* ── 输出形态 ─────────────────────────────────────────────── */
@@ -88,6 +89,8 @@ export interface ExportOptions {
   roomIds?: string[]
   includeRooms?: boolean
   includeOrphanWire?: boolean
+  /** Version of the prompt used on rebuilt rows. Defaults to the runtime prompt. */
+  rebuildPromptVersion?: RoomPromptVersion
 }
 
 /* ── DB 行与游戏流切片 ─────────────────────────────────────── */
@@ -234,7 +237,11 @@ function characterMap(src: GameContextSource): Record<string, COCCharacterSheet>
 }
 
 /** 终局快照确定性重建一个回合的 context（与 flushTurn → runKpTurn 的组装路径同源）。 */
-function rebuildContext(src: GameContextSource, turn: StreamTurn): RoomChatMessage[] {
+function rebuildContext(
+  src: GameContextSource,
+  turn: StreamTurn,
+  promptVersion?: RoomPromptVersion,
+): RoomChatMessage[] {
   const map = characterMap(src)
   const input: RoomPromptInput =
     turn.kind === 'opening'
@@ -250,8 +257,8 @@ function rebuildContext(src: GameContextSource, turn: StreamTurn): RoomChatMessa
         }
   const base =
     turn.kind === 'opening'
-      ? buildRoomOpeningMessages(input, '')
-      : buildRoomTurnMessages(input, '', turn.batchContent)
+      ? buildRoomOpeningMessages(input, '', { promptVersion })
+      : buildRoomTurnMessages(input, '', turn.batchContent, { promptVersion })
   return injectCharacterRoster(base, map) as RoomChatMessage[]
 }
 
@@ -353,7 +360,7 @@ export function exportKpContext(options: ExportOptions): ExportResult {
               batchPlayerMessages: turn.batch.length, ragContextChars: 0,
               caveats: turn.kind === 'opening' ? [CAVEAT_RAG] : [CAVEAT_RAG, CAVEAT_FINAL_STATE],
             },
-            rebuildContext(src, turn),
+            rebuildContext(src, turn, options.rebuildPromptVersion),
           )
         }
       }

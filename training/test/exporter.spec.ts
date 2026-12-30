@@ -9,6 +9,7 @@
  *  - 用 e2e demo 剧本局做 fixture 快照测试 → fixtureDb（旧图书馆的铜钥匙）。
  */
 import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { COC_KP_TOOLS } from '../../shared/tools/cocTools.js'
 import type { Message } from '../../shared/types/game.js'
@@ -18,7 +19,7 @@ import {
   injectCharacterRoster,
   type RoomPromptInput,
 } from '../../server/src/services/kpPromptService.js'
-import { exportKpContext, extractStreamTurns, renderJsonl } from '../src/exporter.js'
+import { exportKpContext, extractStreamTurns, renderJsonl, type ExportOptions } from '../src/exporter.js'
 import { ROOM_ID, createFixtureDb, roomDemoLibState, type FixtureDb } from './fixtureDb.js'
 
 let fixture: FixtureDb
@@ -31,8 +32,8 @@ afterEach(() => {
   fixture.dispose()
 })
 
-function exportAll() {
-  return exportKpContext({ dbPath: fixture.dbPath })
+function exportAll(rebuildPromptVersion?: ExportOptions['rebuildPromptVersion']) {
+  return exportKpContext({ dbPath: fixture.dbPath, rebuildPromptVersion })
 }
 
 /** 金样本投影：tools 只留名字清单（全量 tools 由独立断言深等，快照聚焦 meta + messages）。 */
@@ -129,11 +130,45 @@ describe('demo 剧本局金样本导出（票 #38）', () => {
     expect(orphan.messages[1]).toEqual({ role: 'user', content: '【钟明】我翻阅那本破损日记的残页。' })
   })
 
-  it('金样本快照：demo 剧本局全量输出逐字节锁定（fixtures/gold-demo-export.json）', () => {
-    const { lines } = exportAll()
+  it('v1 金样本快照：demo 剧本局全量输出逐字节锁定（fixtures/gold-demo-export.json）', async () => {
+    const { lines } = exportAll('v1')
     expect(renderJsonl(lines)).toContain('"meta"')
     const gold = JSON.stringify(goldProjection(lines), null, 2)
-    expect(gold).toMatchFileSnapshot(path.resolve(import.meta.dirname, '../fixtures/gold-demo-export.json'))
+    await expect(gold).toMatchFileSnapshot(path.resolve(import.meta.dirname, '../fixtures/gold-demo-export.json'))
+  })
+
+  it('提示词版本只影响无采样回合，缺省重建使用当前提示词', () => {
+    const current = exportAll()
+    const archived = exportAll('v1')
+    expect(current).toEqual(exportAll('v2'))
+    expect(current.stats).toEqual(archived.stats)
+    expect(current.lines.filter(line => line.meta.source === 'wire')).toEqual(
+      archived.lines.filter(line => line.meta.source === 'wire'),
+    )
+    expect(archived.lines[2]!.meta).toEqual(current.lines[2]!.meta)
+    expect(archived.lines[2]!.tools).toEqual(current.lines[2]!.tools)
+    expect(archived.lines[2]!.messages.slice(1)).toEqual(current.lines[2]!.messages.slice(1))
+    expect(archived.lines[2]!.messages[0]!.content).toContain('使用全部感官')
+    expect(current.lines[2]!.messages[0]!.content).toContain('以玩家本轮最新有效行动为准')
+    expect(current.lines[2]!.messages[0]!.content).not.toContain('使用全部感官')
+  })
+
+  it('无采样开场也按指定版本重建，并保持开场请求不变', () => {
+    const db = new DatabaseSync(fixture.dbPath)
+    try {
+      db.prepare('DELETE FROM kp_wire_samples WHERE room_id = ? AND turn_seq = 1').run(ROOM_ID)
+    } finally {
+      db.close()
+    }
+
+    const current = exportAll().lines[0]!
+    const archived = exportAll('v1').lines[0]!
+    expect(archived.meta).toEqual(current.meta)
+    expect(archived.meta).toMatchObject({ kind: 'opening', source: 'rebuilt' })
+    expect(archived.messages[0]!.content).toContain('让调查员无法忽视、立刻有可做的事')
+    expect(current.messages[0]!.content).toContain('禁止虚构开场线索')
+    expect(archived.messages.slice(1)).toEqual([{ role: 'user', content: OPENING_USER_REQUEST }])
+    expect(current.messages.slice(1)).toEqual(archived.messages.slice(1))
   })
 })
 

@@ -13,6 +13,7 @@
 import crypto from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { RoomStoryBundle } from './roomStoryRevision.js'
+import type { TurnRetrievalDiagnostics } from './turnKnowledge.js'
 import * as roomStorage from './roomStorage.js'
 export { reapRoomPresence, registerRoomPresence, removeRoomPresence, renewRoomPresence, RoomWorkerBusyError, type RoomPresence } from './roomStorage.js'
 import { logger } from '../utils/logging.js'
@@ -42,6 +43,17 @@ import type {
 } from '../../../shared/types/room.js'
 import type { COCCharacterSheet } from '../../../shared/types/character.js'
 import type { Message } from '../../../shared/types/game.js'
+
+function logTurnRetrieval(
+  roomId: string,
+  stage: 'turn' | 'opening',
+  retrieval: TurnRetrievalDiagnostics | undefined,
+): void {
+  if (!retrieval || retrieval.status === 'success') return
+  const payload = { roomId, stage, ...retrieval }
+  if (retrieval.status === 'empty') logger.info('turn retrieval empty', payload)
+  else logger.warn('turn retrieval degraded or failed', payload)
+}
 
 /** 房间阶段（shared 单一来源别名——评审候选 3）。 */
 export type RoomPhase = SharedRoomPhase
@@ -1166,7 +1178,10 @@ export class RoomService {
         scene: this.scene,
         playerText: merged,
         stage: 'turn',
+        openClues: this.clues.map((clue) => clue.id),
+        knownClues: this.clues.map((clue) => clue.description),
       }))
+      logTurnRetrieval(this.roomId, 'turn', knowledge.retrieval)
       // Wait for any concurrent room governance command before invoking the Keeper.
       if (!await withRoomCommand(this.roomId, async () => canRunTurn() && await this.renewWorkerLease())) return
       const chatMessages = buildRoomTurnMessages(
@@ -1178,6 +1193,7 @@ export class RoomService {
           sceneBlock: knowledge.sceneBlock,
           verifyBlock: knowledge.verifyBlock,
           supplement: knowledge.supplement,
+          retrieval: knowledge.retrieval,
           contextBudgetChars: this.contextBudgetChars,
         },
       )
@@ -1406,6 +1422,7 @@ export class RoomService {
           getStoryOwnerId: () => this.storyOwnerId ?? this.ownerId,
           getStoryId: () => this.storyId,
           getScene: () => draft ? draft.scene : this.scene,
+          getClues: () => draft ? draft.clues : this.clues,
           execution,
           ...(preparedStory ? { preparedStory } : {}),
         }),
@@ -1838,7 +1855,10 @@ export class RoomService {
         scene: this.scene,
         playerText: '',
         stage: 'opening',
+        openClues: this.clues.map((clue) => clue.id),
+        knownClues: this.clues.map((clue) => clue.description),
       }))
+      logTurnRetrieval(this.roomId, 'opening', knowledge.retrieval)
       if (this.ownershipVersion !== turnOwnershipVersion) {
         this.openingStarted = false
         retryOpening = true
@@ -1849,6 +1869,7 @@ export class RoomService {
         workflow: this.workflow,
         sceneBlock: knowledge.sceneBlock,
         supplement: knowledge.supplement,
+        retrieval: knowledge.retrieval,
       })
       const firstCharacterId = [...this.characters.keys()][0] ?? null
       await this.runKpTurnForRoom(

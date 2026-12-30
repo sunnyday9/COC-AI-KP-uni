@@ -22,8 +22,10 @@
  * 对知识层实现（dossierCore / coverageGaps / supplementService / supplementAssembly /
  * prefetch / dossierLookupTools / ragService / settingsService）保持动态 import（Mimosa
  * 门禁安全边界：轻消费方不背重依赖链，RoomService → 本模块同样走动态 import）。
- * 任何失败一律静默降级为空串/空块——回合不因知识装配中断（既有约定）。
+ * 装配失败不阻断回合。检索状态与注入文本分开传递。
  */
+import { resolvePlayerAction } from '../agent/kpIntent.js'
+import { scopedSceneDossier } from '../rag/evidencePolicy.js'
 import { SHARED_ROOMS_ENABLED } from '../config.js'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -32,6 +34,11 @@ import type { SceneCoverage } from '../rag/dossier/coverageGaps.js'
 import type { StoryLookupHandler, StoryLookupInput } from '../rag/dossier/dossierLookupTools.js'
 import type { RoomStoryBundle } from './roomStoryRevision.js'
 import type { DossierEnding } from '../rag/dossier/schema.js'
+import type {
+  SupplementAuthorization, SupplementResult,
+  SupplementFailureStage,
+  SupplementStatus,
+} from '../rag/supplementService.js'
 import { logger } from '../utils/logging.js'
 import { keeperAuxiliaryChat, type KeeperExecution } from './kpAdmission.js'
 
@@ -63,6 +70,34 @@ export interface TurnKnowledgeInput {
   /** 玩家合并发言（含【玩家名】前缀；rag 检索 / 补充层 / 预取共用）。opening 传 ''。 */
   playerText: string
   stage: TurnStage
+  /** Known clue ids (e.g. room openClues) used to authorize cross-scene evidence. */
+  openClues?: string[]
+  /** Known clue descriptions authorized for this turn (room clues / granted clues). */
+  knownClues?: string[]
+  /** World/state facts that may authorize matching cross-scene evidence. */
+  worldFacts?: string[]
+
+}
+
+/** Content-free retrieval diagnostics for the turn (safe for traces/tests). */
+export interface TurnRetrievalDiagnostics {
+  mode: 'plain' | 'supplement'
+  status: SupplementStatus
+  failureStage: SupplementFailureStage
+  degraded: boolean
+  hasError: boolean
+  errorCategory?: string
+  blocks: number
+  chars: number
+  droppedSpoiler: number
+  droppedOverlap: number
+  droppedInvalidOffset: number
+  droppedInvalidCitation: number
+  droppedWrongStory: number
+  droppedStale: number
+  droppedDuplicate: number
+  droppedUnauthorized: number
+  droppedWrongScene: number
 }
 
 /** 装配产物：提示词知识块（buildRoomTurn/OpeningMessages 的直通参数）+ 采样注入列。 */
@@ -85,6 +120,8 @@ export interface TurnKnowledge {
   terminalEndings: DossierEnding[]
   /** wire 采样「注入列」——拼装口径全仓唯一（见模块头注释）。 */
   wireInjectionText: string
+  /** Retrieval outcome/telemetry (present when retrieval ran; no raw content). */
+  retrieval?: TurnRetrievalDiagnostics
 }
 
 /** 实验追踪（PREFETCH_TRACE / SUPPLEMENT_TRACE=<path>，默认关）：逐行 JSONL，
@@ -100,6 +137,56 @@ function appendTraceFile(envName: string, roomId: string, storyId: string | null
   }
 }
 
+function buildAuthorization(input: TurnKnowledgeInput): SupplementAuthorization {
+  const intent = resolvePlayerAction(input.playerText).intent
+  return {
+    knownClueIds: input.openClues,
+    knownClues: input.knownClues,
+    worldFacts: input.worldFacts,
+    planning: input.stage === 'turn' && (intent === 'investigate' || intent === 'skill_check'),
+  }
+}
+
+function retrievalDiagnostics(mode: 'plain' | 'supplement', result: SupplementResult): TurnRetrievalDiagnostics {
+  const { blocks, chars, status, failureStage, degraded, error } = result
+  return {
+    mode, status, failureStage, degraded, hasError: !!error || status === 'error',
+    ...(error ? { errorCategory: failureStage ?? 'error' } : {}),
+    blocks: blocks.length, chars,
+    droppedSpoiler: result.droppedSpoiler,
+    droppedOverlap: result.droppedOverlap,
+    droppedInvalidOffset: result.droppedInvalidOffset,
+    droppedInvalidCitation: result.droppedInvalidCitation,
+    droppedWrongStory: result.droppedWrongStory,
+    droppedStale: result.droppedStale,
+    droppedDuplicate: result.droppedDuplicate,
+    droppedUnauthorized: result.droppedUnauthorized,
+    droppedWrongScene: result.droppedWrongScene,
+  }
+}
+
+function failedRetrievalDiagnostics(mode: 'plain' | 'supplement'): TurnRetrievalDiagnostics {
+  return {
+    mode,
+    status: 'error',
+    failureStage: 'retrieval',
+    degraded: false,
+    hasError: true,
+    errorCategory: 'retrieval',
+    blocks: 0,
+    chars: 0,
+    droppedSpoiler: 0,
+    droppedOverlap: 0,
+    droppedInvalidOffset: 0,
+    droppedInvalidCitation: 0,
+    droppedWrongStory: 0,
+    droppedStale: 0,
+    droppedDuplicate: 0,
+    droppedUnauthorized: 0,
+    droppedWrongScene: 0,
+  }
+}
+
 /**
  * 回合知识装配唯一入口：两条回合路径（flushTurn / opening）各一行调用。
  * 内部次序与原两处装配逐一同构：知识块与剧本名并行 → 预取与补充层并行
@@ -107,8 +194,10 @@ function appendTraceFile(envName: string, roomId: string, storyId: string | null
  */
 export async function assembleTurnKnowledge(input: TurnKnowledgeInput): Promise<TurnKnowledge> {
   const isOpening = input.stage === 'opening'
-  const ragQuery = isOpening ? OPENING_RAG_QUERY : input.playerText
-  const supplementQuery = isOpening ? '' : input.playerText
+  const action = resolvePlayerAction(input.playerText)
+  const effective = action.blockedTools.length ? action.effectiveText : input.playerText
+  const ragQuery = isOpening ? OPENING_RAG_QUERY : effective
+  const supplementQuery = isOpening ? '' : effective
   // Both dossier operations dynamically import dossierCore. Keeping them out
   // of the same Promise.all avoids duplicate concurrent module loads in the
   // Vitest mocker and still leaves the independent RAG operations parallel.
@@ -124,15 +213,17 @@ export async function assembleTurnKnowledge(input: TurnKnowledgeInput): Promise<
   // 档案对不上措辞时先跑一次查证，结论并入本轮 system，对玩家不可见——P26 已证
   // 纯提示词无法让 KP 主动查证）；补充层是纹理（ADR-0007）。两者互不依赖，失败
   // 一律静默降级为空。opening 不触发预取（无玩家问句）。
-  const [verifyBlock, supplement] = await Promise.all([
-    isOpening ? '' : prefetchVerification(input, input.playerText, knowledge),
+  const [verifyBlock, supplementOutcome] = await Promise.all([
+    isOpening ? '' : prefetchVerification(input, effective, knowledge),
     fetchTurnSupplement(input, supplementQuery, knowledge),
   ])
+  const supplement = supplementOutcome.text
   // wire 采样注入列（M1-T6 语义扩展）：注入列 = 场景档案块 + 检索补充小节
   // （此前只有 rag 房的 ragContext）。采样落库的注入文本即"KP 本轮实际看到的
   // 知识块"，供 A/B 报告统计注入量与还原现场。
   const wireInjectionText =
     [knowledge.sceneBlock, supplement].filter((s) => !!s && s.trim().length > 0).join('\n\n') || knowledge.ragContext
+  const retrieval = input.workflow === 'dossier' ? supplementOutcome.retrieval : knowledge.retrieval
   return {
     ragContext: knowledge.ragContext,
     sceneBlock: knowledge.sceneBlock,
@@ -143,6 +234,7 @@ export async function assembleTurnKnowledge(input: TurnKnowledgeInput): Promise<
     storyName,
     terminalEndings: knowledge.terminalEndings,
     wireInjectionText,
+    ...(retrieval ? { retrieval } : {}),
   }
 }
 
@@ -151,13 +243,19 @@ export async function assembleTurnKnowledge(input: TurnKnowledgeInput): Promise<
 async function fetchKnowledge(
   input: TurnKnowledgeInput,
   ragQuery: string,
-): Promise<{ ragContext: string; sceneBlock: string; sceneName?: string; coverage?: SceneCoverage | null; storyName?: string; terminalEndings: DossierEnding[] }> {
+): Promise<{ ragContext: string; sceneBlock: string; sceneName?: string; coverage?: SceneCoverage | null; storyName?: string; terminalEndings: DossierEnding[]; retrieval?: TurnRetrievalDiagnostics }> {
   if (!input.storyId) return { ragContext: '', sceneBlock: '', terminalEndings: [] }
   if (input.workflow === 'dossier') {
     const d = await fetchDossierContext(input)
     return { ragContext: '', sceneBlock: d.block, sceneName: d.sceneName, coverage: d.coverage, storyName: d.storyName, terminalEndings: d.terminalEndings }
   }
-  return { ragContext: await fetchRagContext(input, ragQuery), sceneBlock: '', terminalEndings: [] }
+  const rag = await fetchRagContext(input, ragQuery)
+  return {
+    ragContext: rag.text,
+    sceneBlock: '',
+    terminalEndings: [],
+    ...(rag.retrieval ? { retrieval: rag.retrieval } : {}),
+  }
 }
 
 /** 剧本名（rag 索引清单 / dossier 档案；失败回退 ''）。 */
@@ -182,21 +280,22 @@ async function fetchStoryName(input: TurnKnowledgeInput): Promise<string> {
  * query → 嵌入 → 向量召回 → 本地 cross-encoder rerank → 渲染块文本。
  *
  * 与档案房的差别（同一套检索，两种装配语义）：
- *  - `mode: 'plain'`——rag 房没有档案块，所以**不做**档案重叠剔除与场景归属排序
- *    （审查发现：两者都会把 rag 房自己的知识来源删掉/塌成 1 条）；
+ *  - `mode: 'plain'`——rag 房没有档案块，所以不做档案重叠剔除；但按共享证据策略
+ *    严格收窄到当前场景（以及显式已知线索/世界事实授权的跨场景块）；
  *  - `rawQuery`——玩家发言就是检索意图，不套场景名拼接与规则清洗；
  *  - 渲染块文本用 `renderBlock`（跨场景前缀必须保留），不另起小节标题
  *    （那属于档案房的双轨标注）。
  * 剧透硬闸两房共有。失败回退 ''——回合不因检索中断。
  */
-async function fetchRagContext(input: TurnKnowledgeInput, query: string): Promise<string> {
-  if (!input.storyId) return ''
+async function fetchRagContext(input: TurnKnowledgeInput, query: string): Promise<{ text: string; retrieval?: TurnRetrievalDiagnostics }> {
+  if (!input.storyId) return { text: '' }
   try {
     const { buildSupplement, defaultRewrite } = await import('../rag/supplementService.js')
     // renderBlock 取自装配模块本体（纯函数）——不经服务层 re-export，
     // 这样测试桩 supplementService（IO 层）时渲染口径仍是真的。
     const { renderBlock } = await import('../rag/supplementAssembly.js')
     const { buildGetEmbeddingForUser } = await import('./ragService.js')
+    const authorization = buildAuthorization(input)
     const res = await buildSupplement(
       {
         userId: input.storyOwnerId ?? input.ownerId,
@@ -204,7 +303,9 @@ async function fetchRagContext(input: TurnKnowledgeInput, query: string): Promis
         rawQuery: query,
         sceneName: input.scene ?? undefined,
         mode: 'plain',
+        useOpeningScene: !input.scene,
         enabled: true,
+        authorization,
       },
       {
         ...(input.preparedStory ? { preparedStory: input.preparedStory } : {}),
@@ -213,15 +314,16 @@ async function fetchRagContext(input: TurnKnowledgeInput, query: string): Promis
         rewrite: defaultRewrite(input.ownerId, undefined, input.execution && keeperAuxiliaryChat(input.execution, input.ownerId)),
         onEvent: (e) => {
           if (process.env.KP_LLM_DEBUG === '1') logger.debug('rag fetch event', { roomId: input.roomId, event: e })
+          appendTraceFile('SUPPLEMENT_TRACE', input.roomId, input.storyId, e)
         },
       },
     )
     const text = res.blocks.map(renderBlock).join('\n\n')
     if (process.env.KP_LLM_DEBUG === '1') logger.debug('rag fetch complete', { roomId: input.roomId, chars: text.length, degraded: res.degraded })
-    return text
+    return { text, retrieval: retrievalDiagnostics('plain', res) }
   } catch (err) {
-    if (process.env.KP_LLM_DEBUG === '1') logger.debug('rag fetch failed', { roomId: input.roomId, error: err instanceof Error ? err.message : String(err) })
-    return ''
+    if (process.env.KP_LLM_DEBUG === '1') logger.debug('rag fetch failed', { roomId: input.roomId })
+    return { text: '', retrieval: failedRetrievalDiagnostics('plain') }
   }
 }
 
@@ -236,7 +338,7 @@ async function fetchDossierContext(
     const { loadDossier, buildSceneBlock, listScenes, findScene, renderSceneUncovered } = await import('../rag/dossier/dossierCore.js')
     const { computeSceneCoverage, loadGaps } = await import('../rag/dossier/coverageGaps.js')
     const dossier = input.preparedStory?.dossier ?? await loadDossier(input.storyOwnerId ?? input.ownerId, input.storyId)
-    if (!dossier) return { block: '', terminalEndings: [] }
+    if (!dossier || (dossier.scriptId && dossier.scriptId !== input.storyId)) return { block: '', terminalEndings: [] }
     const scenes = listScenes(dossier)
     // 场景归属（#53）：房间 scene 为空（新局，还没切过场景）→ 回落档案首场景；
     // **有值但对不上任何档案场景 → 绝不安到别的场景上**（错喂 B 场景的块/在场 NPC/
@@ -252,8 +354,7 @@ async function fetchDossierContext(
       logger.debug('room scene did not match dossier scene', {
         roomId: input.roomId,
         storyId: input.storyId,
-        scene: wanted,
-        dossierScenes: scenes.slice(0, 8).map((scene) => scene.name),
+        scene: wanted.slice(0, 80),
         dossierSceneCount: scenes.length,
       })
     }
@@ -265,13 +366,13 @@ async function fetchDossierContext(
     const coverage = resolved?.id ? computeSceneCoverage(gaps, resolved.id) : null
     const block = unmatched
       ? renderSceneUncovered(wanted, scenes.map((s) => s.name))
-      : buildSceneBlock(dossier, resolved?.id ?? '', coverage)
+      : buildSceneBlock(scopedSceneDossier(dossier, resolved?.id ?? '', buildAuthorization(input)), resolved?.id ?? '', coverage)
     return { block, sceneName, coverage, storyName: dossier.storyName, terminalEndings: dossier.endings ?? [] }
   } catch (err) {
     // 静默降级为空块（既有约定：注入失败不阻断回合），但留可见诊断——
     // 否则"档案块凭空消失"（含 mock 缺导出这类编程错误）线上无从发现。
     if (process.env.KP_LLM_DEBUG === '1') {
-      logger.debug('dossier scene assembly failed', { roomId: input.roomId, storyId: input.storyId, error: err instanceof Error ? err.message : String(err) })
+      logger.debug('dossier scene assembly failed', { roomId: input.roomId, storyId: input.storyId })
     }
     return { block: '', terminalEndings: [] }
   }
@@ -289,16 +390,17 @@ async function fetchTurnSupplement(
   input: TurnKnowledgeInput,
   playerText: string,
   knowledge: { sceneName?: string } = {},
-): Promise<string> {
-  if (input.workflow !== 'dossier' || !input.storyId) return ''
+): Promise<{ text: string; retrieval?: TurnRetrievalDiagnostics }> {
+  if (input.workflow !== 'dossier' || !input.storyId) return { text: '' }
   try {
     const accountSettings = await import('./settingsService.js')
     const settings = SHARED_ROOMS_ENABLED
       ? await accountSettings.getGatewaySettings(input.ownerId)
       : accountSettings.getSettings(input.ownerId)
-    if (settings?.rag?.supplement === false) return ''
+    if (settings?.rag?.supplement === false) return { text: '' }
     const { buildSupplement, defaultRewrite } = await import('../rag/supplementService.js')
     const { buildGetEmbeddingForUser } = await import('./ragService.js')
+    const authorization = buildAuthorization(input)
     const res = await buildSupplement(
       {
         userId: input.storyOwnerId ?? input.ownerId,
@@ -306,6 +408,7 @@ async function fetchTurnSupplement(
         playerText,
         sceneName: knowledge.sceneName ?? input.scene ?? undefined,
         enabled: true,
+        authorization,
       },
       {
         ...(input.preparedStory ? { preparedStory: input.preparedStory } : {}),
@@ -318,10 +421,10 @@ async function fetchTurnSupplement(
         },
       },
     )
-    return res.section
+    return { text: res.section, retrieval: retrievalDiagnostics('supplement', res) }
   } catch (err) {
-    if (process.env.KP_LLM_DEBUG === '1') logger.debug('dossier supplement failed', { roomId: input.roomId, error: err instanceof Error ? err.message : String(err) })
-    return ''
+    if (process.env.KP_LLM_DEBUG === '1') logger.debug('dossier supplement failed', { roomId: input.roomId })
+    return { text: '', retrieval: failedRetrievalDiagnostics('supplement') }
   }
 }
 

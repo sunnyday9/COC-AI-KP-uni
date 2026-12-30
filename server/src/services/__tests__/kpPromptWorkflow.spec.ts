@@ -75,3 +75,68 @@ describe('kpPromptService: 预取查证块（P27）', () => {
     expect(rag).toBe('\n## 故事情报\nrag 情报')
   })
 })
+
+describe('kpPromptService: 叙事事实边界与最新行动约束（P1）', () => {
+  it('两个 workflow 均要求最新有效行动优先、日常动作简洁确认、感官细节受上下文约束', () => {
+    for (const wf of ['rag', 'dossier'] as const) {
+      const text = baseInstructionsFor(wf)
+      expect(text).not.toContain('使用全部感官（视觉、听觉、嗅觉、触觉）')
+      expect(text).toContain('以玩家本轮最新有效行动为准')
+      expect(text).toContain('已取消、否定或改口撤销的先前动作不得执行')
+      expect(text).toContain('无需检定的日常动作，简洁确认实际动作和状态即可')
+      expect(text).toContain('感官、环境、NPC 行为、线索与物件属性必须来自可信上下文或已确定游戏状态')
+      expect(text).toContain('不得为了提供选项而虚构事件、线索或替代玩家决定')
+      expect(text).toContain('合法上下文提供丰富细节时，可调动与该上下文相符的感官写出高质量中文叙事')
+      expect(text).toContain('不要补编细节')
+    }
+  })
+
+  it('rag 与 dossier 知识源说明均禁止在空/降级/查证失败时补编线索、感官或物件细节', () => {
+    expect(WORKFLOW_KNOWLEDGE_SOURCE.rag).toContain('线索、感官或物件细节')
+    expect(WORKFLOW_KNOWLEDGE_SOURCE.rag).toContain('为空、检索失败或降级时')
+    expect(WORKFLOW_KNOWLEDGE_SOURCE.rag).toContain('不要补编未知内容')
+    expect(WORKFLOW_KNOWLEDGE_SOURCE.dossier).toContain('线索、感官或物件细节')
+    expect(WORKFLOW_KNOWLEDGE_SOURCE.dossier).toContain('不要补编未知内容')
+  })
+
+  it('buildKnowledgeBlock 按 retrieval 状态区分 empty/degraded/error，缺省或 success 保持逐字节不变', () => {
+    const baseDiag = {
+      mode: 'plain' as const,
+      degraded: false,
+      hasError: false,
+      blocks: 0,
+      chars: 0,
+      droppedSpoiler: 0,
+      droppedOverlap: 0,
+      droppedInvalidOffset: 0,
+      droppedInvalidCitation: 0,
+      droppedWrongStory: 0,
+      droppedStale: 0,
+      droppedDuplicate: 0,
+      droppedUnauthorized: 0,
+      droppedWrongScene: 0,
+    }
+    expect(buildKnowledgeBlock('rag', '片段', '', '', '', undefined)).toBe('\n## 故事情报\n片段')
+    expect(buildKnowledgeBlock('rag', '片段', '', '', '', { ...baseDiag, status: 'success', failureStage: null, blocks: 1, chars: 2 })).toBe('\n## 故事情报\n片段')
+
+    const emptyRag = buildKnowledgeBlock('rag', '', '', '', '', { ...baseDiag, status: 'empty', failureStage: null })
+    expect(emptyRag).toContain('本轮未命中可用的剧本原文片段')
+    expect(emptyRag).toContain('不要补编细节')
+
+    const degradedRag = buildKnowledgeBlock('rag', '片段', '', '', '', { ...baseDiag, status: 'degraded', failureStage: 'rerank', degraded: true, blocks: 1, chars: 2 })
+    expect(degradedRag).toContain('降级状态（阶段：rerank）')
+    expect(degradedRag).toContain('## 故事情报\n片段')
+
+    const errorRag = buildKnowledgeBlock('rag', '', '', '', '', { ...baseDiag, status: 'error', failureStage: 'retrieval', hasError: true, errorCategory: 'retrieval' })
+    expect(errorRag).toContain('本轮检索失败（阶段：retrieval）')
+    expect(errorRag).toContain('暂时无法查证')
+
+    const dossierScene = '场景：旧图书馆'
+    expect(buildKnowledgeBlock('dossier', '', dossierScene, '', '', { ...baseDiag, mode: 'supplement', status: 'empty', failureStage: null }))
+      .toBe(`\n## 当前场景档案\n${dossierScene}`)
+    expect(buildKnowledgeBlock('dossier', '', dossierScene, '', '', { ...baseDiag, mode: 'supplement', status: 'degraded', failureStage: 'metadata', degraded: true }))
+      .toContain('补充检索处于降级状态（阶段：metadata）')
+    expect(buildKnowledgeBlock('dossier', '', dossierScene, '', '', { ...baseDiag, mode: 'supplement', status: 'error', failureStage: 'embedding', hasError: true, errorCategory: 'embedding' }))
+      .toContain('补充检索失败（阶段：embedding）')
+  })
+})
