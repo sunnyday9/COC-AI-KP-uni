@@ -54,7 +54,7 @@ const ASCII_CODE_TAG_RE = /(?<![A-Za-z0-9])([A-Za-z]{1,6}-\d{1,4})(?!\d)/g
 const CJK_CODE_TAG_RE = /([\u4e00-\u9fff]{1,6}-\d{1,4})(?!\d)/g
 const PURE_ASCII_RE = /^[a-z0-9_]+$/i
 const PARTIAL_NGRAM_LEN = 6
-const ENDGAME_OUTCOME_RE = /(?:游戏(?:已经)?结束|结束(?:了|过)?冒险|冒险(?:已经)?(?:结束|完结)|本局(?:已经)?完结|故事(?:已经)?(?:结束|完结)|故事到此为止|终止(?:了|过)?游戏|成功逃(?:离|出)(?:了|过)?|逃出生天)/
+const ENDGAME_OUTCOME_RE = /(?:游戏(?:已经)?结束|结束(?:了|过)?冒险|冒险(?:已经)?(?:结束|完结)|本局(?:已经)?完结|故事(?:已经)?(?:结束|完结)|故事到此为止|终止(?:了|过)?游戏)/
 const WITHDRAWN_ACTION_RE_BY_TOKEN: Record<string, RegExp> = {
   combat: /(?:攻击|挥拳|拳击|殴打|开枪|射击|格斗|砍向|刺向|扑向|打倒|击中)/,
   investigate: /(?:侦查|搜索|搜查|搜寻|翻找|翻阅)/,
@@ -64,7 +64,7 @@ const WITHDRAWN_ACTION_RE_BY_TOKEN: Record<string, RegExp> = {
   use_item: /(?:使用|掏出|拿出|服用|佩戴)/,
   talk_npc: /(?:交谈|询问|打听|说服|恐吓)/,
   skill_check: /(?:进行.{0,6}检定|投掷|掷骰)/,
-  endgame: /(?:游戏(?:已经)?结束|结束(?:了|过)?冒险|冒险(?:已经)?(?:结束|完结)|本局(?:已经)?完结|故事(?:已经)?(?:结束|完结)|故事到此为止|终止(?:了|过)?游戏|成功逃(?:离|出)(?:了|过)?|逃出生天|团灭|全员死亡|永久(?:性)?(?:疯狂|精神错乱)|真相大白|封存)/,
+  endgame: /(?:游戏(?:已经)?结束|结束(?:了|过)?冒险|冒险(?:已经)?(?:结束|完结)|本局(?:已经)?完结|故事(?:已经)?(?:结束|完结)|故事到此为止|终止(?:了|过)?游戏|团灭|全员死亡|永久(?:性)?(?:疯狂|精神错乱))/,
   san_encounter: /(?:陷入疯狂|失去理智|理智崩溃)/,
 }
 const WITHDRAWN_VERB_OBJ_RE = /(打开|翻开|拉开|掀开|推开|使用|检查|调查|搜索|搜查|拿走|拿起|结束|终止|迈步|往前走)(?:了|过)?([\u4e00-\u9fffA-Za-z0-9和与及、]{1,12})/g
@@ -591,6 +591,17 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
           code: 'executed_withdrawn_action',
           detail: '本轮尚未执行或已撤回的移动被写成已发生。',
           evidence: stepHit,
+        })
+      }
+    }
+    const withdrewEscape = view.contract.withdrawn.some((item) => /成功逃(?:离|出)|逃出生天/.test(item.label))
+    if (withdrewEscape && !/成功逃(?:离|出)|逃出生天/.test(view.contract.effectiveText)) {
+      const escapeHit = hasUnnegatedMatch(text, /(?:成功逃(?:离|出)(?:了|过)?|逃出生天)/)
+      if (escapeHit) {
+        violations.push({
+          code: 'executed_withdrawn_action',
+          detail: '本轮已撤回的逃离结局被写成已发生。',
+          evidence: escapeHit,
         })
       }
     }

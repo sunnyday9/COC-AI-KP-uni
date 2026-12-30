@@ -842,6 +842,18 @@ describe('KP turn execution and narrative delivery boundary', () => {
       }).accepted).toBe(false)
     }
 
+    for (const [prompt, draft] of [
+      ['我逃出房间。', '你成功逃出了房间，来到走廊。'],
+      ['我甩开追兵。', '你成功逃离了追捕者，继续向前。'],
+      ['我取消结束冒险。', '你没有结束冒险，继续调查封存的档案。'],
+    ] as const) {
+      const c = buildTurnActionContract({ turnId: 't_end_ok', userText: prompt, characters: null, activeCharacterId: null })
+      expect(validateNarrativeDraft(draft, {
+        contract: c, receipt: emptyReceiptFor(c),
+        authorizedDisclosable: [], restrictedTexts: [], knownSceneNames: [], currentScene: '档案室', priorContextTexts: [], characters: null,
+      }).accepted).toBe(true)
+    }
+
     const singleCjkView = {
       contract: codeContract, receipt: emptyReceiptFor(codeContract),
       authorizedDisclosable: ['甲-1'], restrictedTexts: [],
