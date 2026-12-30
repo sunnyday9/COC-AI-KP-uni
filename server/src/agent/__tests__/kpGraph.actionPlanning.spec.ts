@@ -377,11 +377,26 @@ describe('validation strips blocked model calls before execution', () => {
 })
 
 describe('stationary action authorization after a cancellation', () => {
-  it.each(['站原地', '站原处', '站在原处', '留在原位等候', '在原处待命'])('keeps the world unchanged when the player only says %s', async (action) => {
+  it.each([
+    '我取消攻击，不要挥拳，只站原地',
+    '我取消攻击，不要挥拳，只站原处',
+    '我取消攻击，不要挥拳，只站在原处',
+    '我取消攻击，不要挥拳，只留在原位等候',
+    '我取消攻击，不要挥拳，只在原处待命',
+    '我取消攻击，但站在原地',
+    '我取消攻击，但我站在原地',
+    '我取消攻击，可是站在原地',
+    '我取消攻击，仍然站在原地',
+    '我取消攻击，依旧站在原地',
+    '我取消攻击，继续保持原地不动',
+    '我取消攻击，站着不动',
+    '我取消攻击，我只是站着不动',
+    '我取消攻击，但我不动',
+  ])('keeps the world unchanged when the player says %s', async (userText) => {
     const world = makeWorld()
     const before = structuredClone(world)
     const { state, calls } = await runGraph({
-      userText: `我取消攻击，不要挥拳，只${action}`,
+      userText,
       responder: () => ({ content: DEFAULT_RESPONSE, toolCalls: [
         { id: 'cancelled-check', name: 'skill_check', arguments: '{"skillName":"格斗","characterId":"actor"}' },
         { id: 'unrelated-clue', name: 'grant_clue', arguments: '{"description":"门后有一份新记录。"}' },
@@ -396,6 +411,19 @@ describe('stationary action authorization after a cancellation', () => {
     expect(executed.displayMessages).toEqual([])
     expect(world).toEqual(before)
     expect(calls[0].system).toContain('本轮不调用工具')
+  })
+
+  it.each([
+    { userText: '我取消攻击，但去走廊', call: { id: 'move', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，但还是查看告示', call: { id: 'clue', name: 'grant_clue', arguments: '{"description":"告示内容"}' }, tool: 'grant_clue' },
+    { userText: '我取消攻击，但保持原地不动看告示', call: { id: 'clue', name: 'grant_clue', arguments: '{"description":"告示内容"}' }, tool: 'grant_clue' },
+  ])('keeps revised authorized tools on non-stationary phrasing $userText', async ({ userText, call, tool }) => {
+    const { state } = await runGraph({
+      userText,
+      responder: () => ({ content: DEFAULT_RESPONSE, toolCalls: [call] }),
+    })
+    expect(state.noTools).toBe(false)
+    expect(state.toolCalls.map(item => item.name)).toContain(tool)
   })
 })
 
