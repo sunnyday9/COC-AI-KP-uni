@@ -377,7 +377,7 @@ describe('validation strips blocked model calls before execution', () => {
 })
 
 describe('stationary action authorization after a cancellation', () => {
-  it.each(['站原地', '站原处', '站在原处'])('keeps the world unchanged when the player only says %s', async (action) => {
+  it.each(['站原地', '站原处', '站在原处', '留在原位等候', '在原处待命'])('keeps the world unchanged when the player only says %s', async (action) => {
     const world = makeWorld()
     const before = structuredClone(world)
     const { state, calls } = await runGraph({
@@ -437,6 +437,91 @@ describe('retained actions keep allowed tools while stripping blocked ones', () 
     expect(executed.displayMessages[0].content).toBe('获得线索: 公告栏上贴着闭馆维修通知')
     expect(world.clues).toEqual([{ description: '公告栏上贴着闭馆维修通知', clueId: 'notice' }])
     expect(world.sheets.actor.derived.hp).toBe(12)
+  })
+
+  it('executes a revised transition_scene after cancelling investigation and strips the old check', async () => {
+    const world = makeWorld()
+    const blockedCheck: KpToolCall = {
+      id: 'old_investigation_check',
+      name: 'skill_check',
+      arguments: JSON.stringify({ skillName: '侦查', skillValue: 60, difficulty: 'regular', characterId: 'actor' }),
+    }
+    const moveCall: KpToolCall = {
+      id: 'move_after_cancel',
+      name: 'transition_scene',
+      arguments: JSON.stringify({ sceneName: '后院' }),
+    }
+    const { state, calls } = await runGraph({
+      userText: '我取消刚才的侦查，改成去后院。',
+      responder: () => ({ content: '你走向后院。', toolCalls: [blockedCheck, moveCall] }),
+    })
+
+    expect(calls.map(call => call.phase)).toEqual(['generate'])
+    expect(state.playerIntent).toBe('narrative')
+    expect(state.actionResolutionSource).toBe('cancellation')
+    expect(state.effectiveUserText).toBe('改成去后院。')
+    expect(state.requiredTools).toEqual([])
+    expect(state.blockedTools).toContain('skill_check')
+    expect(state.blockedTools).not.toContain('transition_scene')
+    expect(state.validationResult).toBe('valid')
+    expect(state.toolCalls).toEqual([moveCall])
+    expect(traceData(state, 'validation_result').blockedToolCallsRemoved).toBe(1)
+
+    const executed = executeCalls(state.toolCalls, world)
+    expect(executed.toolResults).toHaveLength(1)
+    expect(executed.toolResults[0].content).toBe('Scene transitioned to: 后院')
+    expect(executed.displayMessages[0].content).toBe('场景切换: 后院')
+    expect(world.scenes).toEqual(['后院'])
+    expect(world.clues).toEqual([])
+  })
+
+  it('keeps a second player investigation executable when the first player cancels to a stationary action', async () => {
+    const world = makeWorld()
+    const cancelledAttack: KpToolCall = {
+      id: 'cancelled_attack',
+      name: 'melee_attack',
+      arguments: JSON.stringify({
+        sideAName: '调查员', sideAValue: 50, sideBName: '怪物', sideBValue: 50,
+        damageExpr: '1d6', investigatorSide: 'A', characterId: 'actor',
+      }),
+    }
+    const investigationCheck: KpToolCall = {
+      id: 'investigation_check',
+      name: 'skill_check',
+      arguments: JSON.stringify({ skillName: '侦查', skillValue: 60, difficulty: 'regular', characterId: 'patient' }),
+    }
+    const clueCall: KpToolCall = {
+      id: 'investigation_clue',
+      name: 'grant_clue',
+      arguments: JSON.stringify({ description: '书桌抽屉里有一张撕碎的登记表。', clueId: 'ledger' }),
+    }
+    const { state, calls } = await runGraph({
+      userText: '【许岚】我取消攻击，不要挥拳，只站在原处\n【沈秋】我侦查书桌抽屉。',
+      responder: () => ({ content: '许岚站定，沈秋检查了抽屉。', toolCalls: [cancelledAttack, investigationCheck, clueCall] }),
+    })
+
+    expect(calls.map(call => call.phase)).toEqual(['generate'])
+    expect(state.playerIntent).toBe('investigate')
+    expect(state.actionResolutionSource).toBe('active')
+    expect(state.requiredTools).toEqual([])
+    expect(state.blockedTools).toContain('melee_attack')
+    expect(state.blockedTools).not.toContain('skill_check')
+    expect(state.blockedTools).not.toContain('grant_clue')
+    expect(state.validationResult).toBe('valid')
+    expect(state.toolCalls).toEqual([investigationCheck, clueCall])
+    expect(traceData(state, 'validation_result').blockedToolCallsRemoved).toBe(1)
+
+    const executed = withRandomSequence([0.45], () => executeCalls(state.toolCalls, world))
+    expect(parseToolContent(executed.toolResults[0].content)).toMatchObject({
+      roll: 46,
+      threshold: 60,
+      skillName: '侦查',
+      success: true,
+    })
+    expect(executed.toolResults[1].content).toBe('Clue granted: 书桌抽屉里有一张撕碎的登记表。')
+    expect(world.clues).toEqual([{ description: '书桌抽屉里有一张撕碎的登记表。', clueId: 'ledger' }])
+    expect(world.sheets.actor.derived.hp).toBe(12)
+    expect(world.sheets.patient.derived.hp).toBe(6)
   })
 })
 
@@ -563,6 +648,48 @@ describe('positive action controls', () => {
       result: { roll: 46, target: 60, outcome: '成功' },
     })
     expect(JSON.stringify(world)).toBe(beforeWorld)
+  })
+
+  it('executes a genuine investigation check and clue grant with real tool results', async () => {
+    const world = makeWorld()
+    const checkCall: KpToolCall = {
+      id: 'investigate_check',
+      name: 'skill_check',
+      arguments: JSON.stringify({ skillName: '侦查', skillValue: 60, difficulty: 'regular', characterId: 'actor' }),
+    }
+    const clueCall: KpToolCall = {
+      id: 'investigate_clue',
+      name: 'grant_clue',
+      arguments: JSON.stringify({ description: '书桌抽屉里有一张撕碎的登记表。', clueId: 'ledger' }),
+    }
+    const { state, calls } = await runGraph({
+      userText: '我侦查书桌抽屉。',
+      responder: () => ({ content: '你检查了书桌抽屉。', toolCalls: [checkCall, clueCall] }),
+    })
+
+    expect(calls.map(call => call.phase)).toEqual(['generate'])
+    expect(state.playerIntent).toBe('investigate')
+    expect(state.actionResolutionSource).toBe('active')
+    expect(state.requiredTools).toEqual([])
+    expect(state.blockedTools).toEqual([])
+    expect(state.validationResult).toBe('valid')
+    expect(state.toolCalls).toEqual([checkCall, clueCall])
+
+    const executed = withRandomSequence([0.45], () => executeCalls(state.toolCalls, world))
+    expect(executed.toolResults).toHaveLength(2)
+    expect(parseToolContent(executed.toolResults[0].content)).toEqual({
+      roll: 46,
+      threshold: 60,
+      skillName: '侦查',
+      skillValue: 60,
+      difficulty: 'regular',
+      success: true,
+      result: 'regular_success',
+      isPush: false,
+    })
+    expect(executed.toolResults[1].content).toBe('Clue granted: 书桌抽屉里有一张撕碎的登记表。')
+    expect(world.clues).toEqual([{ description: '书桌抽屉里有一张撕碎的登记表。', clueId: 'ledger' }])
+    expect(world.sheets.actor.derived.hp).toBe(12)
   })
 
   it('keeps required combat resolution after canceling investigation and strips blocked force retries', async () => {
