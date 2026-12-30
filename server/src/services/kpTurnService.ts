@@ -24,6 +24,7 @@ import type { Message } from '../../../shared/types/game.js'
 import { logger } from '../utils/logging.js'
 import { errorMessage } from '../utils/errors.js'
 import { recordKpWireSample, type KpWireSampleIteration, type KpWireSamplingMeta } from './wireSampleService.js'
+import type { StoryLookupHandler, TurnClueEvidence } from './turnKnowledge.js'
 import { injectCharacterRoster } from './kpPromptService.js'
 // 工具循环上限 + 结果回填/工具调用 wire 形态单源：离线 distill replay 直引同一实现（票 #75/#83）
 import { MAX_TOOL_ITERATIONS, summarizeToolResult, toOpenAiToolCall, truncateToolResult } from './kpTurnWireShape.js'
@@ -98,6 +99,7 @@ export interface KpTurnHandlers {
 export interface KpTurnDeps {
   execution?: KeeperExecution
   preparedScript?: import('../agent/scriptContext.js').ScriptContext
+  clueEvidence?: TurnClueEvidence
   /** 角色组（characterId → sheet；多人多卡，单人单卡） */
   characters: Record<string, COCCharacterSheet> | null
   /** 当前行动者（工具缺省 characterId 的回退目标；null = 无角色） */
@@ -112,7 +114,7 @@ export interface KpTurnDeps {
   /** dossier workflow（实验分支）：注入剧本档案查证函数。提供时查证工具
    *  (scene_list / scene_dossier / lexical_search) 在工具循环内特判执行，
    *  并把它们并入下发 LLM 的工具集。缺省 = rag workflow（无查证工具）。 */
-  storyLookup?: (toolName: string, args: Record<string, unknown>) => Promise<{ content: string }>
+  storyLookup?: StoryLookupHandler
   /** Guard each graph call and discard stale results if ownership changes mid-turn. */
   isOwnerCurrent?: () => boolean
   /** Preserve the player's action and retry it with the successor's AI identity. */
@@ -429,6 +431,9 @@ export async function runKpTurn(
     ending?: { outcome: string; title: string; summary: string; epilogueOptions?: string[]; keyFacts?: string[]; keyTurnIds?: string[] }
   } = { cluesAdded: [] }
   const successfulChecks = new Set<string>()
+  const evidenceText = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+  const disclosable = new Set(turn.clueEvidence?.disclosable.map(evidenceText))
+  const withheld = new Set(turn.clueEvidence?.withheld.map(evidenceText).filter(Boolean))
   const generateId = (): string => `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
   const contextForTool = (name: string, args: Record<string, unknown>) => {
     const { characterId, characterSheet } = resolveToolCharacter(turn, name, args)
@@ -452,7 +457,10 @@ export async function runKpTurn(
         mutators.addClue(description, clueId)
       },
       transitionToScene: (sceneName) => {
-        if (sceneName !== currentSceneName) successfulChecks.clear()
+        if (sceneName !== currentSceneName) {
+          successfulChecks.clear()
+          disclosable.clear()
+        }
         worldDeltas.sceneChanged = sceneName
         currentSceneName = sceneName
         if (graphStoryContext) {
@@ -464,9 +472,20 @@ export async function runKpTurn(
         mutators.endGame(ending)
         worldDeltas.ending = ending
       },
-      resolveNarrativeToolCall: scriptContext && resolveStoryToolCall
-        ? (toolName, params) => resolveStoryToolCall!(toolName, params, scriptContext!, obtainedClueIds, currentSceneName, successfulChecks)
-        : undefined,
+      resolveNarrativeToolCall: (toolName, params) => {
+        const scripted = scriptContext && resolveStoryToolCall
+          ? resolveStoryToolCall(toolName, params, scriptContext, obtainedClueIds, currentSceneName, successfulChecks)
+          : null
+        if (scripted || toolName !== 'grant_clue' || typeof params.description !== 'string') return scripted
+        const description = evidenceText(params.description)
+        if (!description || disclosable.has(description)) return null
+        const citesWithheld = [...withheld].some(text => text === description
+          || (description.length >= 4 && text.includes(description))
+          || (text.length >= 4 && description.includes(text)))
+        return citesWithheld
+          ? { error: 'Story condition blocks this clue grant: the cited evidence has no verified disclosure authorization.' }
+          : null
+      },
     })
   }
   let ownerChangeHandled = false
@@ -561,6 +580,10 @@ export async function runKpTurn(
           if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
             recoverForOwnerChange()
             return
+          }
+          for (const text of res.withheldEvidence ?? []) {
+            const fact = evidenceText(text)
+            if (fact) withheld.add(fact)
           }
           results.push({ role: 'tool', tool_call_id: tc.id, content: res.content })
         } catch (e) {

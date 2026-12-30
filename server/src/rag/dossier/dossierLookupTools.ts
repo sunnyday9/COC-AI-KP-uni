@@ -46,7 +46,7 @@ export interface StoryLookupInput {
 }
 
 /** 查证工具执行器：按工具名查档案，返回工具结果 content（kpTurnService seam 形态）。 */
-export type StoryLookupHandler = (toolName: string, args: Record<string, unknown>) => Promise<{ content: string }>
+export type StoryLookupHandler = (toolName: string, args: Record<string, unknown>) => Promise<{ content: string; withheldEvidence?: string[] }>
 
 /**
  * 执行器本体（dossier workflow 已由工厂门判定）：按工具名查档案，返回工具结果
@@ -56,7 +56,7 @@ export async function runStoryLookup(
   input: StoryLookupInput,
   toolName: string,
   args: Record<string, unknown>,
-): Promise<{ content: string }> {
+): Promise<{ content: string; withheldEvidence?: string[] }> {
   const ownerId = input.getOwnerId()
   const storyOwnerId = input.getStoryOwnerId()
   const storyId = input.getStoryId() as string
@@ -67,13 +67,15 @@ export async function runStoryLookup(
   const roomClues = input.getClues?.()
   const roomScene = input.getScene()
   const current = roomClues && (roomScene ? findScene(dossier, roomScene) : dossier.scenes[0])
-  const scoped = roomClues && current ? scopedSceneDossier(dossier, current.id, {
+  const scope = roomClues && current ? scopedSceneDossier(dossier, current.id, {
     knownClueIds: roomClues.map(c => c.id), knownClues: roomClues.map(c => c.description),
-  }) : dossier
+  }) : undefined
+  const scoped = scope?.dossier ?? dossier
+  const withheld = scope?.withheldEvidence.length ? { withheldEvidence: scope.withheldEvidence } : {}
   if (toolName === 'scene_list') {
     const scenes = listScenes(scoped).map(scene => roomClues && scene.id !== current?.id ? { ...scene, description: undefined } : scene)
     if (scenes.length === 0) return { content: '剧本档案中暂无场景。' }
-    return { content: scenes.map((s) => `- ${s.name}${s.description ? `：${s.description}` : ''}`).join('\n') }
+    return { content: scenes.map((s) => `- ${s.name}${s.description ? `：${s.description}` : ''}`).join('\n'), ...withheld }
   }
   if (toolName === 'scene_dossier') {
     const name = String(args.sceneName ?? '').trim()
@@ -86,7 +88,7 @@ export async function runStoryLookup(
     // P26：附场景覆盖提示（缺口归属按 .gaps.json；loadGaps 内部已吞错返回 null）
     const gaps = input.preparedStory?.gaps ?? await loadGaps(storyOwnerId, storyId)
     const coverage = gaps ? computeSceneCoverage(gaps, scene.id) : null
-    return { content: buildSceneBlock(scoped, scene.id, coverage) }
+    return { content: buildSceneBlock(scoped, scene.id, coverage), ...withheld }
   }
   if (toolName === 'lexical_search') {
     const query = String(args.query ?? '').trim()
@@ -99,7 +101,7 @@ export async function runStoryLookup(
     } : dossier
     const hits = lexicalSearch(searchable, query, 5)
     if (hits.length === 0) return { content: renderLexicalMiss(query) }
-    return { content: hits.map((h) => `[${h.kind}] ${h.name}${h.text ? `：${h.text.slice(0, 200)}` : ''}`).join('\n') }
+    return { ...withheld, content: hits.map((h) => `[${h.kind}] ${h.name}${h.text ? `：${h.text.slice(0, 200)}` : ''}`).join('\n') }
   }
   if (toolName === 'verify_original') {
     // P25 运行时原文查证：场景锚点窗口 → 全新上下文子阅读器（剧透层标注随内容）。
@@ -126,9 +128,11 @@ export async function runStoryLookup(
         durationMs: res.meta.durationMs,
       })
     }
-    return { content: roomClues && res.meta.ok && res.meta.spoiler !== 'kp_only'
-      ? UNREVIEWED_EVIDENCE_LABEL + '\n' + res.content
-      : res.content }
+    if (!roomClues || !res.meta.ok) return { content: res.content }
+    return {
+      content: res.meta.spoiler === 'kp_only' ? res.content : UNREVIEWED_EVIDENCE_LABEL + '\n' + res.content,
+      withheldEvidence: [res.content],
+    }
   }
   return { content: `error: unknown tool "${toolName}"` }
 }

@@ -507,7 +507,7 @@ function createPlanNode(agentKind: string, userId?: number) {
             if (blocked.length > 0) {
               const explanations = blocked.map(({ clue, missing, reason }) => {
                 if (reason === 'missing-check') {
-                  return `- 线索 ${clue.id} 要等当前场景的指定技能检定成功后，才可用 grant_clue 授予。`
+                  return `- 线索 ${clue.id} 需要满足「${clue.obtainCondition}」。当前场景的匹配检定成功后，才可用 grant_clue 授予。`
                 }
                 if (reason === 'ambiguous-condition') {
                   return `- 「${clue.description}」的获取条件「${clue.obtainCondition ?? ''}」无法安全判定；该线索暂时锁定，请向玩家解释原因，不要调用 grant_clue 授予它。`

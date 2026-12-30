@@ -357,25 +357,28 @@ describe('legacy metadata and authoritative disclosure', () => {
     expect(knowledge.wireInjectionText).toContain(TEXTS.core)
   })
 
-  it.each(['rag', 'dossier'] as const)('publishes a conditional fact only after the rule tool and room commit in %s', async workflow => {
+  it.each([
+    ['rag', true], ['dossier', true], ['rag', false], ['dossier', false],
+  ] as const)('enforces clue publication in %s with scripted binding %s', async (workflow, bound) => {
     const art = makeArt()
     const clue = {
       id: 'listen-result', description: TEXTS.listenResult, location: 'current',
       obtainCondition: 'requires_check: Listen', public: true,
     }
-    art.dossier.scenes[0]!.clueIds = [clue.id]
     art.dossier.scenes[0]!.sceneText += '\n' + TEXTS.listenResult
-    art.dossier.clues.push(clue)
-    const fact = chunk(art, 'listenResult', 0.01)
-    harness.chunks = [{ ...fact, metadata: {
-      ...fact.metadata, visibility: 'visible', storyId: art.dossier.scriptId, sourceRevision: REVISION,
-    } }]
+    const fact: (typeof harness.chunks)[number] = chunk(art, 'listenResult', 0.01)
+    if (bound) {
+      art.dossier.scenes[0]!.clueIds = [clue.id]
+      art.dossier.clues.push(clue)
+      fact.metadata = { ...fact.metadata, visibility: 'visible', storyId: art.dossier.scriptId, sourceRevision: REVISION }
+    }
+    harness.chunks = [fact]
 
-    const userId = workflow === 'rag' ? 7601 : 7602
+    const userId = 7601 + (workflow === 'dossier' ? 1 : 0) + (bound ? 0 : 2)
     const actor = 'listening-investigator'
     const username = '阿岚'
     getDb().prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'fixture', 1)")
-      .run(userId, username + workflow)
+      .run(userId, username + userId)
     const { roomId } = await createRoom(userId, art.dossier.scriptId, { workflow })
     let room = await getOrCreateRoom(roomId, userId, username)
     room.setScene('登记棚')
@@ -401,16 +404,27 @@ describe('legacy metadata and authoritative disclosure', () => {
     }
 
     const before = await assemble(readText)
-    expect(before.knowledge.wireInjectionText).not.toContain(TEXTS.listenResult)
-    expect(before.block).toBeUndefined()
+    if (bound) {
+      expect(before.knowledge.wireInjectionText).not.toContain(TEXTS.listenResult)
+      expect(before.block).toBeUndefined()
+    } else {
+      expect(before.knowledge.clueEvidence?.withheld).toContain(TEXTS.listenResult)
+    }
     const runCheck = async (skillName: string, random: number, success: boolean, awarded: boolean) => {
       const { knowledge, block, snapshot } = await assemble(checkText)
-      expect(block?.source?.visibility).toBe('kp_only')
-      expect(block?.kpOnly).toBe(true)
+      if (bound || workflow === 'rag') {
+        expect(block?.source?.visibility).toBe('kp_only')
+        expect(block?.kpOnly).toBe(true)
+      } else {
+        expect(knowledge.clueEvidence?.withheld).toContain(TEXTS.listenResult)
+      }
       const dossierReferences = knowledge.sceneBlock.split('\n').filter(line => line.includes(TEXTS.listenResult))
-      expect(dossierReferences).toEqual(workflow === 'dossier'
-        ? ['本场景可获得线索（仅限 KP 裁定，线索须依条件授予）：' + TEXTS.listenResult]
-        : [])
+      if (workflow === 'dossier') {
+        expect(dossierReferences).toHaveLength(1)
+        expect(dossierReferences[0]).toContain(bound ? '仅限 KP 裁定' : '仅限 KP 参考')
+      } else {
+        expect(dossierReferences).toEqual([])
+      }
       const messages = buildRoomTurnMessages({
         storyName: art.dossier.storyName, scene: snapshot.scene, clues: snapshot.clues,
         messages: snapshot.messages, kpMemory: snapshot.kpMemory ?? [],
@@ -431,7 +445,7 @@ describe('legacy metadata and authoritative disclosure', () => {
           expect(grant).toContain(TEXTS.listenResult)
           expect(grant).not.toContain('error:')
         } else {
-          expect(grant).toContain('required skill check has not succeeded')
+          expect(grant).toContain(bound ? 'required skill check has not succeeded' : 'evidence has no verified disclosure authorization')
           expect(grant).not.toContain(TEXTS.listenResult)
         }
         return { content: grant.startsWith('error:') ? unresolvedResponse : TEXTS.listenResult }
@@ -443,7 +457,8 @@ describe('legacy metadata and authoritative disclosure', () => {
         await room.runKpTurnForRoom(userId, messages, {
           workflow, scriptId: art.dossier.scriptId, storyOwnerId: userId, sceneId: '登记棚',
           openClues: snapshot.clues.map(known => known.id),
-        }, actor, () => {}, new Set([actor]), knowledge.wireInjectionText, undefined, undefined, art.preparedStory, execution)
+        }, actor, () => {}, new Set([actor]), knowledge.wireInjectionText, undefined, undefined,
+        art.preparedStory, execution, knowledge.clueEvidence)
       } finally {
         execution.close()
         dice.mockRestore()
@@ -451,7 +466,7 @@ describe('legacy metadata and authoritative disclosure', () => {
       expect(mockProvider).toHaveBeenCalledTimes(2)
       const input = mockProvider.mock.calls[0]![1]
       const system = input.messages.find(message => message.role === 'system')?.content
-      expect(system).toContain('仅限 KP 裁定，达成条件并授予后才可披露')
+      expect(system).toContain(bound ? '仅限 KP 裁定，达成条件并授予后才可披露' : '可见性未经确认')
       expect(system).toContain(TEXTS.listenResult)
       const playerOutput = room.snapshot().messages.filter(message => message.role === 'kp').at(-1)?.content
       expect(playerOutput).toBe(awarded ? TEXTS.listenResult : unresolvedResponse)
@@ -459,18 +474,23 @@ describe('legacy metadata and authoritative disclosure', () => {
     }
 
     await runCheck('聆听', 0.89, false, false)
-    expect((await assemble(readText)).block).toBeUndefined()
+    expect((await assemble(readText)).block?.source?.visibility).not.toBe('known')
     await runCheck('侦查', 0.19, true, false)
-    expect((await assemble(readText)).block).toBeUndefined()
-    await runCheck('聆听', 0.19, true, true)
-    expect((await assemble(readText)).block?.source?.visibility).toBe('known')
+    expect((await assemble(readText)).block?.source?.visibility).not.toBe('known')
+    await runCheck('聆听', 0.19, true, bound)
 
     _clearRoomRegistryForTests()
     room = await getOrCreateRoom(roomId, userId, username)
     const restored = await assemble(readText)
-    expect(restored.snapshot.clues).toEqual([{ id: clue.id, description: clue.description }])
-    expect(restored.block?.source?.visibility).toBe('known')
-    expect(restored.block?.kpOnly).toBe(false)
+    if (bound) {
+      expect(restored.snapshot.clues).toEqual([{ id: clue.id, description: clue.description }])
+      expect(restored.block?.source?.visibility).toBe('known')
+      expect(restored.block?.kpOnly).toBe(false)
+    } else {
+      expect(restored.snapshot.clues).toEqual([])
+      expect(restored.block?.source?.visibility).not.toBe('known')
+      expect(restored.knowledge.clueEvidence?.withheld).toContain(TEXTS.listenResult)
+    }
   })
 })
 

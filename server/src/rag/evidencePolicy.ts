@@ -225,7 +225,8 @@ const HIDDEN_MARKER = /未(?:获(?:得)?|公开)(?:的)?线索|尚未获得|仅�
 export const UNREVIEWED_EVIDENCE_LABEL = '（仅限 KP 参考，可见性未经确认，不得向玩家披露）'
 
 /** Keep the scene narrative separate from the KP's conditional clues. */
-export function scopedSceneDossier(dossier: StoryDossier, sceneId: string, authorization: SupplementAuthorization): StoryDossier {
+export function scopedSceneDossier(dossier: StoryDossier, sceneId: string, authorization: SupplementAuthorization) {
+  const withheldEvidence: string[] = []
   const auth = prepareAuthorization({ dossier, currentScene: sceneId, authorization })
   const allowed = (line: string) => {
     const norm = normalizedAuthorizationText(line)
@@ -234,9 +235,9 @@ export function scopedSceneDossier(dossier: StoryDossier, sceneId: string, autho
   }
   const label = (line: string) => {
     const norm = normalizedAuthorizationText(line)
-    return !norm || auth.known.includes(norm) || auth.publicFacts.includes(norm)
-      ? line
-      : UNREVIEWED_EVIDENCE_LABEL + line
+    if (!norm || auth.known.includes(norm) || auth.publicFacts.includes(norm)) return line
+    withheldEvidence.push(line)
+    return UNREVIEWED_EVIDENCE_LABEL + line
   }
   const clean = (s: string) => s.split(/\r?\n/).filter(allowed).map(label).join('\n')
   const scenes = dossier.scenes.map(scene => scene.id !== sceneId ? scene : {
@@ -249,7 +250,7 @@ export function scopedSceneDossier(dossier: StoryDossier, sceneId: string, autho
         && !auth.secrets.some(secret => text.includes(secret)))
     }),
   })
-  return { ...dossier, scenes }
+  return { dossier: { ...dossier, scenes }, withheldEvidence }
 }
 
 const HIDDEN_VISIBILITY = new Set([

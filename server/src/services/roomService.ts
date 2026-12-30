@@ -1209,6 +1209,7 @@ export class RoomService {
         undefined,
         preparedStory,
         execution,
+        knowledge.clueEvidence,
       )
       if (!durable && !SHARED_ROOMS_ENABLED && !this.disposed) {
         if (canRunTurn() || this.isEnded()) this.activeTurnBatch = []
@@ -1326,6 +1327,7 @@ export class RoomService {
     onOwnerChanged?: () => void,
     preparedStory?: RoomStoryBundle,
     execution?: KeeperExecution,
+    clueEvidence?: import('./turnKnowledge.js').TurnClueEvidence,
   ): Promise<void> {
     const { runKpTurn } = await import('./kpTurnService.js')
     // dossier 查证工具执行器随回合知识一并收编在 TurnKnowledge（活值读取器传入——
@@ -1404,6 +1406,7 @@ export class RoomService {
       { messages, storyContext },
       {
         execution,
+        clueEvidence,
         characters: draft?.characters ?? characterMap,
         ...(preparedScript ? { preparedScript } : {}),
         activeCharacterId,
@@ -1888,6 +1891,7 @@ export class RoomService {
         },
         preparedStory,
         execution,
+        knowledge.clueEvidence,
       )
     } catch (err) {
       release?.()
