@@ -419,6 +419,13 @@ describe('stationary action authorization after a cancellation', () => {
     '我取消攻击，他往走廊走',
     '我取消攻击，他朝我走来',
     '我取消攻击，推开他',
+    '我取消攻击，他攻击怪物',
+    '我取消攻击，他侦查四周',
+    '我取消攻击，他看告示',
+    '我取消攻击，他打开文件',
+    '我取消攻击，他看他的治疗记录',
+    '我取消攻击，他翻开书',
+    '我取消攻击，他读笔记',
   ])('keeps the world unchanged when the player says %s', async (userText) => {
     const world = makeWorld()
     const before = structuredClone(world)
@@ -450,6 +457,10 @@ describe('stationary action authorization after a cancellation', () => {
     { userText: '我取消攻击，改为施法', call: { id: 'spell', name: 'cast_spell', arguments: '{"spellName":"照明","mpCost":1,"sanCost":0,"characterId":"actor"}' }, tool: 'cast_spell' },
     { userText: '我取消攻击，走向走廊', call: { id: 'move2', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
     { userText: '我取消攻击，往走廊走', call: { id: 'move3', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，往我的房间走', call: { id: 'move_my1', name: 'transition_scene', arguments: '{"sceneName":"我的房间"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，往我房间走', call: { id: 'move_my2', name: 'transition_scene', arguments: '{"sceneName":"我的房间"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，向我的房间走', call: { id: 'move_my3', name: 'transition_scene', arguments: '{"sceneName":"我的房间"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，朝我房间走', call: { id: 'move_my4', name: 'transition_scene', arguments: '{"sceneName":"我的房间"}' }, tool: 'transition_scene' },
     { userText: '他喊“快攻击怪物”，我走向走廊', call: { id: 'move4', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
     { userText: '刚才我说要攻击怪物，现在走向走廊', call: { id: 'move5', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
     { userText: '【许岚】我取消攻击，站在原地\n【沈秋】我走向走廊', call: { id: 'move6', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
