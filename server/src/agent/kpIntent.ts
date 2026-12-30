@@ -14,7 +14,7 @@ const INTENT_RULES_ORDER: Array<{ re: RegExp; intent: string }> = [
   { re: /侦查|搜索|检查|查看|搜寻|翻找|搜查|调查(?!员)/, intent: 'investigate' },
   { re: /恐怖|疯狂|尖叫|理智|诡异|吓人|毛骨悚然/, intent: 'san_encounter' },
   { re: /对话|询问|交谈|打听|说服|恐吓|问.{0,6}(?:情况|消息|下落)/, intent: 'talk_npc' },
-  { re: /移动|前往|走到|走进|进入|来到|离开|跑去|奔向|(?:走向|走去|走往)(?!原地|原处|原位)|(?:往|向|朝)(?!原地|原处|原位|我|咱|我们)[^，。；！？]{1,8}走|返回|回到(?!原地|原处|原位)/, intent: 'move' },
+  { re: /移动|前往|走到|走进|进入|来到|离开|跑去|奔向|(?:走向|走去|走往)(?!原地|原处|原位)|(?:往|向|朝)(?!原地|原处|原位|(?:我|咱|我们)(?:这(?:边|里|儿)?|那(?:边|里|儿)?)?走)[^，。；！？]{1,8}走|返回|回到(?!原地|原处|原位)/, intent: 'move' },
   { re: /使用|掏出|拿出|服用|佩戴/, intent: 'use_item' },
   { re: /骰|检定|投掷/, intent: 'skill_check' },
 ]
@@ -63,7 +63,8 @@ const REOPEN_MOVE = /去(?:往|到)?(?:走廊|大厅|门厅|庭院|花园|地下
 const REOPEN_LISTEN = /(?:偷听(?!器|装置|设备|线|记录)|窃听(?!器|装置|设备|线|麦克风|记录|笔记)|聆听(?!技能|记录|者)|侧耳(?:倾听|听))/
 const REOPEN_CARE = /(?:包扎|急救(?!箱|包|袋|用品|室|车|药|队|员|证|手册|指南|记录|笔记|知识|技能)|止血|治疗(?!药水|药|剂|费|室|床|记录|方案|手册|指南|仪|器|设备|过程|师|者|手段|效果)|医治|救治|护理(?!室|床|站|员|液|用品|包|箱|记录|手册|指南|费))/
 const REOPEN_SPELL = /(?:施法|念咒|施展法术|吟唱法术|发动法术)(?!材料|道具|物品|工具|阵|书|笔记|记录|者|人|过程|痕迹|迹象|残留)/
-const THIRD_PARTY_CLAUSE = /(?:^|[，,。；;！!？?\n]\s*)(?:(?:站|留|坐|呆|待)(?:着|在|于)?(?:原地|原处|原位)(?:不动)?)?(?:但是|不过|可是|然而|却|然后|接着|随后|现在|此时|这时|同时|只见|看见|看到|看着|但|而|并|看|瞧|望|盯)*(?:他|她|它|对方|别人|他们|她们)(?!的?[^，,。；;！!？?\n]{0,8}(?:记录|笔记|日记|档案|信|便条|告示|文件|书))[^，,。；;！!？?\n]*/g
+const THIRD_PARTY_WATCHED = /(?:^|[，,。；;！!？?\n]\s*)(?:(?:站|留|坐|呆|待)(?:着|在|于)?(?:原地|原处|原位)(?:不动)?)?(?:但是|不过|可是|然而|却|然后|接着|随后|现在|此时|这时|同时|但|而|并)*(?:看着|看|瞧|望|盯)(?:着)?(?:他|她|它|对方|别人|他们|她们)(?!的[^，,。；;！!？?\n]{0,8}(?:记录|笔记|日记|档案|信|便条|告示|文件|书))[^，,。；;！!？?\n]*/g
+const THIRD_PARTY_SUBJECT = /(?:^|[，,。；;！!？?\n]\s*)(?:(?:站|留|坐|呆|待)(?:着|在|于)?(?:原地|原处|原位)(?:不动)?)?(?:但是|不过|可是|然而|却|然后|接着|随后|现在|此时|这时|同时|只见|看见|看到|但|而|并)*(?:他|她|它|对方|别人|他们|她们)[^，,。；;！!？?\n]*/g
 const REOPEN_OPEN = /(?:打开|翻开|拉开|掀开|推开(?!他|她|它|对方|别人|他们|她们|人))(?!.{0,2}(?:话题|思路|局面|心扉))/
 const REOPEN_SKILL = /(?:潜行|悄悄(?:过去|靠近|接近|移动)|躲(?:到|进|在|开|避|藏|起来)|藏(?:到|进|在|起来)|隐蔽)/
 const NEGATED = /(?:不太|并不|没太|从未|从来不|从来没|不再|不要|不需要|没必要|无需|免去|免除|不必|不用|不想|并非|没有|尚未|并未|懒得|拒绝|禁止|避免|免得|不参加|不参与|不愿意|不肯|别(?!人|的|处)|没|不)(?:太|怎么|真的|再|也|打算|准备|做|想|要|会|愿意|肯|参加|参与|去|帮忙|进行|继续|立刻|马上|急着|是|动|碰|拿|使用|发动|尝试|执行|让|给|向|对|用|懒得)*$/
@@ -177,8 +178,8 @@ export function resolvePlayerAction(userText: string): PlayerActionResolution {
     .flatMap(s => s.retained.map(stripClause))
     .filter(clause => clause && !BARE_CONNECTOR.test(clause))
   const effectiveText = statements.map(s => s.retained.join('').replace(/^[，,。；;！!？?]+/, '').trim()).filter(Boolean).join('\n')
-  const playerActionText = effectiveText.replace(THIRD_PARTY_CLAUSE, '')
-  const active = intents(effectiveText).filter(name => name !== 'move' || intents(playerActionText).includes('move'))
+  const playerActionText = effectiveText.replace(THIRD_PARTY_WATCHED, '').replace(THIRD_PARTY_SUBJECT, '')
+  const active = intents(playerActionText)
   const source: ActionResolutionSource = active.length ? 'active' : statements.find(s => s.source !== 'none')?.source ?? 'none'
   const intent = active.find(name => name !== 'endgame') ?? (source !== 'none' ? 'narrative' : null)
   const mundaneOnly = retainedClauses.length > 0 && retainedClauses.every(clause => MUNDANE_CLAUSE.test(clause))
