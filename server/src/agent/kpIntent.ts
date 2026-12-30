@@ -14,7 +14,7 @@ const INTENT_RULES_ORDER: Array<{ re: RegExp; intent: string }> = [
   { re: /侦查|搜索|检查|查看|搜寻|翻找|搜查|调查(?!员)/, intent: 'investigate' },
   { re: /恐怖|疯狂|尖叫|理智|诡异|吓人|毛骨悚然/, intent: 'san_encounter' },
   { re: /对话|询问|交谈|打听|说服|恐吓|问.{0,6}(?:情况|消息|下落)/, intent: 'talk_npc' },
-  { re: /移动|前往|走到|走进|进入|来到|离开|跑去|奔向/, intent: 'move' },
+  { re: /移动|前往|走到|走进|进入|来到|离开|跑去|奔向|(?:走向|走去|走往)(?!原地|原处|原位)|(?:往|向|朝)(?!原地|原处|原位)[^，。；！？]{1,8}走|返回|回到(?!原地|原处|原位)/, intent: 'move' },
   { re: /使用|掏出|拿出|服用|佩戴/, intent: 'use_item' },
   { re: /骰|检定|投掷/, intent: 'skill_check' },
 ]
@@ -42,6 +42,11 @@ const BLOCKED_TOOLS_BY_INTENT: Record<string, string[]> = {
   __move__: ['transition_scene'],
 }
 
+const ALL_ACTION_TOOLS = [...new Set([
+  ...Object.values(BLOCKED_TOOLS_BY_INTENT).flat(),
+  'cast_spell', 'read_tome', 'chase_turn', 'reset_day', 'environment_damage', 'development_phase',
+])]
+
 const ENDGAME = /结束冒险|完结|封存|不玩了|团灭|永久疯狂|成功逃离|真相大白|终止游戏|结局吧|到此为止/
 const QUOTED = /“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|‘[^’]*(?:’|$)|"[^"]*(?:"|$)|'[^']*(?:'|$)/g
 const PAST = /^(?:我们?|他|她|你|对方)?(?:刚才|刚刚|之前|此前|先前|原本|原先|本来|本想|原想|曾经|上次|昨天|说过|说错|还没动手|还没有动手)/
@@ -55,10 +60,13 @@ const NEGATED_READ_VERB = /(?<![照好难眼])(?:读(?![者物书本])|看(?:到
 const MOVE_SHORT_VERB = /(?<![失死褪消抹免省删逝])去(?!(?:掉|年|世|除|留|声|过|了|找|碰|动|试|做|打|开|抢|攻击|侦查|检定|查|拿|收|站|等|坐|向|问|看|读|帮|救|治|谈|说|听|睡|吃|喝|买|卖|处|意|职))/
 const REOPEN_READ = /(?:读|阅读|念)(?![者物书本])|(?<![照好难眼])看(?!着|护|守|管|病|诊|法|待|重|轻|齐|来|起|似|出|成|作|错|好|坏|清|懂|透|破|样子)[^，。；！？]{0,6}(?:告示|公告|便条|字条|纸条|通知|信|书|册|日记|记录|档案|文件|招牌|登记牌|牌子|黑板|时间表|课程表|演出牌|铭牌|说明)/
 const REOPEN_MOVE = /去(?:往|到)?(?:走廊|大厅|门厅|庭院|花园|地下室|仓库|街道|楼上|楼下|后台|前台|隔壁|外面|里面|那边|那里|[^，。；！？的了着]{1,8}(?:室|厅|间|廊|楼|层|门|口|处|房|屋|棚|院|馆|台|站|港|场|街|路|巷|园|洞|梯|库|仓|窖|柜|堂|阁|亭|桥|塔|岸|边))/
-const REOPEN_LISTEN = /(?:偷听|窃听|聆听|侧耳(?:倾听|听))/
-const REOPEN_CARE = /(?:包扎|急救|止血|治疗|医治|救治|护理)/
-const REOPEN_SPELL = /(?:施法|念咒|施展法术|吟唱法术|发动法术)/
-const NEGATED = /(?:不太|并不|没太|从未|从来不|从来没|不再|不要|不必|不用|不想|并非|没有|尚未|并未|懒得|拒绝|禁止|避免|免得|不参加|不参与|不愿意|不肯|别(?!人|的|处)|没|不)(?:太|怎么|真的|再|也|打算|准备|做|想|要|会|愿意|肯|参加|参与|去|帮忙|进行|继续|立刻|马上|急着|是|动|碰|拿|使用|发动|尝试|执行|让|给|向|对|用|懒得)*$/
+const REOPEN_LISTEN = /(?:偷听(?!器|装置|设备|线|记录)|窃听(?!器|装置|设备|线|麦克风|记录|笔记)|聆听(?!技能|记录|者)|侧耳(?:倾听|听))/
+const REOPEN_CARE = /(?:包扎|急救(?!箱|包|袋|用品|室|车|药|队|员|证|手册|指南|记录|笔记|知识|技能)|止血|治疗(?!药水|药|剂|费|室|床|记录|方案|手册|指南|仪|器|设备|过程|师|者|手段|效果)|医治|救治|护理(?!室|床|站|员|液|用品|包|箱|记录|手册|指南|费))/
+const REOPEN_SPELL = /(?:施法|念咒|施展法术|吟唱法术|发动法术)(?!材料|道具|物品|工具|阵|书|笔记|记录|者|人|过程|痕迹|迹象|残留)/
+const OBSERVER_SPELL = /(?:看|瞧|望|盯)(?:着)?(?:他|她|它|对方|别人|他们|她们)(?:正在|在|准备)?(?:施法|念咒|施展法术|吟唱法术|发动法术)/g
+const REOPEN_OPEN = /(?:打开|翻开|拉开|掀开|推开)(?!.{0,2}(?:话题|思路|局面|心扉))/
+const REOPEN_SKILL = /(?:潜行|悄悄(?:过去|靠近|接近|移动)|躲(?:到|进|在|开|避|藏)|藏(?:到|进|在)|隐蔽)/
+const NEGATED = /(?:不太|并不|没太|从未|从来不|从来没|不再|不要|不需要|没必要|无需|免去|免除|不必|不用|不想|并非|没有|尚未|并未|懒得|拒绝|禁止|避免|免得|不参加|不参与|不愿意|不肯|别(?!人|的|处)|没|不)(?:太|怎么|真的|再|也|打算|准备|做|想|要|会|愿意|肯|参加|参与|去|帮忙|进行|继续|立刻|马上|急着|是|动|碰|拿|使用|发动|尝试|执行|让|给|向|对|用|懒得)*$/
 const REVISION = /改成|改为|改做|改用|换成|转而|改主意|改变主意|而是/
 const MUNDANE_CONJ = '(?:但后来|但是|不过|可是|然而|却|而且|并且|同时|然后|接着|随后|于是|所以|那么|但|并|而|那)'
 const MUNDANE_SUBJECT = '(?:我|咱|我们)'
@@ -105,11 +113,11 @@ function isPlayerCancellation(text: string): boolean {
 function isNegated(text: string): boolean {
   const clean = text.replace(POSITIVE, '').replace(/\s+/g, '')
   if (isPlayerCancellation(clean)) return true
-  const matches = [...INTENT_RULES_ORDER.map(rule => rule.re), ENDGAME, NEGATED_READ_VERB, MOVE_SHORT_VERB, REOPEN_LISTEN, REOPEN_CARE, REOPEN_SPELL]
+  const matches = [...INTENT_RULES_ORDER.map(rule => rule.re), ENDGAME, NEGATED_READ_VERB, MOVE_SHORT_VERB, REOPEN_LISTEN, REOPEN_CARE, REOPEN_SPELL, REOPEN_OPEN, REOPEN_SKILL]
     .map(re => clean.search(re)).filter(i => i >= 0)
   if (matches.length) {
     const prefix = clean.slice(0, Math.min(...matches))
-    return NEGATED.test(prefix) || /(?:不太|从未|从来不|从来没|不要|不再|不打算|并不|不参加|不参与|不愿意|不肯|别再|没有|拒绝|禁止|懒得).{0,10}$/.test(prefix)
+    return NEGATED.test(prefix) || /(?:不太|从未|从来不|从来没|不要|不需要|没必要|无需|不再|不打算|并不|不参加|不参与|不愿意|不肯|别再|没有|拒绝|禁止|懒得).{0,10}$/.test(prefix)
   }
   return /^(?:我们?|先|我先)?(?:不要|不再|不动|不去|不碰|不拿|别碰|别动|别拿|不做|放弃|算了)/.test(clean)
 }
@@ -175,18 +183,23 @@ export function resolvePlayerAction(userText: string): PlayerActionResolution {
   const mundaneOnly = retainedClauses.length > 0 && retainedClauses.every(clause => MUNDANE_CLAUSE.test(clause))
   const needed = new Set(active.flatMap(name => BLOCKED_TOOLS_BY_INTENT[name] ?? []))
   if (!mundaneOnly) {
-    if (REOPEN_READ.test(effectiveText)) needed.add('grant_clue')
+    if (REOPEN_READ.test(effectiveText) || REOPEN_OPEN.test(effectiveText)) needed.add('grant_clue')
     if (REOPEN_MOVE.test(effectiveText)) needed.add('transition_scene')
-    if (REOPEN_LISTEN.test(effectiveText)) needed.add('skill_check')
+    if (REOPEN_LISTEN.test(effectiveText) || REOPEN_SKILL.test(effectiveText)) needed.add('skill_check')
     if (REOPEN_CARE.test(effectiveText)) {
       for (const tool of ['first_aid', 'medicine', 'skill_check', 'adjust_hp']) needed.add(tool)
     }
-    if (REOPEN_SPELL.test(effectiveText)) {
+    if (REOPEN_SPELL.test(effectiveText.replace(OBSERVER_SPELL, ''))) {
       for (const tool of ['cast_spell', 'adjust_mp', 'adjust_san']) needed.add(tool)
     }
   }
   const noTools = !active.length && ((!!raw && !effectiveText) || mundaneOnly || (source !== 'none' && !needed.size))
-  const blocked = new Set([...inactive].flatMap(name => BLOCKED_TOOLS_BY_INTENT[name] ?? []))
+  const allowlistOnly = source !== 'none' && !active.length && needed.size > 0
+  const blocked = new Set(
+    allowlistOnly
+      ? ALL_ACTION_TOOLS
+      : [...inactive].flatMap(name => BLOCKED_TOOLS_BY_INTENT[name] ?? [])
+  )
   if (source !== 'none' && !active.length && !blocked.size) {
     for (const tool of BLOCKED_TOOLS_BY_INTENT.skill_check) blocked.add(tool)
   }
