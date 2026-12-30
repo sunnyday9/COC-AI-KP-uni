@@ -25,7 +25,8 @@
  * 装配失败不阻断回合。检索状态与注入文本分开传递。
  */
 import { resolvePlayerAction } from '../agent/kpIntent.js'
-import { scopedSceneDossier } from '../rag/evidencePolicy.js'
+import type { SupplementBlock } from '../rag/supplementAssembly.js'
+import { scopedSceneDossier, UNREVIEWED_EVIDENCE_LABEL } from '../rag/evidencePolicy.js'
 import { SHARED_ROOMS_ENABLED } from '../config.js'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -101,6 +102,11 @@ export interface TurnRetrievalDiagnostics {
 }
 
 /** 装配产物：提示词知识块（buildRoomTurn/OpeningMessages 的直通参数）+ 采样注入列。 */
+export interface TurnClueEvidence {
+  disclosable: readonly string[]
+  withheld: readonly string[]
+}
+
 export interface TurnKnowledge {
   /** rag 房检索情报块（dossier 房恒 ''——其事实权威是场景块）。 */
   ragContext: string
@@ -120,6 +126,7 @@ export interface TurnKnowledge {
   terminalEndings: DossierEnding[]
   /** wire 采样「注入列」——拼装口径全仓唯一（见模块头注释）。 */
   wireInjectionText: string
+  clueEvidence?: TurnClueEvidence
   /** Retrieval outcome/telemetry (present when retrieval ran; no raw content). */
   retrieval?: TurnRetrievalDiagnostics
 }
@@ -223,7 +230,15 @@ export async function assembleTurnKnowledge(input: TurnKnowledgeInput): Promise<
   // 知识块"，供 A/B 报告统计注入量与还原现场。
   const wireInjectionText =
     [knowledge.sceneBlock, supplement].filter((s) => !!s && s.trim().length > 0).join('\n\n') || knowledge.ragContext
-  const retrieval = input.workflow === 'dossier' ? supplementOutcome.retrieval : knowledge.retrieval
+  const result = input.workflow === 'dossier' ? supplementOutcome : knowledge
+  const blocks = result.blocks ?? []
+  const clueEvidence = input.storyId ? {
+    disclosable: [...(input.knownClues ?? []), ...blocks
+      .filter(block => block.source?.visibility === 'visible' || block.source?.visibility === 'known')
+      .map(block => block.text)],
+    withheld: [...(knowledge.withheldEvidence ?? []), ...blocks.filter(block => block.kpOnly).map(block => block.text),
+      ...(verifyBlock ? [verifyBlock] : [])],
+  } : undefined
   return {
     ragContext: knowledge.ragContext,
     sceneBlock: knowledge.sceneBlock,
@@ -234,7 +249,8 @@ export async function assembleTurnKnowledge(input: TurnKnowledgeInput): Promise<
     storyName,
     terminalEndings: knowledge.terminalEndings,
     wireInjectionText,
-    ...(retrieval ? { retrieval } : {}),
+    ...(result.retrieval ? { retrieval: result.retrieval } : {}),
+    ...(clueEvidence ? { clueEvidence } : {}),
   }
 }
 
@@ -243,18 +259,18 @@ export async function assembleTurnKnowledge(input: TurnKnowledgeInput): Promise<
 async function fetchKnowledge(
   input: TurnKnowledgeInput,
   ragQuery: string,
-): Promise<{ ragContext: string; sceneBlock: string; sceneName?: string; coverage?: SceneCoverage | null; storyName?: string; terminalEndings: DossierEnding[]; retrieval?: TurnRetrievalDiagnostics }> {
+): Promise<{ ragContext: string; sceneBlock: string; sceneName?: string; coverage?: SceneCoverage | null; storyName?: string; terminalEndings: DossierEnding[]; retrieval?: TurnRetrievalDiagnostics; blocks?: SupplementBlock[]; withheldEvidence?: string[] }> {
   if (!input.storyId) return { ragContext: '', sceneBlock: '', terminalEndings: [] }
   if (input.workflow === 'dossier') {
     const d = await fetchDossierContext(input)
-    return { ragContext: '', sceneBlock: d.block, sceneName: d.sceneName, coverage: d.coverage, storyName: d.storyName, terminalEndings: d.terminalEndings }
+    return { ragContext: '', sceneBlock: d.block, sceneName: d.sceneName, coverage: d.coverage, storyName: d.storyName, terminalEndings: d.terminalEndings, withheldEvidence: d.withheldEvidence }
   }
   const rag = await fetchRagContext(input, ragQuery)
   return {
     ragContext: rag.text,
     sceneBlock: '',
     terminalEndings: [],
-    ...(rag.retrieval ? { retrieval: rag.retrieval } : {}),
+    ...(rag.retrieval ? { retrieval: rag.retrieval, blocks: rag.blocks } : {}),
   }
 }
 
@@ -287,7 +303,7 @@ async function fetchStoryName(input: TurnKnowledgeInput): Promise<string> {
  *    （那属于档案房的双轨标注）。
  * 剧透硬闸两房共有。失败回退 ''——回合不因检索中断。
  */
-async function fetchRagContext(input: TurnKnowledgeInput, query: string): Promise<{ text: string; retrieval?: TurnRetrievalDiagnostics }> {
+async function fetchRagContext(input: TurnKnowledgeInput, query: string): Promise<{ text: string; retrieval?: TurnRetrievalDiagnostics; blocks?: SupplementBlock[] }> {
   if (!input.storyId) return { text: '' }
   try {
     const { buildSupplement, defaultRewrite } = await import('../rag/supplementService.js')
@@ -320,7 +336,7 @@ async function fetchRagContext(input: TurnKnowledgeInput, query: string): Promis
     )
     const text = res.blocks.map(renderBlock).join('\n\n')
     if (process.env.KP_LLM_DEBUG === '1') logger.debug('rag fetch complete', { roomId: input.roomId, chars: text.length, degraded: res.degraded })
-    return { text, retrieval: retrievalDiagnostics('plain', res) }
+    return { text, blocks: res.blocks, retrieval: retrievalDiagnostics('plain', res) }
   } catch (err) {
     if (process.env.KP_LLM_DEBUG === '1') logger.debug('rag fetch failed', { roomId: input.roomId })
     return { text: '', retrieval: failedRetrievalDiagnostics('plain') }
@@ -332,7 +348,7 @@ async function fetchRagContext(input: TurnKnowledgeInput, query: string): Promis
  */
 async function fetchDossierContext(
   input: TurnKnowledgeInput,
-): Promise<{ block: string; sceneName?: string; coverage?: SceneCoverage | null; storyName?: string; terminalEndings: DossierEnding[] }> {
+): Promise<{ block: string; sceneName?: string; coverage?: SceneCoverage | null; storyName?: string; terminalEndings: DossierEnding[]; withheldEvidence?: string[] }> {
   if (!input.storyId) return { block: '', terminalEndings: [] }
   try {
     const { loadDossier, buildSceneBlock, listScenes, findScene, renderSceneUncovered } = await import('../rag/dossier/dossierCore.js')
@@ -364,10 +380,14 @@ async function fetchDossierContext(
     // 未覆盖时不取覆盖率：那是别的场景的数据，报出来就是冒充。
     const gaps = unmatched ? null : input.preparedStory?.gaps ?? await loadGaps(input.storyOwnerId ?? input.ownerId, input.storyId)
     const coverage = resolved?.id ? computeSceneCoverage(gaps, resolved.id) : null
+    const scope = resolved ? scopedSceneDossier(dossier, resolved.id, buildAuthorization(input)) : undefined
     const block = unmatched
       ? renderSceneUncovered(wanted, scenes.map((s) => s.name))
-      : buildSceneBlock(scopedSceneDossier(dossier, resolved?.id ?? '', buildAuthorization(input)), resolved?.id ?? '', coverage)
-    return { block, sceneName, coverage, storyName: dossier.storyName, terminalEndings: dossier.endings ?? [] }
+      : buildSceneBlock(scope?.dossier ?? dossier, resolved?.id ?? '', coverage)
+    return {
+      block, sceneName, coverage, storyName: dossier.storyName, terminalEndings: dossier.endings ?? [],
+      withheldEvidence: scope?.withheldEvidence,
+    }
   } catch (err) {
     // 静默降级为空块（既有约定：注入失败不阻断回合），但留可见诊断——
     // 否则"档案块凭空消失"（含 mock 缺导出这类编程错误）线上无从发现。
@@ -390,7 +410,7 @@ async function fetchTurnSupplement(
   input: TurnKnowledgeInput,
   playerText: string,
   knowledge: { sceneName?: string } = {},
-): Promise<{ text: string; retrieval?: TurnRetrievalDiagnostics }> {
+): Promise<{ text: string; retrieval?: TurnRetrievalDiagnostics; blocks?: SupplementBlock[] }> {
   if (input.workflow !== 'dossier' || !input.storyId) return { text: '' }
   try {
     const accountSettings = await import('./settingsService.js')
@@ -421,7 +441,7 @@ async function fetchTurnSupplement(
         },
       },
     )
-    return { text: res.section, retrieval: retrievalDiagnostics('supplement', res) }
+    return { text: res.section, blocks: res.blocks, retrieval: retrievalDiagnostics('supplement', res) }
   } catch (err) {
     if (process.env.KP_LLM_DEBUG === '1') logger.debug('dossier supplement failed', { roomId: input.roomId })
     return { text: '', retrieval: failedRetrievalDiagnostics('supplement') }
@@ -459,7 +479,8 @@ async function prefetchVerification(
         },
       },
     )
-    return res?.content ?? ''
+    if (!res?.content) return ''
+    return res.meta.spoiler === 'kp_only' ? res.content : UNREVIEWED_EVIDENCE_LABEL + '\n' + res.content
   } catch {
     // 预取链路失败（含动态 import 失败）→ 静默降级为空（回合照常）
     return ''

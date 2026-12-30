@@ -77,4 +77,16 @@ describe('server-side story tool gate', () => {
     expect(resolveStoryToolCall('grant_clue', { description: '临时发现' }, ctx, []))
       .toBeNull()
   })
+
+  it('matches scripted clue descriptions across punctuation differences', () => {
+    const ctx = contextFrom({
+      scenes: [{ id: 'office', name: '办公室', clueIds: ['listen_note'] }],
+      clues: [{ id: 'listen_note', description: '木门摩擦声来自走廊左端。', obtainCondition: 'requires_check: Listen' }],
+    })
+
+    expect(resolveStoryToolCall('grant_clue', { description: '木门摩擦声来自走廊左端.' }, ctx, [], 'office'))
+      .toMatchObject({ error: expect.stringContaining('required skill check has not succeeded') })
+    expect(resolveStoryToolCall('grant_clue', { description: '木门摩擦声来自走廊左端' }, ctx, [], 'office', new Set(['Listen'])))
+      .toEqual({ args: { description: '木门摩擦声来自走廊左端。', clueId: 'listen_note' } })
+  })
 })

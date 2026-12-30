@@ -376,6 +376,129 @@ describe('validation strips blocked model calls before execution', () => {
   })
 })
 
+describe('stationary action authorization after a cancellation', () => {
+  it.each([
+    '我取消攻击，不要挥拳，只站原地',
+    '我取消攻击，不要挥拳，只站原处',
+    '我取消攻击，不要挥拳，只站在原处',
+    '我取消攻击，不要挥拳，只留在原位等候',
+    '我取消攻击，不要挥拳，只在原处待命',
+    '我取消攻击，但站在原地',
+    '我取消攻击，但我站在原地',
+    '我取消攻击，可是站在原地',
+    '我取消攻击，仍然站在原地',
+    '我取消攻击，依旧站在原地',
+    '我取消攻击，继续保持原地不动',
+    '我取消攻击，站着不动',
+    '我取消攻击，我只是站着不动',
+    '我取消攻击，但我不动',
+    '我取消攻击，站在原地吧',
+    '我取消攻击，呆在原地',
+    '我取消攻击，站在原地别动',
+    '我取消攻击，可我站在原地',
+    '我取消攻击，后来我站在原地',
+    '我取消攻击，站在原地等着',
+    '我取消攻击，原地喘口气先歇着',
+    '我取消攻击，我哪儿也不去就在这儿发呆',
+    '我取消攻击，不偷听门后了',
+    '我取消攻击，只收好自己的急救箱',
+    '我取消攻击，站在原地看急救箱',
+    '我取消攻击，急救箱放桌上',
+    '我取消攻击，治疗药水在包里',
+    '我取消攻击，站在原地看治疗药水',
+    '我取消攻击，站在原地看着护理室的门',
+    '我取消攻击，站在原地拿着窃听器',
+    '我取消攻击，把急救箱收好',
+    '我取消攻击，站在原地看他施法',
+    '我取消攻击，站在原地看施法材料',
+    '我取消攻击，不需要包扎',
+    '我取消攻击，没必要包扎',
+    '我取消攻击，无需包扎',
+    '我取消攻击，看他包扎伤口',
+    '我取消攻击，他正在施法',
+    '我取消攻击，他往走廊走',
+    '我取消攻击，他朝我走来',
+    '我取消攻击，推开他',
+    '我取消攻击，他攻击怪物',
+    '我取消攻击，他侦查四周',
+    '我取消攻击，他看告示',
+    '我取消攻击，他打开文件',
+    '我取消攻击，他看他的治疗记录',
+    '我取消攻击，他翻开书',
+    '我取消攻击，他读笔记',
+  ])('keeps the world unchanged when the player says %s', async (userText) => {
+    const world = makeWorld()
+    const before = structuredClone(world)
+    const { state, calls } = await runGraph({
+      userText,
+      responder: () => ({ content: DEFAULT_RESPONSE, toolCalls: [
+        { id: 'cancelled-check', name: 'skill_check', arguments: '{"skillName":"格斗","characterId":"actor"}' },
+        { id: 'unrelated-clue', name: 'grant_clue', arguments: '{"description":"门后有一份新记录。"}' },
+        { id: 'unrelated-scene', name: 'transition_scene', arguments: '{"sceneName":"后院"}' },
+      ] }),
+    })
+    const executed = executeCalls(state.toolCalls, world)
+    expect(calls.map(call => call.phase)).toEqual(['generate'])
+    expect(state.requiredTools).toEqual([])
+    expect(state.validationResult).toBe('valid')
+    expect(executed.toolResults).toEqual([])
+    expect(executed.displayMessages).toEqual([])
+    expect(world).toEqual(before)
+    expect(calls[0].system).toContain('本轮不调用工具')
+  })
+
+  it.each([
+    { userText: '我取消攻击，但去走廊', call: { id: 'move', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，但还是查看告示', call: { id: 'clue', name: 'grant_clue', arguments: '{"description":"告示内容"}' }, tool: 'grant_clue' },
+    { userText: '我取消攻击，但保持原地不动看告示', call: { id: 'clue', name: 'grant_clue', arguments: '{"description":"告示内容"}' }, tool: 'grant_clue' },
+    { userText: '我取消攻击，但偷听门后', call: { id: 'listen', name: 'skill_check', arguments: '{"skillName":"聆听","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
+    { userText: '我取消攻击，改为包扎伤口', call: { id: 'aid', name: 'first_aid', arguments: '{"characterId":"actor"}' }, tool: 'first_aid' },
+    { userText: '我取消攻击，对沈秋急救', call: { id: 'aid2', name: 'first_aid', arguments: '{"characterId":"actor"}' }, tool: 'first_aid' },
+    { userText: '我取消攻击，改为施法', call: { id: 'spell', name: 'cast_spell', arguments: '{"spellName":"照明","mpCost":1,"sanCost":0,"characterId":"actor"}' }, tool: 'cast_spell' },
+    { userText: '我取消攻击，走向走廊', call: { id: 'move2', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，往走廊走', call: { id: 'move3', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，往我的房间走', call: { id: 'move_my1', name: 'transition_scene', arguments: '{"sceneName":"我的房间"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，往我房间走', call: { id: 'move_my2', name: 'transition_scene', arguments: '{"sceneName":"我的房间"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，向我的房间走', call: { id: 'move_my3', name: 'transition_scene', arguments: '{"sceneName":"我的房间"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，朝我房间走', call: { id: 'move_my4', name: 'transition_scene', arguments: '{"sceneName":"我的房间"}' }, tool: 'transition_scene' },
+    { userText: '他喊“快攻击怪物”，我走向走廊', call: { id: 'move4', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '刚才我说要攻击怪物，现在走向走廊', call: { id: 'move5', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '【许岚】我取消攻击，站在原地\n【沈秋】我走向走廊', call: { id: 'move6', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，打开抽屉', call: { id: 'open', name: 'grant_clue', arguments: '{"description":"抽屉里的纸条"}' }, tool: 'grant_clue' },
+    { userText: '我取消攻击，潜行过去', call: { id: 'stealth', name: 'skill_check', arguments: '{"skillName":"潜行","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
+    { userText: '我取消攻击，躲到桌子后面', call: { id: 'hide', name: 'skill_check', arguments: '{"skillName":"潜行","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
+    { userText: '我取消攻击，躲起来', call: { id: 'hide2', name: 'skill_check', arguments: '{"skillName":"潜行","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
+    { userText: '我取消攻击，藏起来', call: { id: 'hide3', name: 'skill_check', arguments: '{"skillName":"潜行","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
+  ])('keeps revised authorized tools on non-stationary phrasing $userText', async ({ userText, call, tool }) => {
+    const { state } = await runGraph({
+      userText,
+      responder: () => ({ content: DEFAULT_RESPONSE, toolCalls: [call] }),
+    })
+    expect(state.noTools).toBe(false)
+    expect((state.toolCalls ?? []).map(item => item.name)).toContain(tool)
+  })
+
+  it.each([
+    '我取消攻击，站在原地看他的治疗记录',
+    '我取消攻击，看着他的治疗记录',
+  ])('restricts reopened read actions strictly to grant_clue for %s', async (userText) => {
+    const world = makeWorld()
+    const { state } = await runGraph({
+      userText,
+      responder: () => ({ content: DEFAULT_RESPONSE, toolCalls: [
+        { id: 'check', name: 'skill_check', arguments: '{"skillName":"格斗","characterId":"actor"}' },
+        { id: 'clue', name: 'grant_clue', arguments: '{"description":"治疗记录内容"}' },
+        { id: 'scene', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' },
+      ] }),
+    })
+    expect(state.noTools).toBe(false)
+    expect((state.toolCalls ?? []).map(item => item.name)).toEqual(['grant_clue'])
+    executeCalls(state.toolCalls, world)
+    expect(world.scenes).toEqual([])
+    expect(world.clues).toHaveLength(1)
+  })
+})
+
 describe('retained actions keep allowed tools while stripping blocked ones', () => {
   it('strips blocked skill_check and executes allowed grant_clue after a local cancellation', async () => {
     const world = makeWorld()
@@ -414,6 +537,91 @@ describe('retained actions keep allowed tools while stripping blocked ones', () 
     expect(executed.displayMessages[0].content).toBe('获得线索: 公告栏上贴着闭馆维修通知')
     expect(world.clues).toEqual([{ description: '公告栏上贴着闭馆维修通知', clueId: 'notice' }])
     expect(world.sheets.actor.derived.hp).toBe(12)
+  })
+
+  it('executes a revised transition_scene after cancelling investigation and strips the old check', async () => {
+    const world = makeWorld()
+    const blockedCheck: KpToolCall = {
+      id: 'old_investigation_check',
+      name: 'skill_check',
+      arguments: JSON.stringify({ skillName: '侦查', skillValue: 60, difficulty: 'regular', characterId: 'actor' }),
+    }
+    const moveCall: KpToolCall = {
+      id: 'move_after_cancel',
+      name: 'transition_scene',
+      arguments: JSON.stringify({ sceneName: '后院' }),
+    }
+    const { state, calls } = await runGraph({
+      userText: '我取消刚才的侦查，改成去后院。',
+      responder: () => ({ content: '你走向后院。', toolCalls: [blockedCheck, moveCall] }),
+    })
+
+    expect(calls.map(call => call.phase)).toEqual(['generate'])
+    expect(state.playerIntent).toBe('narrative')
+    expect(state.actionResolutionSource).toBe('cancellation')
+    expect(state.effectiveUserText).toBe('改成去后院。')
+    expect(state.requiredTools).toEqual([])
+    expect(state.blockedTools).toContain('skill_check')
+    expect(state.blockedTools).not.toContain('transition_scene')
+    expect(state.validationResult).toBe('valid')
+    expect(state.toolCalls).toEqual([moveCall])
+    expect(traceData(state, 'validation_result').blockedToolCallsRemoved).toBe(1)
+
+    const executed = executeCalls(state.toolCalls, world)
+    expect(executed.toolResults).toHaveLength(1)
+    expect(executed.toolResults[0].content).toBe('Scene transitioned to: 后院')
+    expect(executed.displayMessages[0].content).toBe('场景切换: 后院')
+    expect(world.scenes).toEqual(['后院'])
+    expect(world.clues).toEqual([])
+  })
+
+  it('keeps a second player investigation executable when the first player cancels to a stationary action', async () => {
+    const world = makeWorld()
+    const cancelledAttack: KpToolCall = {
+      id: 'cancelled_attack',
+      name: 'melee_attack',
+      arguments: JSON.stringify({
+        sideAName: '调查员', sideAValue: 50, sideBName: '怪物', sideBValue: 50,
+        damageExpr: '1d6', investigatorSide: 'A', characterId: 'actor',
+      }),
+    }
+    const investigationCheck: KpToolCall = {
+      id: 'investigation_check',
+      name: 'skill_check',
+      arguments: JSON.stringify({ skillName: '侦查', skillValue: 60, difficulty: 'regular', characterId: 'patient' }),
+    }
+    const clueCall: KpToolCall = {
+      id: 'investigation_clue',
+      name: 'grant_clue',
+      arguments: JSON.stringify({ description: '书桌抽屉里有一张撕碎的登记表。', clueId: 'ledger' }),
+    }
+    const { state, calls } = await runGraph({
+      userText: '【许岚】我取消攻击，不要挥拳，只站在原处\n【沈秋】我侦查书桌抽屉。',
+      responder: () => ({ content: '许岚站定，沈秋检查了抽屉。', toolCalls: [cancelledAttack, investigationCheck, clueCall] }),
+    })
+
+    expect(calls.map(call => call.phase)).toEqual(['generate'])
+    expect(state.playerIntent).toBe('investigate')
+    expect(state.actionResolutionSource).toBe('active')
+    expect(state.requiredTools).toEqual([])
+    expect(state.blockedTools).toContain('melee_attack')
+    expect(state.blockedTools).not.toContain('skill_check')
+    expect(state.blockedTools).not.toContain('grant_clue')
+    expect(state.validationResult).toBe('valid')
+    expect(state.toolCalls).toEqual([investigationCheck, clueCall])
+    expect(traceData(state, 'validation_result').blockedToolCallsRemoved).toBe(1)
+
+    const executed = withRandomSequence([0.45], () => executeCalls(state.toolCalls, world))
+    expect(parseToolContent(executed.toolResults[0].content)).toMatchObject({
+      roll: 46,
+      threshold: 60,
+      skillName: '侦查',
+      success: true,
+    })
+    expect(executed.toolResults[1].content).toBe('Clue granted: 书桌抽屉里有一张撕碎的登记表。')
+    expect(world.clues).toEqual([{ description: '书桌抽屉里有一张撕碎的登记表。', clueId: 'ledger' }])
+    expect(world.sheets.actor.derived.hp).toBe(12)
+    expect(world.sheets.patient.derived.hp).toBe(6)
   })
 })
 
@@ -540,6 +748,48 @@ describe('positive action controls', () => {
       result: { roll: 46, target: 60, outcome: '成功' },
     })
     expect(JSON.stringify(world)).toBe(beforeWorld)
+  })
+
+  it('executes a genuine investigation check and clue grant with real tool results', async () => {
+    const world = makeWorld()
+    const checkCall: KpToolCall = {
+      id: 'investigate_check',
+      name: 'skill_check',
+      arguments: JSON.stringify({ skillName: '侦查', skillValue: 60, difficulty: 'regular', characterId: 'actor' }),
+    }
+    const clueCall: KpToolCall = {
+      id: 'investigate_clue',
+      name: 'grant_clue',
+      arguments: JSON.stringify({ description: '书桌抽屉里有一张撕碎的登记表。', clueId: 'ledger' }),
+    }
+    const { state, calls } = await runGraph({
+      userText: '我侦查书桌抽屉。',
+      responder: () => ({ content: '你检查了书桌抽屉。', toolCalls: [checkCall, clueCall] }),
+    })
+
+    expect(calls.map(call => call.phase)).toEqual(['generate'])
+    expect(state.playerIntent).toBe('investigate')
+    expect(state.actionResolutionSource).toBe('active')
+    expect(state.requiredTools).toEqual([])
+    expect(state.blockedTools).toEqual([])
+    expect(state.validationResult).toBe('valid')
+    expect(state.toolCalls).toEqual([checkCall, clueCall])
+
+    const executed = withRandomSequence([0.45], () => executeCalls(state.toolCalls, world))
+    expect(executed.toolResults).toHaveLength(2)
+    expect(parseToolContent(executed.toolResults[0].content)).toEqual({
+      roll: 46,
+      threshold: 60,
+      skillName: '侦查',
+      skillValue: 60,
+      difficulty: 'regular',
+      success: true,
+      result: 'regular_success',
+      isPush: false,
+    })
+    expect(executed.toolResults[1].content).toBe('Clue granted: 书桌抽屉里有一张撕碎的登记表。')
+    expect(world.clues).toEqual([{ description: '书桌抽屉里有一张撕碎的登记表。', clueId: 'ledger' }])
+    expect(world.sheets.actor.derived.hp).toBe(12)
   })
 
   it('keeps required combat resolution after canceling investigation and strips blocked force retries', async () => {

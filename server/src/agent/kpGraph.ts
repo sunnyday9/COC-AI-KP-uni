@@ -506,6 +506,9 @@ function createPlanNode(agentKind: string, userId?: number) {
             }
             if (blocked.length > 0) {
               const explanations = blocked.map(({ clue, missing, reason }) => {
+                if (reason === 'missing-check') {
+                  return `- 线索 ${clue.id} 需要满足「${clue.obtainCondition}」。当前场景的匹配检定成功后，才可用 grant_clue 授予。`
+                }
                 if (reason === 'ambiguous-condition') {
                   return `- 「${clue.description}」的获取条件「${clue.obtainCondition ?? ''}」无法安全判定；该线索暂时锁定，请向玩家解释原因，不要调用 grant_clue 授予它。`
                 }
@@ -710,12 +713,14 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
 /*  Node 4: Validate (programmatic — no LLM call)                      */
 /* ================================================================== */
 
+function isToolAuthorized(state: KpAgentState, name: string): boolean {
+  if ((state.requiredTools || []).includes(name)) return true
+  if (state.noTools) return false
+  return !(state.blockedTools || []).includes(name)
+}
+
 function allowedToolCalls(state: KpAgentState): KpToolCall[] {
-  const calls = state.toolCalls ?? []
-  const blocked = state.blockedTools || []
-  if (state.noTools) return calls.filter(call => state.requiredTools.includes(call.name))
-  if (!blocked.length) return calls
-  return calls.filter(call => !blocked.includes(call.name))
+  return (state.toolCalls ?? []).filter(call => isToolAuthorized(state, call.name))
 }
 
 function missingToolsFor(state: KpAgentState) {
@@ -906,8 +911,7 @@ function createForceToolNode(invokeLLM: InvokeLLM) {
 
     const first = allowedToolCalls(state)
     const retryRaw = typeof result === 'string' ? [] : result?.toolCalls ?? []
-    const blocked = state.blockedTools || []
-    const retry = blocked.length ? retryRaw.filter(call => !blocked.includes(call.name)) : retryRaw
+    const retry = retryRaw.filter(call => isToolAuthorized(state, call.name))
     const merged = mergeRetryCalls(first, retry, missing, context?.resolveTarget, state.playerIntent)
 
     return {

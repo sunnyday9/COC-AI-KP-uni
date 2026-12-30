@@ -101,12 +101,14 @@ export interface EvidenceAcceptance {
   authorized: boolean
   crossScene: boolean
   kpOnly: boolean
+  unreviewed: boolean
 }
 
 export type EvidenceAssessment = EvidenceAcceptance | EvidenceRejection
 
 export interface PreparedAuthorization {
   known: string[]
+  publicFacts: string[]
   local: string[]
   other: string[]
   secrets: string[]
@@ -174,6 +176,10 @@ function textValue(value: unknown): string {
   return ''
 }
 
+export function normalizeEvidenceText(value: unknown): string {
+  return textValue(value).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+}
+
 function normalizedAuthorizationText(value: unknown): string {
   return normalizeText(textValue(value)).toLowerCase()
 }
@@ -193,6 +199,7 @@ export function prepareAuthorization(ctx: Pick<EvidencePolicyContext, 'dossier' 
   const known = [...textList(auth?.knownClues), ...textList(auth?.worldFacts)].map(normalizedAuthorizationText)
   const current = ctx.currentScene ? findScene(dossier, ctx.currentScene) : null
   const secrets = (dossier.truths ?? []).flatMap(t => [t.detail, t.title]).map(normalizedAuthorizationText).filter(Boolean)
+  const publicFacts: string[] = []
   const local: string[] = []
   const other: string[] = []
   for (const clue of dossier.clues ?? []) {
@@ -210,35 +217,48 @@ export function prepareAuthorization(ctx: Pick<EvidencePolicyContext, 'dossier' 
       && !(Array.isArray(clue.requiredClues) && clue.requiredClues.length > 0)
       && !hasHiddenMarker(description)
       && !secrets.some(secret => description.includes(secret))
-    if (isOpenPublic) continue
-    if (here) local.push(description)
+    if (isOpenPublic) publicFacts.push(description)
+    else if (here) local.push(description)
     else other.push(description)
   }
-  return { known: known.filter(Boolean), local, other, secrets }
+  return { known: known.filter(Boolean), publicFacts, local, other, secrets }
 }
 
 const HIDDEN_MARKER = /未(?:获(?:得)?|公开)(?:的)?线索|尚未获得|仅限(?:守[秘密]人|kp)|守[秘密]人专用|不(?:得|可)向玩家(?:揭示|透露)|剧透警告/i
 
+export const UNREVIEWED_EVIDENCE_LABEL = '（仅限 KP 参考，可见性未经确认，不得向玩家披露）'
+
 /** Keep the scene narrative separate from the KP's conditional clues. */
-export function scopedSceneDossier(dossier: StoryDossier, sceneId: string, authorization: SupplementAuthorization): StoryDossier {
+export function scopedSceneDossier(dossier: StoryDossier, sceneId: string, authorization: SupplementAuthorization) {
+  const withheldEvidence: string[] = []
   const auth = prepareAuthorization({ dossier, currentScene: sceneId, authorization })
   const allowed = (line: string) => {
     const norm = normalizedAuthorizationText(line)
     if (auth.known.includes(norm)) return true
     return !hasHiddenMarker(line) && ![...auth.secrets, ...auth.other, ...auth.local].some(t => norm.includes(t))
   }
-  const clean = (s: string) => s.split(/\r?\n/).filter(allowed).join('\n')
+  const label = (line: string) => {
+    const norm = normalizedAuthorizationText(line)
+    if (!norm || auth.known.includes(norm) || auth.publicFacts.includes(norm)) return line
+    withheldEvidence.push(line)
+    return UNREVIEWED_EVIDENCE_LABEL + line
+  }
+  const clean = (s: string) => s.split(/\r?\n/).filter(allowed).map(label).join('\n')
   const scenes = dossier.scenes.map(scene => scene.id !== sceneId ? scene : {
     ...scene, sceneText: clean(scene.sceneText ?? ''), description: scene.description && clean(scene.description),
-    hooks: scene.hooks?.filter(allowed),
+    hooks: scene.hooks?.filter(allowed).map(label),
     clueIds: scene.clueIds?.filter(id => {
       const clue = dossier.clues?.find(c => c.id === id)
       const text = normalizedAuthorizationText(clue?.description)
-      return allowed(text) || (authorization.planning && auth.local.includes(text) && !hasHiddenMarker(text)
+      const keep = allowed(text) || (authorization.planning && auth.local.includes(text) && !hasHiddenMarker(text)
         && !auth.secrets.some(secret => text.includes(secret)))
+      if (keep && clue?.description && !auth.known.includes(text) && (!auth.publicFacts.includes(text) || auth.local.includes(text))) {
+        withheldEvidence.push(clue.description)
+      }
+      return keep
     }),
   })
-  return { ...dossier, scenes }
+  return { dossier: { ...dossier, scenes }, withheldEvidence }
 }
 
 const HIDDEN_VISIBILITY = new Set([
@@ -246,11 +266,6 @@ const HIDDEN_VISIBILITY = new Set([
   'keeper-hidden',
   'hidden',
   'secret',
-  'future_truth',
-  'future-truth',
-  'future',
-  'wrong_scene',
-  'wrong-scene',
   'spoiler',
   'kp_only',
   'kp-only',
@@ -264,17 +279,23 @@ function hasHiddenMarker(content: string): boolean {
   return HIDDEN_MARKER.test(normalized)
 }
 
-function isHiddenMetadata(meta: Record<string, unknown>): boolean {
-  for (const key of ['visibility', 'playerVisibility', 'player_visibility', 'disclosure', 'knowledgeVisibility']) {
-    if (!(key in meta)) continue
-    const value = textValue(meta[key]).toLowerCase()
-    if (value && HIDDEN_VISIBILITY.has(value)) return true
-  }
-  return meta.hidden === true
-    || meta.playerDisclosable === false
-    || meta.player_disclosable === false
-    || meta.playerVisible === false
-    || meta.disclosable === false
+const EXCLUDED_VISIBILITY = new Set(['future_truth', 'future-truth', 'future', 'wrong_scene', 'wrong-scene'])
+
+function metadataVisibility(meta: Record<string, unknown>): 'visible' | 'restricted' | 'unreviewed' | 'excluded' {
+  const labels = ['visibility', 'playerVisibility', 'player_visibility', 'disclosure', 'knowledgeVisibility']
+    .filter(key => key in meta)
+    .map(key => textValue(meta[key]).toLowerCase())
+  if (labels.some(label => EXCLUDED_VISIBILITY.has(label))) return 'excluded'
+  if (labels.some(label => HIDDEN_VISIBILITY.has(label))
+      || meta.hidden === true
+      || meta.playerDisclosable === false
+      || meta.player_disclosable === false
+      || meta.playerVisible === false
+      || meta.disclosable === false
+      || meta.obtainCondition != null
+      || meta.revealCondition != null
+      || (Array.isArray(meta.requiredClues) && meta.requiredClues.length > 0)) return 'restricted'
+  return labels.length && labels.every(label => label === 'visible' || label === 'public') ? 'visible' : 'unreviewed'
 }
 
 function intersectsReveal(regions: RevealRegion[], start: number, length: number): boolean {
@@ -373,22 +394,114 @@ export function assessEvidenceCandidate(
     return { accepted: false, reason: 'wrong_scene' }
   }
   const local = authorization.local.some(t => normalized.includes(t))
+  const declaredVisibility = metadataVisibility(meta)
+  const boundPublic = declaredVisibility === 'visible' && typeof ctx.sourceText === 'string'
+    && !!expectedStory && STORY_KEYS.some(key => textValue(meta[key]) === expectedStory)
+    && !!expectedRevision && REVISION_KEYS.some(key => textValue(meta[key]) === expectedRevision)
   if (!known) {
+    if (declaredVisibility === 'excluded') return { accepted: false, reason: 'unauthorized' }
     if (hasHiddenMarker(content) || authorization.secrets.some(t => normalized.includes(t))) {
       return { accepted: false, reason: 'unauthorized' }
     }
     if (slot !== 'in' && (ctx.mode === 'plain' || ctx.scriptId)) return { accepted: false, reason: 'wrong_scene' }
     if (authorization.other.some(t => normalized.includes(t))) return { accepted: false, reason: 'wrong_scene' }
     if ((local && !ctx.authorization?.planning) ||
-        (isHiddenMetadata(meta) && !(ctx.authorization?.planning && authorization.local.includes(normalized)))) {
+        (declaredVisibility === 'restricted' && !(ctx.authorization?.planning && authorization.local.includes(normalized)))) {
       return { accepted: false, reason: 'unauthorized' }
     }
   }
+  const unreviewed = !known && !local && !boundPublic && !authorization.publicFacts.includes(normalized)
   return {
     accepted: true, attribution, slot, authorized: known,
     crossScene: slot === 'future' || (known && slot !== 'in'),
-    kpOnly: !known && (slot !== 'in' || local),
+    kpOnly: !known && (slot !== 'in' || local || unreviewed),
+    unreviewed,
   }
+}
+
+function findKnownSpan(content: string, target: string): { start: number; end: number } | null {
+  if (!target) return null
+  if (target.length < 4) {
+    let offset = 0
+    for (const rawLine of content.split(/\r?\n/)) {
+      const lineEnd = offset + rawLine.length
+      if (normalizedAuthorizationText(rawLine) === target) {
+        const leading = rawLine.length - rawLine.trimStart().length
+        const trailing = rawLine.length - rawLine.trimEnd().length
+        return { start: offset + leading, end: lineEnd - trailing }
+      }
+      offset = lineEnd + (content.slice(lineEnd, lineEnd + 2) === '\r\n' ? 2 : 1)
+    }
+    return null
+  }
+  const chars: string[] = []
+  const starts: number[] = []
+  const ends: number[] = []
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i]!
+    if (/\s/.test(ch)) continue
+    const lower = ch.toLowerCase()
+    for (let j = 0; j < lower.length; j++) {
+      chars.push(lower[j]!)
+      starts.push(i)
+      ends.push(i + 1)
+    }
+  }
+  const pos = chars.join('').indexOf(target)
+  if (pos === -1) return null
+  return { start: starts[pos]!, end: ends[pos + target.length - 1]! }
+}
+
+/** Extract only verbatim known-clue spans when a valid chunk would be rejected for surrounding text. */
+export function projectKnownEvidence(
+  candidate: PolicyCandidate,
+  ctx: EvidencePolicyContext,
+  prepared: PreparedAuthorization,
+  initial: EvidenceAssessment,
+  knownAttribution?: Attribution,
+): PolicyCandidate[] {
+  if (initial.accepted || (initial.reason !== 'wrong_scene' && initial.reason !== 'unauthorized')) return []
+  const meta = asRecord(candidate.metadata)
+  const declaredScene = textValue(meta.sceneId ?? meta.scene_id)
+  if (declaredScene) {
+    const attribution = knownAttribution ?? attributeChunks(ctx.gaps, [{ start: candidate.start, content: candidate.content }])[0]
+    if (!attribution?.scenes.some(s => s.id === declaredScene || s.name === declaredScene)) return []
+  }
+  const spans: { start: number; end: number }[] = []
+  for (const target of new Set(prepared.known)) {
+    const span = findKnownSpan(candidate.content, target)
+    if (span) spans.push(span)
+  }
+  spans.sort((a, b) => a.start - b.start || b.end - a.end)
+  const out: PolicyCandidate[] = []
+  let coveredEnd = -1
+  for (const span of spans) {
+    if (span.end <= coveredEnd) continue
+    const excerpt = candidate.content.slice(span.start, span.end)
+    const nextStart = candidate.start + span.start
+    const nextMeta: Record<string, unknown> = { ...meta }
+    delete nextMeta.citations
+    delete nextMeta.citation
+    if ('start' in nextMeta && nextMeta.start !== undefined && nextMeta.start !== null) {
+      nextMeta.start = nextStart
+    }
+    if ('end' in nextMeta && nextMeta.end !== undefined && nextMeta.end !== null) {
+      nextMeta.end = nextStart + excerpt.length
+    }
+    const projected: PolicyCandidate = {
+      id: `${candidate.id}#known:${span.start}`,
+      content: excerpt,
+      start: nextStart,
+      score: candidate.score,
+      ...(candidate.metadata ? { metadata: nextMeta } : {}),
+    }
+    const check = assessEvidenceCandidate(projected, ctx, prepared)
+    if (check.accepted && check.authorized) {
+      out.push(projected)
+      coveredEnd = span.end
+    }
+  }
+  return out
 }
 
 /** Apply all pre-rerank admission rules, including content deduplication, in one pass. */
@@ -401,6 +514,23 @@ export function applyPreRankPolicy(
   const accepted: PolicyCandidate[] = []
   const seen = new Map<string, number>()
   const ids = new Set<string>()
+  const admit = (candidate: PolicyCandidate) => {
+    if (ids.has(candidate.id)) {
+      stats.droppedDuplicate++
+      return
+    }
+    ids.add(candidate.id)
+    const key = normalizeText(candidate.content)
+    const previous = seen.get(key)
+    if (previous !== undefined) {
+      stats.droppedDuplicate++
+      const previousCandidate = accepted[previous]!
+      if (candidate.score > previousCandidate.score) accepted[previous] = candidate
+      return
+    }
+    seen.set(key, accepted.length)
+    accepted.push(candidate)
+  }
   for (const raw of Array.isArray(candidates) ? candidates : []) {
     const content = textValue(raw?.content)
     if (!content) continue
@@ -412,25 +542,16 @@ export function applyPreRankPolicy(
       ...(raw?.metadata && typeof raw.metadata === 'object' && !Array.isArray(raw.metadata) ? { metadata: raw.metadata } : {}),
     }
     const assessment = assessEvidenceCandidate(candidate, ctx, prepared)
-    if (!assessment.accepted) {
-      recordEvidenceRejection(stats, assessment)
+    if (assessment.accepted) {
+      admit(candidate)
       continue
     }
-    if (ids.has(candidate.id)) {
-      stats.droppedDuplicate++
+    const projected = projectKnownEvidence(candidate, ctx, prepared, assessment)
+    if (projected.length) {
+      for (const item of projected) admit(item)
       continue
     }
-    ids.add(candidate.id)
-    const key = normalizeText(content)
-    const previous = seen.get(key)
-    if (previous !== undefined) {
-      stats.droppedDuplicate++
-      const previousCandidate = accepted[previous]!
-      if (candidate.score > previousCandidate.score) accepted[previous] = candidate
-      continue
-    }
-    seen.set(key, accepted.length)
-    accepted.push(candidate)
+    recordEvidenceRejection(stats, assessment)
   }
   return { accepted, stats }
 }

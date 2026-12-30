@@ -20,6 +20,7 @@
  * Script JSON is loaded via storyService.readStory (stories are stored per
  * user under UPLOADS_DIR/<userId>/stories/<id>) with a short TTL cache.
  */
+import { COC7_SKILLS } from '../../../shared/coc/coc7.js'
 import { readStory } from '../services/storyService.js'
 
 export interface ScriptClue {
@@ -180,7 +181,7 @@ export function findScene(ctx: ScriptContext, nameOrId: string): ScriptScene | n
   return best
 }
 
-type ConditionGateReason = 'missing-clues' | 'ambiguous-condition' | 'unknown-clue'
+type ConditionGateReason = 'missing-clues' | 'ambiguous-condition' | 'unknown-clue' | 'missing-check'
 
 interface ConditionGate {
   unlocked: boolean | null
@@ -238,15 +239,28 @@ export function sceneUnlocked(
   return evaluateCondition(scene.requiredClues, scene.transitionCondition, obtained, knownClueIds)
 }
 
-/** Evaluate a clue's prerequisites, including legacy free-text conditions. */
+function checkSkillId(value: string): string | undefined {
+  const label = value.trim().toLowerCase()
+  return COC7_SKILLS.find(skill => skill.id.toLowerCase() === label || skill.name === label)?.id
+}
+
 export function clueUnlocked(
   clue: ScriptClue,
   obtainedClueIds: string[],
   ctx: Pick<ScriptContext, 'clues'>,
+  successfulChecks?: ReadonlySet<string>,
 ): ConditionGate {
   const obtained = new Set(obtainedClueIds || [])
   const knownClueIds = new Set(ctx.clues.map((candidate) => candidate.id))
-  return evaluateCondition(clue.requiredClues, clue.obtainCondition, obtained, knownClueIds)
+  const condition = /^requires_check:\s*(.*)$/i.exec(clue.obtainCondition?.trim() ?? '')
+  if (!condition) return evaluateCondition(clue.requiredClues, clue.obtainCondition, obtained, knownClueIds)
+
+  const requiredSkill = checkSkillId(condition[1] ?? '')
+  if (!requiredSkill) return { unlocked: false, missing: [], reason: 'ambiguous-condition' }
+  const prerequisites = evaluateCondition(clue.requiredClues, undefined, obtained, knownClueIds)
+  if (prerequisites.unlocked === false) return prerequisites
+  const passed = successfulChecks && [...successfulChecks].some(skill => checkSkillId(skill) === requiredSkill)
+  return passed ? { unlocked: true, missing: [] } : { unlocked: false, missing: [], reason: 'missing-check' }
 }
 
 /** Clues available in a scene that the player has not obtained and whose prerequisites are met. */

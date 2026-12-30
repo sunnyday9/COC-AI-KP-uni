@@ -151,7 +151,7 @@ describe('evidence assembly behavior: RAG plain and dossier supplement', () => {
     expect(res.droppedSpoiler).toBeGreaterThanOrEqual(1)
     expect(res.droppedWrongScene).toBeGreaterThanOrEqual(1)
     expect(res.droppedUnauthorized).toBeGreaterThanOrEqual(1)
-    expect(res.blocks.every((b: any) => b.kpOnly === false)).toBe(true)
+    expect(res.blocks.map((b: any) => b.source.visibility)).toEqual(['kp_only', 'kp_only', 'kp_only'])
   })
 
   it('plain keeps a bare authorized hidden clue but never authorizes a marker-prefixed leak by substring', async () => {

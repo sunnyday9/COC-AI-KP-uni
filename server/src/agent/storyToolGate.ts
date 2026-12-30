@@ -1,3 +1,4 @@
+import { normalizeEvidenceText } from '../rag/evidencePolicy.js'
 import { clueUnlocked, findScene, sceneUnlocked, type ScriptContext } from './scriptContext.js'
 import type { NarrativeToolResolution } from '../rule-engine/types.js'
 
@@ -10,6 +11,9 @@ function blockedReason(
   if (gate.reason === 'ambiguous-condition') {
     return `Story condition blocks ${subject}: "${condition ?? ''}" is ambiguous and cannot be safely evaluated. Keep it locked and explain this limitation to the player.`
   }
+  if (gate.reason === 'missing-check') {
+    return 'Story condition blocks this clue grant: the required skill check has not succeeded in this scene during this turn.'
+  }
   if (gate.reason === 'unknown-clue') {
     return `Story condition blocks ${subject}: the script references unknown clue ID(s) ${gate.missing.join(', ')}. Keep it locked and explain that the story configuration needs correction.`
   }
@@ -20,7 +24,7 @@ function blockedReason(
 }
 
 function normalizedDescription(value: unknown): string {
-  return typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').toLowerCase() : ''
+  return normalizeEvidenceText(value)
 }
 
 /**
@@ -34,6 +38,7 @@ export function resolveStoryToolCall(
   ctx: ScriptContext,
   obtainedClueIds: string[],
   currentSceneName?: string,
+  successfulChecks?: ReadonlySet<string>,
 ): NarrativeToolResolution {
   if (toolName === 'transition_scene') {
     const requestedName = typeof args.sceneName === 'string' ? args.sceneName : ''
@@ -74,7 +79,9 @@ export function resolveStoryToolCall(
       return { error: `Story condition blocks clue "${clue.description}": it is not listed in the current scene "${currentScene.name}". Keep it locked and explain the scene mismatch to the player.` }
     }
 
-    const gate = clueUnlocked(clue, obtainedClueIds, ctx)
+    const sceneForCheck = currentScene ?? (!currentSceneName ? ctx.scenes[0] : undefined)
+    const sceneChecks = sceneForCheck?.clueIds?.includes(clue.id) ? successfulChecks : undefined
+    const gate = clueUnlocked(clue, obtainedClueIds, ctx, sceneChecks)
     if (gate.unlocked === false) {
       return { error: blockedReason(gate, `clue "${clue.description}"`, clue.obtainCondition, ctx) }
     }

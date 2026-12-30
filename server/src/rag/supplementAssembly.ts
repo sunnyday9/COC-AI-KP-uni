@@ -25,8 +25,10 @@ import type { StoryDossier } from './dossier/schema.js'
 import { SUPPLEMENT_HEADING } from './promptMarkers.js'
 import {
   assessEvidenceCandidate,
+  UNREVIEWED_EVIDENCE_LABEL,
   emptyEvidenceDropStats,
   prepareAuthorization,
+  projectKnownEvidence,
   recordEvidenceRejection,
   type EvidenceMode,
   type EvidencePolicyContext,
@@ -89,6 +91,7 @@ export interface SupplementBlock {
   crossScene: boolean
   /** 该块是否仅可作为 KP 规划材料，不能直接作为玩家可披露事实。 */
   kpOnly?: boolean
+  unreviewed?: boolean
   source?: { scriptId: string; revision?: string; start: number; end: number; visibility: 'known' | 'kp_only' | 'visible' }
 }
 
@@ -379,25 +382,21 @@ export function assembleSupplement(input: AssembleInput): AssembleResult {
   const seen = new Map<string, number>()
   const kept: { block: SupplementBlock; slot: EvidenceSlot; rank: number; order: number; key: string; authorized: boolean }[] = []
 
-  for (let i = 0; i < normalized.length; i++) {
-    const c = normalized[i] as (typeof normalized)[number]
-    const assessment = assessEvidenceCandidate(c, policyContext, preparedAuthorization, attributions[i])
-    if (!assessment.accepted) {
-      recordEvidenceRejection(stats, assessment)
-      continue
-    }
+  const admitCandidate = (c: PolicyCandidate, assessment: ReturnType<typeof assessEvidenceCandidate>, order: number) => {
+    if (!assessment.accepted) return
     const att = assessment.attribution
     // ② 档案重叠：与该块所属场景的 sceneText 高度重合 → 档案已有，剔除。
     //    **仅 supplement 模式**：plain 模式（rag 房）没有档案块，这些块就是它全部的
     //    知识来源，按"档案已有"剔除会把 rag 房的内容清空（审查发现）。
-    if (!plain && !assessment.authorized && !assessment.kpOnly) {
+    const publicInDossier = preparedAuthorization.publicFacts.includes(normalizeText(c.content).toLowerCase())
+    if (!plain && (assessment.unreviewed || (!assessment.kpOnly && !assessment.authorized && publicInDossier))) {
       const dup = att.scenes.some((s) => {
         const scene = scenes.find((x) => x.id === s.id)
         return scene ? archiveOverlapRatio(c.content, scene.sceneText ?? '') >= OVERLAP_DROP_RATIO : false
       })
       if (dup) {
         stats.droppedOverlap++
-        continue
+        return
       }
     }
 
@@ -410,6 +409,7 @@ export function assembleSupplement(input: AssembleInput): AssembleResult {
       scenes: att.scenes.map((s) => ({ id: s.id, name: s.name })),
       crossScene: assessment.crossScene,
       kpOnly: assessment.kpOnly,
+      ...(assessment.unreviewed ? { unreviewed: true } : {}),
       source: {
         scriptId: policyContext.scriptId ?? policyContext.dossier.scriptId,
         revision: policyContext.dossier.sourceRevision,
@@ -427,14 +427,33 @@ export function assembleSupplement(input: AssembleInput): AssembleResult {
         holder.block = block
         holder.slot = slot
         holder.rank = rankOf(slot)
-        holder.order = i
+        holder.order = order
         holder.authorized = assessment.authorized
       }
       stats.droppedDuplicate++
-      continue
+      return
     }
     seen.set(key, kept.length)
-    kept.push({ block, slot, rank: rankOf(slot), order: i, key, authorized: assessment.authorized })
+    kept.push({ block, slot, rank: rankOf(slot), order, key, authorized: assessment.authorized })
+  }
+
+  for (let i = 0; i < normalized.length; i++) {
+    const c = normalized[i] as (typeof normalized)[number]
+    const assessment = assessEvidenceCandidate(c, policyContext, preparedAuthorization, attributions[i])
+    if (assessment.accepted) {
+      admitCandidate(c, assessment, i)
+      continue
+    }
+    const projected = projectKnownEvidence(c, policyContext, preparedAuthorization, assessment, attributions[i])
+    if (!projected.length) {
+      recordEvidenceRejection(stats, assessment)
+      continue
+    }
+    const projectedAttributions = attributeChunks(gaps as CoverageGaps | null, projected)
+    for (let j = 0; j < projected.length; j++) {
+      const item = projected[j]!
+      admitCandidate(item, assessEvidenceCandidate(item, policyContext, preparedAuthorization, projectedAttributions[j]), i)
+    }
   }
 
   // 排序：场景内 → 无归属 → 场景外；同级按分数降序（稳定：同分保持原序）
@@ -471,6 +490,7 @@ export function renderBlock(block: SupplementBlock): string {
   const text = String(block?.text ?? '').trim()
   if (!text) return ''
   if (block.crossScene && block.source?.visibility === 'known') return '（已知的跨场景事实，不代表眼前景象）\n' + text
+  if (block.unreviewed && !block.crossScene) return UNREVIEWED_EVIDENCE_LABEL + '\n' + text
   if (block.kpOnly && !block.crossScene) return '（仅限 KP 裁定，达成条件并授予后才可披露）\n' + text
   return block.crossScene ? `${CROSS_SCENE_PREFIX}\n${text}` : text
 }

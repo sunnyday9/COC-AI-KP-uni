@@ -169,7 +169,7 @@ describe('assembleTurnKnowledge — dossier workflow（场景档案块 + 补充�
       expect.objectContaining({ playerText: '【艾丽丝】钥匙在哪', sceneBlock: '场景：门厅（s1）', sceneName: '门厅', coverage: null }),
       expect.objectContaining({ userId: 7, scriptId: 'story_k' }),
     )
-    expect(k.verifyBlock).toBe('查证结论（桩）：铜钥匙在门厅。')
+    expect(k.verifyBlock).toBe('（仅限 KP 参考，可见性未经确认，不得向玩家披露）\n查证结论（桩）：铜钥匙在门厅。')
     // 剧本名：dossier 档案 / rag 清单同源同名（见 mock 处竞态说明）
     expect(k.storyName).toBe('雾中镇')
     expect(k.terminalEndings).toEqual([{ name: '仪式被阻止', condition: '破坏仪式', outcome: '祭祀终止，调查员幸存。' }])
@@ -245,7 +245,7 @@ describe('assembleTurnKnowledge — 落空降级（回合不因知识装配中�
     const k = await assembleTurnKnowledge({ ...baseInput, workflow: 'dossier', playerText: '【艾丽丝】钥匙在哪', stage: 'turn' })
 
     expect(k.supplement).toBe('')
-    expect(k.verifyBlock).toBe('查证结论（桩）：铜钥匙在门厅。')
+    expect(k.verifyBlock).toBe('（仅限 KP 参考，可见性未经确认，不得向玩家披露）\n查证结论（桩）：铜钥匙在门厅。')
     expect(k.wireInjectionText).toBe('场景：门厅（s1）')
   })
 
