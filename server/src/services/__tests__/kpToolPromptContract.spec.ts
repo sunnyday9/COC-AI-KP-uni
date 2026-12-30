@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import type { COCCharacterSheet } from '../../../../shared/types/character.js'
 import type { KpToolDef } from '../../../../shared/tools/cocTools.js'
+import { STORY_LOOKUP_TOOL_NAMES } from '../../../../shared/tools/storyLookupTools.js'
 import type { ToolCallResult } from '../aiService.js'
 import { createCharacterMutatorFactory } from '../../rule-engine/characterMutators.js'
 import { register } from '../authService.js'
@@ -29,7 +30,7 @@ type ProviderRequest = {
 }
 
 type Reply = string | ToolCallResult[]
-type TurnOptions = Partial<Pick<KpTurnDeps, 'allowedCharacterIds' | 'preparedScript' | 'clueEvidence' | 'storyLookup'>> & {
+type TurnOptions = Partial<Pick<KpTurnDeps, 'allowedCharacterIds' | 'clueEvidence' | 'storyLookup'>> & {
   storyContext?: Record<string, unknown>
   system?: string
 }
@@ -79,7 +80,7 @@ async function play(text: string, characters: NonNullable<KpTurnDeps['characters
   }, {
     characters, activeCharacterId: 'actor',
     allowedCharacterIds: options.allowedCharacterIds ?? new Set(Object.keys(characters)),
-    preparedScript: options.preparedScript, clueEvidence: options.clueEvidence, storyLookup: options.storyLookup,
+    clueEvidence: options.clueEvidence, storyLookup: options.storyLookup,
     mutatorFactory: createCharacterMutatorFactory({
       resolveSheet: id => id ? characters[id] : null,
       onSheetMutated: id => { if (id) cardsTouched.push(id) },
@@ -105,15 +106,38 @@ it.each([
   ])
   const explicit = await resolve('actor')
   const omitted = await resolve(undefined)
-  const result = (turn: typeof explicit) => turn.end.displayMessages[0].result
-  expect(result(explicit)).toMatchObject({ roll: 10, target: threshold })
-  expect(result(omitted)).toEqual(result(explicit))
+  for (const turn of [explicit, omitted]) {
+    expect(turn.end.displayMessages).toMatchObject([{ result: { roll: 10, target: threshold } }])
+  }
   expect(omitted.end.characterSheet).toEqual(explicit.end.characterSheet)
   expect(omitted.executed.map(({ name, resultSummary, success }) => ({ name, resultSummary, success })))
     .toEqual(explicit.executed.map(({ name, resultSummary, success }) => ({ name, resultSummary, success })))
   expect(omitted.requests[0].messages.filter(message => message.role === 'system').map(message => message.content).join('\n'))
     .toMatch(/文霁[^\n]*actor[\s\S]*当前行动者[^\n]*actor/)
   expect(omitted.end.content).toBe('检定完成。')
+})
+
+it('applies the same SAN loss with an omitted or explicit solo actor', async () => {
+  const args = { currentSan: 60, successLoss: '1', failureLoss: '5' }
+  const resolve = (who: object) => play('我看到恐怖景象。', { actor: character() }, [
+    [toolCall('san', 'san_check', { ...args, ...who })],
+    '你稳住了心神。',
+  ])
+  for (const turn of [await resolve({}), await resolve({ characterId: 'actor' })]) {
+    expect(turn.cardsTouched).toEqual(['actor', 'actor'])
+    expect(turn.end.characterSheet).toMatchObject({ dailySanLoss: 1, derived: { san: 59 } })
+    expect(turn.executed).toMatchObject([{ name: 'san_check', success: true }])
+  }
+})
+
+it('permits an actor-only check with only one authorized actor in a larger roster', async () => {
+  const { end, executed, requests } = await play('我要做检定。', { actor: character(), patient: character() }, [
+    [toolCall('check', 'skill_check', { skillName: '技艺', skillValue: 60, difficulty: 'regular' })],
+    '检定完成。',
+  ], { allowedCharacterIds: new Set(['actor']) })
+  expect(requests[0].messages[0].content).toMatch(/本轮授权 characterId: actor\n/)
+  expect(executed).toMatchObject([{ name: 'skill_check', success: true }])
+  expect(end.displayMessages).toMatchObject([{ result: { roll: 10, target: 60 } }])
 })
 
 it('rejects the display name and an unknown ID before rolling or touching a solo card', async () => {
@@ -198,9 +222,13 @@ it.each([
       droppedWrongStory: 0, droppedStale: 0, droppedDuplicate: 0, droppedUnauthorized: 0, droppedWrongScene: 0,
     },
   })
-  const { requests } = await play(text, { actor: character() }, ['现有信息不足以确认。'], { system: system.content })
+  const { requests } = await play(text, { actor: character() }, ['现有信息不足以确认。'], {
+    system: system.content,
+    storyContext: { workflow },
+    storyLookup: workflow === 'dossier' ? vi.fn(async () => ({ content: '' })) : undefined,
+  })
   const request = requests[0]
-  expect(request.tools).toHaveLength(24)
+  expect(request.tools).toHaveLength(24 + (workflow === 'dossier' ? STORY_LOOKUP_TOOL_NAMES.length : 0))
   expect(JSON.stringify(request.messages)).not.toContain('1923')
   for (const literal of [contaminatedClue, ...otherInventedExamples]) {
     expect(JSON.stringify(request.tools)).not.toContain(literal)
@@ -222,6 +250,19 @@ it.each(['rag', 'dossier'])('rejects an invented grant in %s without changing cl
   expect(end.content).toBe('没有找到可以确认的新线索。')
 })
 
+it('rejects an unverified clue ID even when its description comes from a verified raw source', async () => {
+  const { executed, end, cluesAdded } = await play('我检查资料。', { actor: character() }, [
+    [
+      toolCall('invented-id', 'grant_clue', { description: contaminatedClue, clueId: 'invented' }),
+      toolCall('wrong-id-type', 'grant_clue', { description: contaminatedClue, clueId: 0 }),
+    ],
+    '这条资料的来源还需要确认。',
+  ], { clueEvidence: { disclosable: [contaminatedClue], withheld: [] } })
+  expect(executed.map(event => event.success)).toEqual([false, false])
+  expect(cluesAdded).toEqual([])
+  expect(end.worldDeltas).toEqual({ cluesAdded: [] })
+})
+
 it('still grants the same wording when the turn has verified public evidence', async () => {
   const { requests, end, cluesAdded } = await play('我检查资料。', { actor: character() }, [
     [toolCall('public', 'grant_clue', { description: contaminatedClue })],
@@ -234,4 +275,16 @@ it('still grants the same wording when the turn has verified public evidence', a
   expect(cluesAdded).toEqual([{ description: contaminatedClue }])
   expect(end.worldDeltas.cluesAdded).toEqual(cluesAdded)
   expect(end.content).toBe(contaminatedClue)
+})
+
+it('filters out a provider tool call for a mundane action even when the clue text is verified', async () => {
+  const { end, executed, cluesAdded } = await play('我只拿走自己的水杯。', { actor: character() }, [
+    [
+      toolCall('grant', 'grant_clue', { description: contaminatedClue }),
+      toolCall('move', 'transition_scene', { sceneName: '另一个房间' }),
+    ],
+  ], { clueEvidence: { disclosable: [contaminatedClue], withheld: [] } })
+  expect(executed).toEqual([])
+  expect(cluesAdded).toEqual([])
+  expect(end.worldDeltas).toEqual({ cluesAdded: [] })
 })

@@ -39,12 +39,14 @@ export const MOCK_NARRATIVE = '（测试模式）守秘人回应：你听到了�
 // 意图词表与战斗技能表均来自轻量共享叶子；mock 只负责把意图映射成
 // 确定性的工具调用，不需要加载 LangGraph。
 
+const MOCK_SHELF_CLUE = '书架后的暗格里藏着一把铜钥匙'
+
 /** Deterministic arguments for each tool name (used by fresh-turn & force calls). */
 const TOOL_ARGS: Record<string, Record<string, unknown>> = {
   skill_check: { skillName: '侦查', skillValue: 65, difficulty: 'regular' },
   roll_dice: { sides: 6 },
   adjust_hp: { delta: -2 },
-  grant_clue: { description: '书架后的暗格里藏着一把铜钥匙' },
+  grant_clue: { description: MOCK_SHELF_CLUE },
   transition_scene: { sceneName: '旧图书馆' },
   san_check: { currentSan: 60, successLoss: '1', failureLoss: '1d6' },
   opposed_check: { sideAName: '调查员格斗', sideAValue: 60, sideBName: 'NPC闪避', sideBValue: 45, tieBreaker: 'attacker' },
@@ -152,7 +154,7 @@ function mockContinuation(messages: ChatMessage[]): { content: string; toolCalls
     if (skillName) {
       // non-combat check result → hand the investigator a clue (E2E asserts
       // the clue panel appears after a 侦查 turn)
-      return { content: '', toolCalls: [makeToolCall('grant_clue', TOOL_ARGS.grant_clue ?? { description: '书架后的暗格里藏着一把铜钥匙' }, 0)] }
+      return { content: '', toolCalls: [makeToolCall('grant_clue', TOOL_ARGS.grant_clue, 0)] }
     }
     if (parsed.success === true && typeof parsed.description === 'string' && parsed.description) {
       // grant_clue / transition_scene result → conclude the investigation beat
@@ -252,23 +254,33 @@ export function mockChat(body: ChatBody): ChatResult {
 export function mockChatForRag(messages?: ChatMessage[]): { content: string } {
   // Dossier generation prompt (server/src/rag/dossier/prompts.ts) → return a
   // deterministic, valid dossier JSON matching e2e/fixtures/demo-story.txt
-  // (3 scenes / 3 clues / 2 NPCs) so the dossier workflow runs end-to-end
+  // so the dossier workflow runs end-to-end
   // under MOCK_AI without an LLM.
   const system = messages?.find((m) => m.role === 'system')
   const userPrompt = messages?.find((m) => m.role === 'user')?.content
   if (system && typeof system.content === 'string' && system.content.includes('结构整理器')) {
+    const shelfClues = typeof userPrompt === 'string' && userPrompt.includes(MOCK_SHELF_CLUE)
+      ? [{ id: 'clue_fixture_shelf', description: MOCK_SHELF_CLUE, public: true, requiredClues: [] }]
+      : []
+    const shelfClueIds = shelfClues.map(clue => clue.id)
     // room-protocol's black-campus fixture needs a real scene anchor for its spoiler gate.
     // This excerpt is copied from that fixture so computeCoverageGaps can locate it in source.
     if (typeof userPrompt === 'string' && userPrompt.includes('潮湿的地下室，墙壁上画满诡异的符号。')) {
       return {
         content: JSON.stringify({
           scenes: [{
+            id: 'scene_principal',
+            name: '校长办公室',
+            sceneText: '马卡拉的办公室。墙上挂着十字架与学校历年合影，办公桌上摊着学生档案。',
+            clueIds: shelfClueIds,
+          }, {
             id: 'scene_basement',
             name: '地下密室',
             sceneText:
               '潮湿的地下室，墙壁上画满诡异的符号。中央石台上躺着一个昏迷的学生，周围是点燃的黑蜡烛与一尊青铜神像——神像的脸与校长办公室照片里的男子一模一样。',
             description: '校长在地下密室举行仪式，失踪学生被带到石台。',
           }],
+          clues: shelfClues.map(clue => ({ ...clue, location: 'scene_principal' })),
           truths: [{
             id: 'truth_ritual',
             title: '马卡拉在地下密室举行仪式',
@@ -289,7 +301,7 @@ export function mockChatForRag(messages?: ChatMessage[]): { content: string } {
               '旧图书馆常年笼罩在灰尘与霉味之中。管理员阿洛伊斯站在借阅台后，谨慎地打量着来访者。他不愿谈论地下室，只说"那里已经被封了很多年"。书架角落放着一只青瓷花瓶。花瓶旁边的桌上摊着一本破损日记，其中一页写道："铜钥匙藏在地板下，但我不知道它打开的是什么。"',
             description: '市立图书馆旧馆，管理员阿洛伊斯在此看守，青瓷花瓶暗藏夹层。',
             npcIds: ['npc_aloysius'],
-            clueIds: ['clue_vase'],
+            clueIds: ['clue_vase', ...shelfClueIds],
             requiredClues: [],
             hooks: ['与管理员阿洛伊斯交谈', '检查青瓷花瓶', '翻阅桌上的破损日记'],
             keywords: ['图书馆', '花瓶', '日记', '阿洛伊斯'],
@@ -320,6 +332,7 @@ export function mockChatForRag(messages?: ChatMessage[]): { content: string } {
           },
         ],
         clues: [
+          ...shelfClues.map(clue => ({ ...clue, location: 'scene_library' })),
           { id: 'clue_vase', description: '青瓷花瓶是空心的，底部有夹层。', location: 'scene_library', requiredClues: [] },
           { id: 'clue_key', description: '前馆长办公室的钥匙是一把黄铜钥匙，带有鸢尾花纹。', location: '旧图书馆地板下', requiredClues: ['clue_vase'] },
           { id: 'clue_archive', description: '档案室卷宗提到，馆长失踪前曾收到一封信，署名是"黑星教团"。', location: 'scene_archive', requiredClues: [] },

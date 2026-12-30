@@ -128,6 +128,7 @@ describe('kpTurnService (MOCK_AI 服务端图内循环)', () => {
         {
           characters: { default: MOCK_SHEET },
           activeCharacterId: 'default',
+          clueEvidence: { disclosable: ['书架后的暗格里藏着一把铜钥匙'], withheld: [] },
           // 真实工厂（评审候选 1）：15 个变更语义的唯一实现走完整闭环
           mutatorFactory: createCharacterMutatorFactory({ resolveSheet: (id) => (id === 'default' ? MOCK_SHEET : null) }),
           handlers: {

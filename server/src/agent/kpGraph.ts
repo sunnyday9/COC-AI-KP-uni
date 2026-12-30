@@ -501,7 +501,7 @@ function createPlanNode(agentKind: string, userId?: number) {
             const blocked = getBlockedClues(currentScene, obtainedIds, scriptCtx)
             const hints: string[] = []
             if (available.length > 0) {
-              const list = available.map((a) => `- ${a.clue.description}${a.reason === 'unlocked-by-clue' ? '（前置线索已满足，可授予）' : ''}`).join('\n')
+              const list = available.map((a) => `- ${a.clue.description}（clueId: ${a.clue.id}）${a.reason === 'unlocked-by-clue' ? '（前置线索已满足，可授予）' : ''}`).join('\n')
               hints.push(`当前场景「${currentScene.name}」中可授予的线索：\n${list}\n仅限 KP 裁定。只在本轮行动相符且满足获取条件后才能通过 grant_clue 授予，隐秘线索需相应检定成功，并传入精确 clueId。`)
             }
             if (blocked.length > 0) {
@@ -673,7 +673,8 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
     }
 
     const hintBlock = '### 行动计划\n' + toolPlan + toolInstruction + storyContextBlock +
-      '\n\n【输出规则】只输出给调查员看的剧情与对话。不要出现规则说明、意图分类、工具名称等内部内容。' +
+      '\n\n【输出规则】只输出给调查员看的剧情与对话。不要出现规则说明、意图分类、工具名称或角色 ID。' +
+      '工具说明、参数示例与默认值不构成故事证据。' +
       '绝对禁止在文字中编造骰子结果或数值变化，所有检定和数值变更必须通过工具实现。' +
       '【极度严厉警告】如果你需要使用工具（如 san_check 等），请直接触发底层的 Tool Call 机制！**绝对禁止**在回复的文本中写出“请调用xxx”或任何带有参数的代码指令。工具调用必须隐形！' +
       agentHint + actionResolutionGuard

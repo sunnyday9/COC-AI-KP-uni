@@ -488,22 +488,21 @@ export function buildRoomOpeningMessages(
   return [system, { role: 'user', content: OPENING_USER_REQUEST }]
 }
 
-/* ═══════════════ B5 多角色卡花名册注入 ═══════════════ */
+type TurnRoster = {
+  activeCharacterId: string | null
+  allowedCharacterIds?: ReadonlySet<string>
+}
 
-/**
- * 构建「房间内调查员花名册」prompt 块（B5 多角色卡 prompt 注入）。
- * 让 LLM 知道房间内有哪些调查员（id + 名称 + 关键属性），并提示用 characterId 调工具。
- * 单角色时返回空串（单人模式不注入，保持 prompt 精简）。
- * （自 kpTurnService 原样迁入——花名册是 prompt 组装的一部分，与回合消息同源单点；
- *  kpTurnService 经再导出保持原导入面不变，训练/评测工作区由此复用同一提示词纯函数。）
- */
-export function buildCharacterRosterPrompt(characters: Record<string, COCCharacterSheet> | null): string {
+export function buildCharacterRosterPrompt(
+  characters: Record<string, COCCharacterSheet> | null,
+  turn?: TurnRoster,
+): string {
   if (!characters) return ''
   const entries = Object.entries(characters)
-  if (entries.length <= 1) return ''
+  if (entries.length === 0 || (!turn && entries.length === 1)) return ''
   const lines: string[] = []
   for (const [id, sheet] of entries) {
-    const name = sheet?.playerName || id
+    const name = sheet?.playerName || (turn ? '未命名调查员' : id)
     const derived = sheet?.derived
     const attrs = sheet?.attributes
     const hp = derived?.hp != null ? `HP ${derived.hp}/${derived.hpMax ?? '?'}` : ''
@@ -512,6 +511,20 @@ export function buildCharacterRosterPrompt(characters: Record<string, COCCharact
     const stats = [hp, san, luck].filter(Boolean).join(' ')
     lines.push(`- ${name}（id: ${id}）${stats ? ' — ' + stats : ''}`)
   }
+  if (turn) {
+    const active = entries.find(([id]) => id === turn.activeCharacterId)
+    const allowed = turn.allowedCharacterIds
+    const actorIds = allowed && entries.filter(([id]) => allowed.has(id)).map(([id]) => id)
+    const targeting = entries.length === 1
+      ? '只有工具确实作用于当前行动者并允许缺省时，才可省略 characterId。'
+      : '为各工具填写明确的作用对象。只有唯一获授权的行动者使用自己的技能、幸运、施法或阅读工具时才可缺省。' +
+        '治疗者做检定，急救和医学结算填受助者的 ID。'
+    return '\n\n### 房间内调查员（仅供工具调用）\n' +
+      lines.join('\n') + '\n当前行动者 characterId: ' + (active?.[0] ?? '未指定') +
+      (actorIds ? '\n本轮授权 characterId: ' + (actorIds.join('、') || '无') : '') +
+      '\ncharacterId 使用上列稳定 ID。' + targeting + '目标无法确认时先澄清。玩家可见叙事只用显示名。'
+  }
+
   return (
     '\n\n### 房间内调查员（多人模式）\n' +
     lines.join('\n') +
@@ -530,16 +543,16 @@ export interface RosterMessage {
   tool_call_id?: string
 }
 
-/** 把角色花名册注入 messages 的 system 消息（B5）。KpMessage 与本形互为结构子类型，
- *  调用方（kpTurnService / 导出器）进出类型不变。 */
+/** Historical reconstruction can omit turn identity to preserve its original roster. */
 export function injectCharacterRoster(
   messages: RosterMessage[],
   characters: Record<string, COCCharacterSheet> | null,
+  turn?: TurnRoster,
 ): RosterMessage[] {
-  const roster = buildCharacterRosterPrompt(characters)
+  const roster = buildCharacterRosterPrompt(characters, turn)
   if (!roster) return messages
   const out = messages.slice()
-  let systemIdx = out.findIndex((m) => m.role === 'system')
+  const systemIdx = out.findIndex((m) => m.role === 'system')
   if (systemIdx >= 0) {
     out[systemIdx] = { ...out[systemIdx], content: (out[systemIdx]?.content ?? '') + roster }
   } else {
