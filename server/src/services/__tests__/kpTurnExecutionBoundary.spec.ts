@@ -817,5 +817,40 @@ describe('KP turn execution and narrative delivery boundary', () => {
     })
     expect(codeCheck.accepted).toBe(false)
     expect(codeCheck.violations.some((v) => v.code === 'ungrounded_fact' && v.evidence === '幽灵-7')).toBe(true)
+
+    const k3View = {
+      contract: buildTurnActionContract({ turnId: 't_k3', userText: '我猜是K-3。', characters: null, activeCharacterId: null }),
+      receipt: emptyReceiptFor(codeContract),
+      authorizedDisclosable: [], restrictedTexts: ['K-3'],
+      knownSceneNames: [], currentScene: '档案室', priorContextTexts: [], characters: null,
+    }
+    expect(validateNarrativeDraft('你猜对了，K-3。', k3View).accepted).toBe(false)
+    expect(validateNarrativeDraft('编号 K-3。', { ...k3View, authorizedDisclosable: ['use K-3'] }).accepted).toBe(true)
+    expect(sanitizeSystemForNarrative('Intro.\n编号K-3是秘密。\nSafe.', ['K-3'], [])).not.toContain('K-3')
+    expect(validateNarrativeDraft('编号 AK-30。', { ...k3View, authorizedDisclosable: ['编号 AK-30'] }).accepted).toBe(true)
+
+    for (const [prompt, draft] of [
+      ['我取消结束冒险。', '你结束了冒险。'],
+      ['我取消终止游戏。', '你终止了游戏。'],
+      ['我取消成功逃离。', '你成功逃离了。'],
+      ['我取消打开柜门和抽屉，我改成使用手电。', '你打开了柜门，然后使用手电。'],
+    ] as const) {
+      const c = buildTurnActionContract({ turnId: 't_end_w', userText: prompt, characters: null, activeCharacterId: null })
+      expect(validateNarrativeDraft(draft, {
+        contract: c, receipt: emptyReceiptFor(c),
+        authorizedDisclosable: [], restrictedTexts: [], knownSceneNames: [], currentScene: '档案室', priorContextTexts: [], characters: null,
+      }).accepted).toBe(false)
+    }
+
+    const singleCjkView = {
+      contract: codeContract, receipt: emptyReceiptFor(codeContract),
+      authorizedDisclosable: ['甲-1'], restrictedTexts: [],
+      knownSceneNames: [], currentScene: '档案室', priorContextTexts: [], characters: null,
+    }
+    expect(validateNarrativeDraft('你确认了甲-1的记录。', singleCjkView).accepted).toBe(true)
+    expect(validateNarrativeDraft('甲-1 已确认。', singleCjkView).accepted).toBe(true)
+    const badStart = validateNarrativeDraft('乙-1 已确认。', singleCjkView)
+    expect(badStart.accepted).toBe(false)
+    expect(badStart.violations.some((v) => v.code === 'ungrounded_fact' && v.evidence === '乙-1')).toBe(true)
   })
 })
