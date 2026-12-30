@@ -392,6 +392,16 @@ describe('stationary action authorization after a cancellation', () => {
     '我取消攻击，站着不动',
     '我取消攻击，我只是站着不动',
     '我取消攻击，但我不动',
+    '我取消攻击，站在原地吧',
+    '我取消攻击，呆在原地',
+    '我取消攻击，站在原地别动',
+    '我取消攻击，可我站在原地',
+    '我取消攻击，后来我站在原地',
+    '我取消攻击，站在原地等着',
+    '我取消攻击，原地喘口气先歇着',
+    '我取消攻击，我哪儿也不去就在这儿发呆',
+    '我取消攻击，不偷听门后了',
+    '我取消攻击，只收好自己的急救箱',
   ])('keeps the world unchanged when the player says %s', async (userText) => {
     const world = makeWorld()
     const before = structuredClone(world)
@@ -417,6 +427,9 @@ describe('stationary action authorization after a cancellation', () => {
     { userText: '我取消攻击，但去走廊', call: { id: 'move', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
     { userText: '我取消攻击，但还是查看告示', call: { id: 'clue', name: 'grant_clue', arguments: '{"description":"告示内容"}' }, tool: 'grant_clue' },
     { userText: '我取消攻击，但保持原地不动看告示', call: { id: 'clue', name: 'grant_clue', arguments: '{"description":"告示内容"}' }, tool: 'grant_clue' },
+    { userText: '我取消攻击，但偷听门后', call: { id: 'listen', name: 'skill_check', arguments: '{"skillName":"聆听","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
+    { userText: '我取消攻击，改为包扎伤口', call: { id: 'aid', name: 'first_aid', arguments: '{"characterId":"actor"}' }, tool: 'first_aid' },
+    { userText: '我取消攻击，改为施法', call: { id: 'spell', name: 'cast_spell', arguments: '{"spellName":"照明","mpCost":1,"sanCost":0,"characterId":"actor"}' }, tool: 'cast_spell' },
   ])('keeps revised authorized tools on non-stationary phrasing $userText', async ({ userText, call, tool }) => {
     const { state } = await runGraph({
       userText,
