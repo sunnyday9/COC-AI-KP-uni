@@ -24,6 +24,7 @@ import type { Message } from '../../../shared/types/game.js'
 import { logger } from '../utils/logging.js'
 import { errorMessage } from '../utils/errors.js'
 import { recordKpWireSample, type KpWireSampleIteration, type KpWireSamplingMeta } from './wireSampleService.js'
+import { normalizeEvidenceText } from '../rag/evidencePolicy.js'
 import type { StoryLookupHandler, TurnClueEvidence } from './turnKnowledge.js'
 import { injectCharacterRoster } from './kpPromptService.js'
 // 工具循环上限 + 结果回填/工具调用 wire 形态单源：离线 distill replay 直引同一实现（票 #75/#83）
@@ -431,7 +432,7 @@ export async function runKpTurn(
     ending?: { outcome: string; title: string; summary: string; epilogueOptions?: string[]; keyFacts?: string[]; keyTurnIds?: string[] }
   } = { cluesAdded: [] }
   const successfulChecks = new Set<string>()
-  const evidenceText = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+  const evidenceText = normalizeEvidenceText
   const disclosable = new Set(turn.clueEvidence?.disclosable.map(evidenceText))
   const withheld = new Set(turn.clueEvidence?.withheld.map(evidenceText).filter(Boolean))
   const generateId = (): string => `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`

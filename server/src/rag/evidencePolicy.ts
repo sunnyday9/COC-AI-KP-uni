@@ -176,6 +176,10 @@ function textValue(value: unknown): string {
   return ''
 }
 
+export function normalizeEvidenceText(value: unknown): string {
+  return textValue(value).toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+}
+
 function normalizedAuthorizationText(value: unknown): string {
   return normalizeText(textValue(value)).toLowerCase()
 }
@@ -246,8 +250,12 @@ export function scopedSceneDossier(dossier: StoryDossier, sceneId: string, autho
     clueIds: scene.clueIds?.filter(id => {
       const clue = dossier.clues?.find(c => c.id === id)
       const text = normalizedAuthorizationText(clue?.description)
-      return allowed(text) || (authorization.planning && auth.local.includes(text) && !hasHiddenMarker(text)
+      const keep = allowed(text) || (authorization.planning && auth.local.includes(text) && !hasHiddenMarker(text)
         && !auth.secrets.some(secret => text.includes(secret)))
+      if (keep && clue?.description && !auth.known.includes(text) && (!auth.publicFacts.includes(text) || auth.local.includes(text))) {
+        withheldEvidence.push(clue.description)
+      }
+      return keep
     }),
   })
   return { dossier: { ...dossier, scenes }, withheldEvidence }
@@ -411,6 +419,91 @@ export function assessEvidenceCandidate(
   }
 }
 
+function findKnownSpan(content: string, target: string): { start: number; end: number } | null {
+  if (!target) return null
+  if (target.length < 4) {
+    let offset = 0
+    for (const rawLine of content.split(/\r?\n/)) {
+      const lineEnd = offset + rawLine.length
+      if (normalizedAuthorizationText(rawLine) === target) {
+        const leading = rawLine.length - rawLine.trimStart().length
+        const trailing = rawLine.length - rawLine.trimEnd().length
+        return { start: offset + leading, end: lineEnd - trailing }
+      }
+      offset = lineEnd + (content.slice(lineEnd, lineEnd + 2) === '\r\n' ? 2 : 1)
+    }
+    return null
+  }
+  const chars: string[] = []
+  const starts: number[] = []
+  const ends: number[] = []
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i]!
+    if (/\s/.test(ch)) continue
+    const lower = ch.toLowerCase()
+    for (let j = 0; j < lower.length; j++) {
+      chars.push(lower[j]!)
+      starts.push(i)
+      ends.push(i + 1)
+    }
+  }
+  const pos = chars.join('').indexOf(target)
+  if (pos === -1) return null
+  return { start: starts[pos]!, end: ends[pos + target.length - 1]! }
+}
+
+/** Extract only verbatim known-clue spans when a valid chunk would be rejected for surrounding text. */
+export function projectKnownEvidence(
+  candidate: PolicyCandidate,
+  ctx: EvidencePolicyContext,
+  prepared: PreparedAuthorization,
+  initial: EvidenceAssessment,
+  knownAttribution?: Attribution,
+): PolicyCandidate[] {
+  if (initial.accepted || (initial.reason !== 'wrong_scene' && initial.reason !== 'unauthorized')) return []
+  const meta = asRecord(candidate.metadata)
+  const declaredScene = textValue(meta.sceneId ?? meta.scene_id)
+  if (declaredScene) {
+    const attribution = knownAttribution ?? attributeChunks(ctx.gaps, [{ start: candidate.start, content: candidate.content }])[0]
+    if (!attribution?.scenes.some(s => s.id === declaredScene || s.name === declaredScene)) return []
+  }
+  const spans: { start: number; end: number }[] = []
+  for (const target of new Set(prepared.known)) {
+    const span = findKnownSpan(candidate.content, target)
+    if (span) spans.push(span)
+  }
+  spans.sort((a, b) => a.start - b.start || b.end - a.end)
+  const out: PolicyCandidate[] = []
+  let coveredEnd = -1
+  for (const span of spans) {
+    if (span.end <= coveredEnd) continue
+    const excerpt = candidate.content.slice(span.start, span.end)
+    const nextStart = candidate.start + span.start
+    const nextMeta: Record<string, unknown> = { ...meta }
+    delete nextMeta.citations
+    delete nextMeta.citation
+    if ('start' in nextMeta && nextMeta.start !== undefined && nextMeta.start !== null) {
+      nextMeta.start = nextStart
+    }
+    if ('end' in nextMeta && nextMeta.end !== undefined && nextMeta.end !== null) {
+      nextMeta.end = nextStart + excerpt.length
+    }
+    const projected: PolicyCandidate = {
+      id: `${candidate.id}#known:${span.start}`,
+      content: excerpt,
+      start: nextStart,
+      score: candidate.score,
+      ...(candidate.metadata ? { metadata: nextMeta } : {}),
+    }
+    const check = assessEvidenceCandidate(projected, ctx, prepared)
+    if (check.accepted && check.authorized) {
+      out.push(projected)
+      coveredEnd = span.end
+    }
+  }
+  return out
+}
+
 /** Apply all pre-rerank admission rules, including content deduplication, in one pass. */
 export function applyPreRankPolicy(
   candidates: PolicyCandidate[] | null | undefined,
@@ -421,6 +514,23 @@ export function applyPreRankPolicy(
   const accepted: PolicyCandidate[] = []
   const seen = new Map<string, number>()
   const ids = new Set<string>()
+  const admit = (candidate: PolicyCandidate) => {
+    if (ids.has(candidate.id)) {
+      stats.droppedDuplicate++
+      return
+    }
+    ids.add(candidate.id)
+    const key = normalizeText(candidate.content)
+    const previous = seen.get(key)
+    if (previous !== undefined) {
+      stats.droppedDuplicate++
+      const previousCandidate = accepted[previous]!
+      if (candidate.score > previousCandidate.score) accepted[previous] = candidate
+      return
+    }
+    seen.set(key, accepted.length)
+    accepted.push(candidate)
+  }
   for (const raw of Array.isArray(candidates) ? candidates : []) {
     const content = textValue(raw?.content)
     if (!content) continue
@@ -432,25 +542,16 @@ export function applyPreRankPolicy(
       ...(raw?.metadata && typeof raw.metadata === 'object' && !Array.isArray(raw.metadata) ? { metadata: raw.metadata } : {}),
     }
     const assessment = assessEvidenceCandidate(candidate, ctx, prepared)
-    if (!assessment.accepted) {
-      recordEvidenceRejection(stats, assessment)
+    if (assessment.accepted) {
+      admit(candidate)
       continue
     }
-    if (ids.has(candidate.id)) {
-      stats.droppedDuplicate++
+    const projected = projectKnownEvidence(candidate, ctx, prepared, assessment)
+    if (projected.length) {
+      for (const item of projected) admit(item)
       continue
     }
-    ids.add(candidate.id)
-    const key = normalizeText(content)
-    const previous = seen.get(key)
-    if (previous !== undefined) {
-      stats.droppedDuplicate++
-      const previousCandidate = accepted[previous]!
-      if (candidate.score > previousCandidate.score) accepted[previous] = candidate
-      continue
-    }
-    seen.set(key, accepted.length)
-    accepted.push(candidate)
+    recordEvidenceRejection(stats, assessment)
   }
   return { accepted, stats }
 }

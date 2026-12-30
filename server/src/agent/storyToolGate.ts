@@ -1,3 +1,4 @@
+import { normalizeEvidenceText } from '../rag/evidencePolicy.js'
 import { clueUnlocked, findScene, sceneUnlocked, type ScriptContext } from './scriptContext.js'
 import type { NarrativeToolResolution } from '../rule-engine/types.js'
 
@@ -23,7 +24,7 @@ function blockedReason(
 }
 
 function normalizedDescription(value: unknown): string {
-  return typeof value === 'string' ? value.trim().replace(/\s+/g, ' ').toLowerCase() : ''
+  return normalizeEvidenceText(value)
 }
 
 /**

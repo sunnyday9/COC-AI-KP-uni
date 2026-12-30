@@ -625,11 +625,12 @@ describe('room authority and source binding', () => {
     const mockProvider = vi.mocked(chatForAgent)
     mockProvider.mockReset()
     mockProvider.mockResolvedValueOnce({ content: '', toolCalls: [
+      { id: 'check', name: 'skill_check', arguments: JSON.stringify({ skillName: '聆听', skillValue: 60, characterId: actor }) },
       { id: 'grant', name: 'grant_clue', arguments: JSON.stringify({ description: TEXTS.listenResult.replace('。', '.') }) },
     ] })
     mockProvider.mockImplementationOnce(async (_owner, input) => {
-      const grant = input.messages.find(message => message.role === 'tool')?.content ?? ''
-      expect(grant).toContain('error:')
+      const grant = input.messages.find(message => message.role === 'tool' && message.tool_call_id === 'grant')?.content ?? ''
+      expect(grant).toContain('required skill check has not succeeded')
       return { content: '你还没有确认声音的来源。' }
     })
     const snapshot = room.snapshot()
@@ -638,6 +639,7 @@ describe('room authority and source binding', () => {
       messages: snapshot.messages, kpMemory: snapshot.kpMemory ?? [],
       longTermSummary: snapshot.longTermSummary ?? '', characters: Object.values(snapshot.characters),
     }, knowledge.ragContext, '我做聆听检定。', { workflow: 'dossier', ...knowledge })
+    const dice = vi.spyOn(Math, 'random').mockReturnValue(0.89)
     const ai = { protocol: 'openai_chat', maxTokens: 256, temperature: 0 } as KeeperAiSettings
     const execution = createKeeperExecution(ai, keeperLane(userId, ai), new AbortController().signal)
     try {
@@ -648,6 +650,7 @@ describe('room authority and source binding', () => {
       art.preparedStory, execution, knowledge.clueEvidence)
     } finally {
       execution.close()
+      dice.mockRestore()
     }
     expect(room.snapshot().clues).toEqual([])
   })

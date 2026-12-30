@@ -28,6 +28,7 @@ import {
   UNREVIEWED_EVIDENCE_LABEL,
   emptyEvidenceDropStats,
   prepareAuthorization,
+  projectKnownEvidence,
   recordEvidenceRejection,
   type EvidenceMode,
   type EvidencePolicyContext,
@@ -381,13 +382,8 @@ export function assembleSupplement(input: AssembleInput): AssembleResult {
   const seen = new Map<string, number>()
   const kept: { block: SupplementBlock; slot: EvidenceSlot; rank: number; order: number; key: string; authorized: boolean }[] = []
 
-  for (let i = 0; i < normalized.length; i++) {
-    const c = normalized[i] as (typeof normalized)[number]
-    const assessment = assessEvidenceCandidate(c, policyContext, preparedAuthorization, attributions[i])
-    if (!assessment.accepted) {
-      recordEvidenceRejection(stats, assessment)
-      continue
-    }
+  const admitCandidate = (c: PolicyCandidate, assessment: ReturnType<typeof assessEvidenceCandidate>, order: number) => {
+    if (!assessment.accepted) return
     const att = assessment.attribution
     // ② 档案重叠：与该块所属场景的 sceneText 高度重合 → 档案已有，剔除。
     //    **仅 supplement 模式**：plain 模式（rag 房）没有档案块，这些块就是它全部的
@@ -400,7 +396,7 @@ export function assembleSupplement(input: AssembleInput): AssembleResult {
       })
       if (dup) {
         stats.droppedOverlap++
-        continue
+        return
       }
     }
 
@@ -431,14 +427,33 @@ export function assembleSupplement(input: AssembleInput): AssembleResult {
         holder.block = block
         holder.slot = slot
         holder.rank = rankOf(slot)
-        holder.order = i
+        holder.order = order
         holder.authorized = assessment.authorized
       }
       stats.droppedDuplicate++
-      continue
+      return
     }
     seen.set(key, kept.length)
-    kept.push({ block, slot, rank: rankOf(slot), order: i, key, authorized: assessment.authorized })
+    kept.push({ block, slot, rank: rankOf(slot), order, key, authorized: assessment.authorized })
+  }
+
+  for (let i = 0; i < normalized.length; i++) {
+    const c = normalized[i] as (typeof normalized)[number]
+    const assessment = assessEvidenceCandidate(c, policyContext, preparedAuthorization, attributions[i])
+    if (assessment.accepted) {
+      admitCandidate(c, assessment, i)
+      continue
+    }
+    const projected = projectKnownEvidence(c, policyContext, preparedAuthorization, assessment, attributions[i])
+    if (!projected.length) {
+      recordEvidenceRejection(stats, assessment)
+      continue
+    }
+    const projectedAttributions = attributeChunks(gaps as CoverageGaps | null, projected)
+    for (let j = 0; j < projected.length; j++) {
+      const item = projected[j]!
+      admitCandidate(item, assessEvidenceCandidate(item, policyContext, preparedAuthorization, projectedAttributions[j]), i)
+    }
   }
 
   // 排序：场景内 → 无归属 → 场景外；同级按分数降序（稳定：同分保持原序）
