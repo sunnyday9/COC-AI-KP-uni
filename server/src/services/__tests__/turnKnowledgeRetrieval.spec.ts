@@ -537,6 +537,120 @@ describe('room authority and source binding', () => {
     expect(retrieved.blocks.map(block => block.text)).toEqual([TEXTS.texture])
     expect(result.ragContext).toContain(TEXTS.texture)
   })
+
+  it.each(['rag', 'dossier'] as const)('extracts only authorized known cross-scene clue spans from mixed chunks in %s', async workflow => {
+    const art = makeArt()
+    const mixedStart = art.facts.get('wrong')!.start
+    const prefix = '跨场景前缀不应泄露。'
+    const suffix = '跨场景隐藏后缀不应泄露。'
+    const mixedText = prefix + TEXTS.wrong + suffix + TEXTS.otherExtra
+    const document = art.document.slice(0, mixedStart) + mixedText + art.document.slice(mixedStart + TEXTS.wrong.length)
+    const gaps = { ...computeCoverageGaps(document, art.dossier.scenes as never), sourceRevision: REVISION }
+    const preparedStory = { sourceText: document, index: {}, dossier: art.dossier, gaps } as never
+    harness.chunks = [
+      {
+        id: 'chunk-mixed-other',
+        content: mixedText,
+        metadata: { start: mixedStart, end: mixedStart + mixedText.length, storyId: 'story-int', sourceRevision: REVISION, visibility: 'visible' },
+        distance: 0.01,
+      },
+      {
+        id: 'chunk-mixed-wrong-story',
+        content: mixedText,
+        metadata: { start: mixedStart, storyId: 'other-story', sourceRevision: REVISION, visibility: 'visible' },
+        distance: 0.02,
+      },
+    ]
+    const result = await assembleTurnKnowledge({
+      ...baseInput(art),
+      preparedStory,
+      workflow,
+      playerText: '我回想后山木箱的线索',
+      knownClues: [TEXTS.wrong],
+    })
+    const retrieved = await latestSupplement()
+    expect(retrieved.blocks).toHaveLength(1)
+    expect(retrieved.blocks[0]).toMatchObject({
+      text: TEXTS.wrong,
+      crossScene: true,
+      kpOnly: false,
+      source: {
+        start: mixedStart + prefix.length,
+        end: mixedStart + prefix.length + TEXTS.wrong.length,
+        visibility: 'known',
+      },
+    })
+    expect(result.wireInjectionText).toContain('已知的跨场景事实')
+    expect(result.wireInjectionText).toContain(TEXTS.wrong)
+    expect(result.wireInjectionText).not.toContain(prefix)
+    expect(result.wireInjectionText).not.toContain(suffix)
+    expect(result.wireInjectionText).not.toContain(TEXTS.otherExtra)
+  })
+
+  it('withholds dossier-retained conditional clue text even when grant_clue alters punctuation', async () => {
+    const art = makeArt()
+    const clue = {
+      id: 'listen-result',
+      description: TEXTS.listenResult,
+      location: 'current',
+      obtainCondition: 'requires_check: Listen',
+      public: true,
+    }
+    art.dossier.scenes[0]!.clueIds = [clue.id]
+    art.dossier.clues.push(clue)
+    harness.chunks = []
+
+    const knowledge = await assembleTurnKnowledge({
+      ...baseInput(art),
+      workflow: 'dossier',
+      playerText: '我做聆听检定，确认木门摩擦声的来处。',
+    })
+    expect(knowledge.sceneBlock).toContain(TEXTS.listenResult)
+    expect(knowledge.clueEvidence?.withheld).toContain(TEXTS.listenResult)
+
+    const userId = 7610
+    const actor = 'punct-investigator'
+    const username = '小周'
+    getDb().prepare("INSERT INTO users (id, username, password_hash, created_at) VALUES (?, ?, 'fixture', 1)")
+      .run(userId, username + userId)
+    const { roomId } = await createRoom(userId, art.dossier.scriptId, { workflow: 'dossier' })
+    const room = await getOrCreateRoom(roomId, userId, username)
+    room.setScene('登记棚')
+    room.bindCharacter(userId, actor, {
+      playerName: username, occupationId: 'fixture', occupationName: '访客',
+      attributes: { str: 50, con: 50, siz: 50, dex: 50, app: 50, int: 50, pow: 50, edu: 50, luck: 50 },
+      skills: { Listen: 60 }, occupationSkillKeys: [], personalInterestKeys: [],
+      derived: { hp: 10, hpMax: 10, mp: 10, mpMax: 10, san: 50, sanMax: 99 },
+    } satisfies COCCharacterSheet)
+    const mockProvider = vi.mocked(chatForAgent)
+    mockProvider.mockReset()
+    mockProvider.mockResolvedValueOnce({ content: '', toolCalls: [
+      { id: 'grant', name: 'grant_clue', arguments: JSON.stringify({ description: TEXTS.listenResult.replace('。', '.') }) },
+    ] })
+    mockProvider.mockImplementationOnce(async (_owner, input) => {
+      const grant = input.messages.find(message => message.role === 'tool')?.content ?? ''
+      expect(grant).toContain('error:')
+      return { content: '你还没有确认声音的来源。' }
+    })
+    const snapshot = room.snapshot()
+    const messages = buildRoomTurnMessages({
+      storyName: art.dossier.storyName, scene: snapshot.scene, clues: snapshot.clues,
+      messages: snapshot.messages, kpMemory: snapshot.kpMemory ?? [],
+      longTermSummary: snapshot.longTermSummary ?? '', characters: Object.values(snapshot.characters),
+    }, knowledge.ragContext, '我做聆听检定。', { workflow: 'dossier', ...knowledge })
+    const ai = { protocol: 'openai_chat', maxTokens: 256, temperature: 0 } as KeeperAiSettings
+    const execution = createKeeperExecution(ai, keeperLane(userId, ai), new AbortController().signal)
+    try {
+      await room.runKpTurnForRoom(userId, messages, {
+        workflow: 'dossier', scriptId: art.dossier.scriptId, storyOwnerId: userId, sceneId: '登记棚',
+        openClues: [],
+      }, actor, () => {}, new Set([actor]), knowledge.wireInjectionText, undefined, undefined,
+      art.preparedStory, execution, knowledge.clueEvidence)
+    } finally {
+      execution.close()
+    }
+    expect(room.snapshot().clues).toEqual([])
+  })
 })
 
 it('keeps dossier lookup scoped even when tools query other scenes by name or keyword', async () => {
