@@ -402,6 +402,18 @@ describe('stationary action authorization after a cancellation', () => {
     '我取消攻击，我哪儿也不去就在这儿发呆',
     '我取消攻击，不偷听门后了',
     '我取消攻击，只收好自己的急救箱',
+    '我取消攻击，站在原地看急救箱',
+    '我取消攻击，急救箱放桌上',
+    '我取消攻击，治疗药水在包里',
+    '我取消攻击，站在原地看治疗药水',
+    '我取消攻击，站在原地看着护理室的门',
+    '我取消攻击，站在原地拿着窃听器',
+    '我取消攻击，把急救箱收好',
+    '我取消攻击，站在原地看他施法',
+    '我取消攻击，站在原地看施法材料',
+    '我取消攻击，不需要包扎',
+    '我取消攻击，没必要包扎',
+    '我取消攻击，无需包扎',
   ])('keeps the world unchanged when the player says %s', async (userText) => {
     const world = makeWorld()
     const before = structuredClone(world)
@@ -429,7 +441,16 @@ describe('stationary action authorization after a cancellation', () => {
     { userText: '我取消攻击，但保持原地不动看告示', call: { id: 'clue', name: 'grant_clue', arguments: '{"description":"告示内容"}' }, tool: 'grant_clue' },
     { userText: '我取消攻击，但偷听门后', call: { id: 'listen', name: 'skill_check', arguments: '{"skillName":"聆听","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
     { userText: '我取消攻击，改为包扎伤口', call: { id: 'aid', name: 'first_aid', arguments: '{"characterId":"actor"}' }, tool: 'first_aid' },
+    { userText: '我取消攻击，对沈秋急救', call: { id: 'aid2', name: 'first_aid', arguments: '{"characterId":"actor"}' }, tool: 'first_aid' },
     { userText: '我取消攻击，改为施法', call: { id: 'spell', name: 'cast_spell', arguments: '{"spellName":"照明","mpCost":1,"sanCost":0,"characterId":"actor"}' }, tool: 'cast_spell' },
+    { userText: '我取消攻击，走向走廊', call: { id: 'move2', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，往走廊走', call: { id: 'move3', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '他喊“快攻击怪物”，我走向走廊', call: { id: 'move4', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '刚才我说要攻击怪物，现在走向走廊', call: { id: 'move5', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '【许岚】我取消攻击，站在原地\n【沈秋】我走向走廊', call: { id: 'move6', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' }, tool: 'transition_scene' },
+    { userText: '我取消攻击，打开抽屉', call: { id: 'open', name: 'grant_clue', arguments: '{"description":"抽屉里的纸条"}' }, tool: 'grant_clue' },
+    { userText: '我取消攻击，潜行过去', call: { id: 'stealth', name: 'skill_check', arguments: '{"skillName":"潜行","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
+    { userText: '我取消攻击，躲到桌子后面', call: { id: 'hide', name: 'skill_check', arguments: '{"skillName":"潜行","skillValue":60,"characterId":"actor"}' }, tool: 'skill_check' },
   ])('keeps revised authorized tools on non-stationary phrasing $userText', async ({ userText, call, tool }) => {
     const { state } = await runGraph({
       userText,
@@ -437,6 +458,23 @@ describe('stationary action authorization after a cancellation', () => {
     })
     expect(state.noTools).toBe(false)
     expect((state.toolCalls ?? []).map(item => item.name)).toContain(tool)
+  })
+
+  it('restricts reopened actions strictly to their matched tools', async () => {
+    const world = makeWorld()
+    const { state } = await runGraph({
+      userText: '我取消攻击，站在原地看他的治疗记录',
+      responder: () => ({ content: DEFAULT_RESPONSE, toolCalls: [
+        { id: 'check', name: 'skill_check', arguments: '{"skillName":"格斗","characterId":"actor"}' },
+        { id: 'clue', name: 'grant_clue', arguments: '{"description":"治疗记录内容"}' },
+        { id: 'scene', name: 'transition_scene', arguments: '{"sceneName":"走廊"}' },
+      ] }),
+    })
+    expect(state.noTools).toBe(false)
+    expect((state.toolCalls ?? []).map(item => item.name)).toEqual(['grant_clue'])
+    executeCalls(state.toolCalls, world)
+    expect(world.scenes).toEqual([])
+    expect(world.clues).toHaveLength(1)
   })
 })
 
