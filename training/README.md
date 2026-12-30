@@ -65,7 +65,8 @@ KP_EXPORT_DB_ROOT=/data/prod KP_EXPORT_OUT_ROOT=/data/out npm run export:kp-cont
 - **确定性重建**：无采样的回合（历史局/未采样回合）用与
   `roomService.flushTurn → runKpTurn` 同一条纯函数路径重建
   （`buildRoomTurnMessages` / `buildRoomOpeningMessages` / `injectCharacterRoster`），
-  保证与线上请求形态同构（票 #38 验收 2）。
+  默认使用现行提示词（v2），与线上请求保持同构。要重放 `4763809` 的历史导出，传入
+  `--rebuild-prompt-version v1`。也可传入 `v2` 固定当前模板。该选项只影响缺少 wire 采样的回合。
 - **来源标注**：`meta.source/origin/caveats` 三层标注；孤儿采样（房间被 TTL 回收、
   rooms 行已删）独立成行——房间短暂、采样长存，这是长期数据积累的主路径。
 - **开局识别**：`kind=opening` 的行以固定开场请求收尾（`OPENING_USER_REQUEST`）；
@@ -119,7 +120,7 @@ npm run test:training   # 根目录脚本（CI 步骤同款）
 - 金样本 fixture：`test/fixtureDb.ts` 以 e2e demo 剧本《旧图书馆的铜钥匙》为蓝本
   构建确定性 sqlite 库（房间 wire×2 / 无采样回合 / 孤儿采样）；
 - 输出快照：`fixtures/gold-demo-export.json`（meta + messages + toolNames 投影；
-  tools 全量由独立断言与 `COC_KP_TOOLS` 深等）；
+  固定用 v1 重放。tools 全量由独立断言与 `COC_KP_TOOLS` 深等）；
 - 同构对拍：重建行直接与 `buildRoomTurnMessages + injectCharacterRoster` 输出深等；
 - 蒸馏管线（`test/distill.spec.ts`）：语料检索/注入串同形、过滤器 validate 单源行为、
   切分零重叠、wire 组装与 #37 同形、rollout 状态机演化/回滚、重放循环（教师 mock +
