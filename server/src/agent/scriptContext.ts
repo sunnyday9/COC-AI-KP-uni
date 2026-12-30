@@ -268,17 +268,22 @@ export function getAvailableClues(
   scene: ScriptScene,
   obtainedClueIds: string[],
   ctx: ScriptContext,
-): { clue: ScriptClue; reason: 'open' | 'unlocked-by-clue'; missing: string[] }[] {
+  successfulChecks?: ReadonlySet<string>,
+): { clue: ScriptClue; reason: 'open' | 'unlocked-by-clue' | 'unlocked-by-check'; missing: string[] }[] {
   const obtained = new Set(obtainedClueIds || [])
   const clueIds = scene.clueIds || []
-  const result: { clue: ScriptClue; reason: 'open' | 'unlocked-by-clue'; missing: string[] }[] = []
+  const result: { clue: ScriptClue; reason: 'open' | 'unlocked-by-clue' | 'unlocked-by-check'; missing: string[] }[] = []
   for (const id of clueIds) {
     if (obtained.has(id)) continue
     const clue = ctx.clues.find((c) => c.id === id)
     if (!clue) continue
-    const gate = clueUnlocked(clue, obtainedClueIds, ctx)
+    const gate = clueUnlocked(clue, obtainedClueIds, ctx, successfulChecks)
     if (gate.unlocked === false) continue
-    result.push({ clue, reason: gate.unlocked ? 'unlocked-by-clue' : 'open', missing: [] })
+    const isCheckCondition = /^requires_check:\s*/i.test(clue.obtainCondition?.trim() ?? '')
+    const reason = gate.unlocked
+      ? (isCheckCondition ? 'unlocked-by-check' : 'unlocked-by-clue')
+      : 'open'
+    result.push({ clue, reason, missing: [] })
   }
   return result
 }
@@ -288,6 +293,7 @@ export function getBlockedClues(
   scene: ScriptScene,
   obtainedClueIds: string[],
   ctx: ScriptContext,
+  successfulChecks?: ReadonlySet<string>,
 ): { clue: ScriptClue; missing: string[]; reason: ConditionGateReason }[] {
   const obtained = new Set(obtainedClueIds || [])
   const blocked: { clue: ScriptClue; missing: string[]; reason: ConditionGateReason }[] = []
@@ -295,7 +301,7 @@ export function getBlockedClues(
     if (obtained.has(id)) continue
     const clue = ctx.clues.find((candidate) => candidate.id === id)
     if (!clue) continue
-    const gate = clueUnlocked(clue, obtainedClueIds, ctx)
+    const gate = clueUnlocked(clue, obtainedClueIds, ctx, successfulChecks)
     if (gate.unlocked === false) {
       blocked.push({ clue, missing: gate.missing, reason: gate.reason ?? 'missing-clues' })
     }

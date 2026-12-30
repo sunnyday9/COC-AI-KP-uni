@@ -471,7 +471,12 @@ function createPlanNode(agentKind: string, userId?: number) {
             (typeof state.storyContext.sceneId === 'string' && state.storyContext.sceneId) ||
             ''
           const currentScene = currentSceneName ? findScene(scriptCtx, currentSceneName) : null
-          const available = currentScene ? getAvailableClues(currentScene, obtainedIds, scriptCtx) : []
+          const successfulChecks = Array.isArray(state.storyContext.successfulChecks)
+            ? new Set(state.storyContext.successfulChecks.filter((skill): skill is string => typeof skill === 'string' && skill.trim().length > 0))
+            : undefined
+          const available = currentScene ? getAvailableClues(currentScene, obtainedIds, scriptCtx, successfulChecks) : []
+          const blocked = currentScene ? getBlockedClues(currentScene, obtainedIds, scriptCtx, successfulChecks) : []
+          const hasCheckUnlocked = available.some((entry) => entry.reason === 'unlocked-by-check')
           if (currentScene && !available.length) required = required.filter(name => name !== 'grant_clue')
 
           // 1) Move-target gate: the player's text names a script scene that
@@ -495,13 +500,26 @@ function createPlanNode(agentKind: string, userId?: number) {
             } else if (gate.unlocked === true) {
               gatingHint = `【门控】目标场景「${mentioned.name}」已解锁（前置线索已获得），可以调用 transition_scene(sceneName: "${mentioned.name}")。`
             }
-          } else if (currentScene && (intent === 'investigate' || intent === 'explore' || intent === 'skill_check' || /读|看|搜|查/.test(userText))) {
+          } else if (currentScene && (
+            intent === 'investigate'
+            || intent === 'explore'
+            || intent === 'skill_check'
+            || /读|看|搜|查/.test(userText)
+            || (continuing && (hasCheckUnlocked || blocked.length > 0))
+          )) {
             // 2) Exploration gate: list the scene's obtainable clues so the
-            //    LLM stops defaulting to skill_check-only turns.
-            const blocked = getBlockedClues(currentScene, obtainedIds, scriptCtx)
+            //    LLM stops defaulting to skill_check-only turns, and surface
+            //    conditional clues unlocked by a passing check on tool continuation.
             const hints: string[] = []
             if (available.length > 0) {
-              const list = available.map((a) => `- ${a.clue.description}（clueId: ${a.clue.id}）${a.reason === 'unlocked-by-clue' ? '（前置线索已满足，可授予）' : ''}`).join('\n')
+              const list = available.map((a) => {
+                const reasonTag = a.reason === 'unlocked-by-check'
+                  ? '（本场景本轮匹配检定已成功解锁，可授予）'
+                  : a.reason === 'unlocked-by-clue'
+                    ? '（前置线索已满足，可授予）'
+                    : ''
+                return `- ${a.clue.description}（clueId: ${a.clue.id}）${reasonTag}`
+              }).join('\n')
               hints.push(`当前场景「${currentScene.name}」中可授予的线索：\n${list}\n仅限 KP 裁定。只在本轮行动相符且满足获取条件后才能通过 grant_clue 授予，隐秘线索需相应检定成功，并传入精确 clueId。`)
             }
             if (blocked.length > 0) {
@@ -607,6 +625,9 @@ function createGenerateNode(invokeLLM: InvokeLLM, agentKind: string) {
         ? '过去陈述/更正'
         : resolutionSource === 'quoted' ? '引用转述' : '取消/否定'
       actionResolutionGuard += '\n\n### 本轮动作解析\n玩家本轮属于' + sourceLabel + '。被取消、否定、过去或转述的动作不得执行，也不要补做工具结算；只回应玩家本轮保留的新行动或叙事。\n'
+    }
+    if (typeof storyContext?.turnActionContractPrompt === 'string' && storyContext.turnActionContractPrompt.trim()) {
+      actionResolutionGuard += '\n\n' + storyContext.turnActionContractPrompt.trim() + '\n'
     }
 
     let storyContextBlock = ''
