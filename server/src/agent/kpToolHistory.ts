@@ -17,7 +17,7 @@ export function parseToolResultContent(content: string | null | undefined): Reco
   }
 }
 
-function isToolError(content: string): boolean {
+export function isToolError(content: string): boolean {
   const trimmed = content.trimStart()
   if (trimmed.startsWith('error:')) return true
   const firstLine = trimmed.split('\n', 1)[0]
@@ -26,7 +26,7 @@ function isToolError(content: string): boolean {
   return typeof data?.error === 'string' && data.error.trim().length > 0
 }
 
-function* toolBatches(messages: KpMessage[]) {
+export function* toolBatches(messages: KpMessage[]) {
   for (let i = 0; i < messages.length; i++) {
     const assistant = messages[i]
     if (assistant.role !== 'assistant' || !assistant.tool_calls?.length) continue
@@ -37,13 +37,13 @@ function* toolBatches(messages: KpMessage[]) {
       const fn = id && calls.get(id)
       if (!fn || !fn.name || isToolError(content)) continue
       calls.delete(id)
-      results.push({ name: fn.name, args: fn.arguments, content })
+      results.push({ id, name: fn.name, args: fn.arguments, content })
     }
     yield { results, last: i === messages.length - 1 }
   }
 }
 
-function parseObjectArgs(args: unknown): Record<string, unknown> | null {
+export function parseObjectArgs(args: unknown): Record<string, unknown> | null {
   try {
     const parsed: unknown = typeof args === 'string' ? JSON.parse(args) : args ?? {}
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null

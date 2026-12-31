@@ -302,6 +302,20 @@ export function detectEndgameIntent(effectiveText: string): boolean {
   return ENDGAME.test(effectiveText)
 }
 
+export function isExplicitReadClause(clause: string): boolean {
+  if (MUNDANE_CLAUSE.test(clause)) return false
+  const cleaned = clause.replace(THIRD_PARTY_WATCHED, '').replace(THIRD_PARTY_SUBJECT, '')
+  if (!cleaned.trim() || isNegated(cleaned)) return false
+  return REOPEN_READ.test(cleaned) || REOPEN_OPEN.test(cleaned) || intents(cleaned).includes('investigate')
+}
+
+export function isFirstAidClause(clause: string): boolean {
+  if (MUNDANE_CLAUSE.test(clause)) return false
+  const cleaned = clause.replace(THIRD_PARTY_WATCHED, '').replace(THIRD_PARTY_SUBJECT, '')
+  if (!cleaned.trim() || isNegated(cleaned)) return false
+  return REOPEN_CARE.test(cleaned)
+}
+
 export function classifyIntentByRules(userText: string): string | null {
   return resolvePlayerAction(userText).intent
 }

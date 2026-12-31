@@ -103,6 +103,39 @@ function isClassifierCall(messages: ChatMessage[]): boolean {
   )
 }
 
+function isNarrativeOnlyCall(messages: ChatMessage[]): boolean {
+  return (
+    messages.length > 0 &&
+    messages[0]?.role === 'system' &&
+    typeof messages[0].content === 'string' &&
+    messages[0].content.includes('### 已结算规则结果（唯一事实依据）')
+  )
+}
+
+function mockNarrativeReply(messages: ChatMessage[]): { content: string } {
+  const sys = String(messages[0]?.content ?? '')
+  const receiptIdx = sys.indexOf('### 已结算规则结果（唯一事实依据）')
+  const rest = receiptIdx >= 0 ? sys.slice(receiptIdx) : ''
+  const lines = rest.split(/\r?\n/)
+  const collected: string[] = []
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i]!.trim()
+    if (line.startsWith('### ')) break
+    if (line.startsWith('- ')) collected.push(line.slice(2))
+  }
+  if (collected.length === 0) {
+    return { content: MOCK_NARRATIVE }
+  }
+  const joined = collected.join(' ')
+  if (joined.includes('已授予线索：')) {
+    return { content: '（测试模式）线索已记录。' }
+  }
+  if (joined.includes('投掷结果：') && joined.includes('完成了一项规则结算，状态已更新。')) {
+    return { content: '（测试模式）你受到了伤害，HP 下降。' }
+  }
+  return { content: `（测试模式）${joined.replace(/已授予线索：/g, '线索已记录：')}请说明你下一步的行动。` }
+}
+
 function isForceToolCall(messages: ChatMessage[]): boolean {
   const last = messages[messages.length - 1]
   return (
@@ -226,6 +259,9 @@ export function mockChatForAgent(
   }
   if (isForceToolCall(messages)) {
     return mockForceTools(messages)
+  }
+  if (isNarrativeOnlyCall(messages)) {
+    return mockNarrativeReply(messages)
   }
 
   const last = messages[messages.length - 1]

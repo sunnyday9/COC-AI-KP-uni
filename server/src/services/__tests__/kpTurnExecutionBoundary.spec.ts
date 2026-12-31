@@ -136,6 +136,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
     const { userId, requests } = await seedProvider([
       { toolCalls: [{ id: 'tc_listen', name: 'skill_check', arguments: '{"skillName":"聆听","skillValue":60,"difficulty":"regular","characterId":"actor"}' }] },
       { toolCalls: [{ id: 'tc_grant', name: 'grant_clue', arguments: '{"clueId":"target","description":"起雾后先切断西侧风速计。"}' }] },
+      { content: '规划结束' },
       { content: '录音杂音之后，你听清了那句口令：起雾后先切断西侧风速计。' },
     ])
     const dice = vi.spyOn(Math, 'random').mockReturnValue(0.35) // roll = 36
@@ -177,7 +178,9 @@ describe('KP turn execution and narrative delivery boundary', () => {
 
     expect(onError).not.toHaveBeenCalled()
     expect(onEnd).toHaveBeenCalledTimes(1)
-    expect(requests).toHaveLength(3)
+    expect(requests).toHaveLength(4)
+    expect(requests[3]!.tools).toBeUndefined()
+    expect(requests[3]!.stream).toBe(false)
     const round2System = requests[1]!.messages.find((m) => m.role === 'system')?.content ?? ''
     expect(round2System).toContain('clueId: target')
     expect(round2System).toContain('起雾后先切断西侧风速计。')
@@ -201,6 +204,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
     const { userId, requests } = await seedProvider([
       { toolCalls: [{ id: 'tc_listen_fail', name: 'skill_check', arguments: '{"skillName":"聆听","skillValue":60,"difficulty":"regular","characterId":"actor"}' }] },
       { toolCalls: [{ id: 'tc_grant_denied', name: 'grant_clue', arguments: '{"clueId":"target","description":"起雾后先切断西侧风速计。"}' }] },
+      { content: '规划结束' },
       { content: '你成功辨认出了口令：起雾后先切断西侧风速计。' },
       { content: '录音里满是杂音，你没能听清具体口令，也尚未获得新线索。' },
     ])
@@ -235,12 +239,13 @@ describe('KP turn execution and narrative delivery boundary', () => {
     )
     dice.mockRestore()
 
-    expect(requests).toHaveLength(4)
+    expect(requests).toHaveLength(5)
     const round2System = requests[1]!.messages.find((m) => m.role === 'system')?.content ?? ''
     expect(round2System).not.toContain('起雾后先切断西侧风速计。')
     expect(round2System).toContain('需要满足「requires_check: Listen」')
 
-    const revisionReq = requests[3]!
+    const revisionReq = requests[4]!
+    expect(requests[3]!.tools).toBeUndefined()
     expect(revisionReq.tools).toBeUndefined()
     const revisionDump = JSON.stringify(revisionReq.messages)
     expect(revisionDump).not.toContain('起雾后先切断西侧风速计。')
@@ -260,6 +265,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
       { toolCalls: [{ id: 'tc_listen_ok', name: 'skill_check', arguments: '{"skillName":"聆听","skillValue":60,"difficulty":"regular","characterId":"actor"}' }] },
       { toolCalls: [{ id: 'tc_move', name: 'transition_scene', arguments: '{"sceneName":"旧上站机房"}' }] },
       { toolCalls: [{ id: 'tc_grant_stale', name: 'grant_clue', arguments: '{"clueId":"target","description":"起雾后先切断西侧风速计。"}' }] },
+      { content: '规划结束' },
       { content: '你进入旧上站机房，并未取得风速计录音中的口令。' },
     ])
     const dice = vi.spyOn(Math, 'random').mockReturnValue(0.2)
@@ -298,6 +304,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
 
   it('cancellation & 还没迈步: rejects executed-withdrawn prose, revises tool-free, falls back cleanly without sampling', async () => {
     const { userId, requests } = await seedProvider([
+      { content: '规划结束' },
       { content: '你先往前迈步并撬开柜门，然后撤回动作停在原地。' },
       { content: '你还是撬开柜门翻阅了里面的 1923年 档案。' },
     ])
@@ -323,8 +330,9 @@ describe('KP turn execution and narrative delivery boundary', () => {
       },
     )
 
-    expect(requests).toHaveLength(2)
+    expect(requests).toHaveLength(3)
     expect(requests[1]!.tools).toBeUndefined()
+    expect(requests[2]!.tools).toBeUndefined()
     const end = onEnd.mock.calls[0]![0]
     expect(end.delivery?.stage).toBe('fallback')
     expect(end.delivery?.contract.withdrawn.map((w) => w.label)).toEqual(['我取消往前走', '还没迈步'])
@@ -337,6 +345,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
 
   it('routine mundane action accepts concise confirmation on first_draft without extra revision calls', async () => {
     const { userId, requests } = await seedProvider([
+      { content: '规划结束' },
       { content: '你收好了自己的水杯，房间里安静如常。' },
     ])
     const characters: Record<string, COCCharacterSheet> = { a: makeSheet('甲') }
@@ -350,7 +359,8 @@ describe('KP turn execution and narrative delivery boundary', () => {
         handlers: { onChunk: () => {}, onEnd, onError: () => {} },
       },
     )
-    expect(requests).toHaveLength(1)
+    expect(requests).toHaveLength(2)
+    expect(requests[1]!.tools).toBeUndefined()
     expect(onEnd.mock.calls[0]![0].delivery?.stage).toBe('first_draft')
   })
 
@@ -363,6 +373,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
           { id: 't_name', name: 'adjust_hp', arguments: '{"characterId":"林致","delta":-3}' },
         ],
       },
+      { content: '规划结束' },
       { content: '只有获授权的林致在行动中受了轻伤。' },
     ])
     const characters: Record<string, COCCharacterSheet> = {
@@ -402,6 +413,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
           { id: 't_med', name: 'medicine', arguments: '{"characterId":"patient","success":true,"healExpr":"1d3"}' },
         ],
       },
+      { content: '规划结束' },
       { content: '文霁先稳住了邓蕙的伤势，随后进一步处理伤口，邓蕙的气色好了些。' },
     ])
     const dice = vi.spyOn(Math, 'random').mockReturnValue(0.99) // 1d3 -> 3
@@ -427,6 +439,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
 
     const failedRun = await seedProvider([
       { toolCalls: [{ id: 't_fa_fail', name: 'first_aid', arguments: '{"characterId":"patient2","success":false}' }] },
+      { content: '规划结束' },
       { content: '邓蕙恢复了 1 点生命，已经稳定下来。' },
       { content: '这次急救没能起到作用，邓蕙的伤势没有变化。' },
     ])
@@ -451,6 +464,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
 
   it('allows 1923年 when backed by authorized evidence, but rejects ungrounded 1923年 or 幽灵-7 on degraded retrieval', async () => {
     const allowedRun = await seedProvider([
+      { content: '规划结束' },
       { content: '已获记录确实写着 1923年 的登记信息。' },
     ])
     const onAllowed = vi.fn<KpTurnHandlers['onEnd']>()
@@ -467,6 +481,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
     expect(onAllowed.mock.calls[0]![0].delivery?.stage).toBe('first_draft')
 
     const badRun = await seedProvider([
+      { content: '规划结束' },
       { content: '你撬开柜门，看到 K-3 上还写着 1923年 幽灵-7。' },
       { content: '目前只能确认已知的 K-3 查阅许可，暂时没有更多可核验的信息。' },
     ])
@@ -483,6 +498,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
     )
     expect(onBad.mock.calls[0]![0].delivery?.stage).toBe('revised')
     expect(badRun.requests[1]!.tools).toBeUndefined()
+    expect(badRun.requests[2]!.tools).toBeUndefined()
   })
 
   it('suppresses intermediate tool-round prose from onChunk, onEnd, and wire samples', async () => {
@@ -491,6 +507,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
         content: '你已经提前拿到了铜钥匙！',
         toolCalls: [{ id: 'tc_roll', name: 'roll_dice', arguments: '{"sides":6}' }],
       },
+      { content: '规划结束' },
       { content: '骰子落定，请继续说明你的下一步行动。' },
     ])
     const chunks: string[] = []
@@ -516,6 +533,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
   it('RoomService commits settled clue delta with safe fallback while keeping fallback out of kpMemory and wire samples', async () => {
     const { userId } = await seedProvider([
       { toolCalls: [{ id: 'tc_g', name: 'grant_clue', arguments: '{"description":"墙上的值班表写着九点熄灯。"}' }] },
+      { content: '规划结束' },
       { content: '你撬开柜门，发现了 1923年 的秘密档案。' },
       { content: '你还是发现了 1923年 的 幽灵-7 档案。' },
     ])

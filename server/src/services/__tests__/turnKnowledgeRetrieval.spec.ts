@@ -448,7 +448,12 @@ describe('legacy metadata and authoritative disclosure', () => {
           expect(grant).toContain(bound ? 'required skill check has not succeeded' : 'evidence has no verified disclosure authorization')
           expect(grant).not.toContain(TEXTS.listenResult)
         }
-        return { content: grant.startsWith('error:') ? unresolvedResponse : TEXTS.listenResult }
+        return { content: '规划结束。' }
+      })
+      mockProvider.mockImplementationOnce(async (_owner, input) => {
+        expect(input.tools).toBeUndefined()
+        expect(input.stream).toBe(false)
+        return { content: awarded ? TEXTS.listenResult : unresolvedResponse }
       })
       const dice = vi.spyOn(Math, 'random').mockReturnValue(random)
       const ai = { protocol: 'openai_chat', maxTokens: 256, temperature: 0 } as KeeperAiSettings
@@ -463,7 +468,7 @@ describe('legacy metadata and authoritative disclosure', () => {
         execution.close()
         dice.mockRestore()
       }
-      expect(mockProvider).toHaveBeenCalledTimes(2)
+      expect(mockProvider).toHaveBeenCalledTimes(3)
       const input = mockProvider.mock.calls[0]![1]
       const system = input.messages.find(message => message.role === 'system')?.content
       expect(system).toContain(bound ? '仅限 KP 裁定，达成条件并授予后才可披露' : '可见性未经确认')

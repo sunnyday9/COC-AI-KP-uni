@@ -19,7 +19,7 @@ vi.mock('../../agent/kpGraph.js', () => ({
 // graph here only adds module-startup latency and is covered by kpWireSample.
 vi.mock('../kpAgentService.js', () => ({
   buildInvokeLLM: vi.fn(() => async () => ({ content: '' })),
-  buildInvokeNarrative: vi.fn(() => async () => ''),
+  buildInvokeNarrative: vi.fn(() => async () => '最终叙事回复。'),
   getSharedGraph: vi.fn(() => ({})),
   normalizeMessages: vi.fn((messages: unknown) => messages as never),
 }))

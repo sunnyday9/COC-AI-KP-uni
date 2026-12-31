@@ -105,7 +105,8 @@ describe('runKpTurn force-tools recovery', () => {
       { id: 'hp3', name: 'adjust_hp', arguments: '{"characterId":"b","delta":-2}' },
       { id: 'san3', name: 'adjust_san', arguments: '{"characterId":"b","delta":-3}' },
       { id: 'hp4', name: 'adjust_hp', arguments: '{"characterId":"c","delta":-2}' },
-    ] }).mockResolvedValueOnce({ content: '脚步声停了。' })
+    ] }).mockResolvedValueOnce({ content: '规划结束。' })
+      .mockResolvedValueOnce({ content: '脚步声停了。' })
     const onEnd = vi.fn<KpTurnHandlers['onEnd']>()
     const onToolExecuted = vi.fn<NonNullable<KpTurnHandlers['onToolExecuted']>>()
     const onError = vi.fn()
@@ -116,7 +117,9 @@ describe('runKpTurn force-tools recovery', () => {
     })
 
     expect(onError).not.toHaveBeenCalled()
-    expect(chat).toHaveBeenCalledTimes(3)
+    expect(chat).toHaveBeenCalledTimes(4)
+    expect(chat.mock.calls.at(-1)?.[1].tools).toBeUndefined()
+    expect(chat.mock.calls.at(-1)?.[1].stream).toBe(false)
     expect(characters.a.derived).toMatchObject({ hp: 8, san: 57 })
     expect(characters.b.derived).toMatchObject({ hp: 8, san: 57 })
     expect(characters.c.derived).toMatchObject({ hp: 10, san: 60 })
@@ -145,7 +148,11 @@ describe('runKpTurn routing with real tool execution', () => {
     const onToolExecuted = vi.fn<NonNullable<KpTurnHandlers['onToolExecuted']>>()
     const onError = vi.fn()
     let step = 0
-    await chat.withImplementation(async () => turns[step++] ?? { content: '多余请求' }, async () => {
+    await chat.withImplementation(async () => {
+      const next = turns[step++]
+      if (next) return next
+      return { content: turns.at(-1)?.content ?? '多余请求' }
+    }, async () => {
       await runKpTurn(userId, { messages: [{ role: 'user', content: text }] }, {
         characters, activeCharacterId: 'a', allowedCharacterIds: new Set(Object.keys(characters)),
         mutatorFactory: createCharacterMutatorFactory({ resolveSheet: id => id ? characters[id] : null }),
@@ -154,7 +161,9 @@ describe('runKpTurn routing with real tool execution', () => {
     })
     expect(onError).not.toHaveBeenCalled()
     expect(onEnd).toHaveBeenCalledTimes(1)
-    expect(chat).toHaveBeenCalledTimes(turns.length)
+    expect(chat).toHaveBeenCalledTimes(turns.length + 1)
+    expect(chat.mock.calls.at(-1)?.[1].tools).toBeUndefined()
+    expect(chat.mock.calls.at(-1)?.[1].stream).toBe(false)
     const end = onEnd.mock.calls[0][0]
     expect(onToolExecuted.mock.calls.map(([e]) => e.name)).toEqual(end.toolCalls.map(c => c.name))
     return { chat, end }

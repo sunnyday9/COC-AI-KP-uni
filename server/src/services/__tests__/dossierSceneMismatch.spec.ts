@@ -27,6 +27,7 @@ vi.mock('../../agent/kpGraph.js', () => ({
 // reached immediately on the WSL test runner.
 vi.mock('../kpAgentService.js', () => ({
   buildInvokeLLM: vi.fn(() => async () => ({ content: '' })),
+  buildInvokeNarrative: vi.fn(() => async () => '叙事回复。'),
   getSharedGraph: vi.fn(() => ({})),
   normalizeMessages: vi.fn((messages: unknown) => messages as never),
 }))

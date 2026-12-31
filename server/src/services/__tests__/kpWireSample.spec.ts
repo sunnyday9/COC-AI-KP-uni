@@ -15,11 +15,13 @@ vi.mock('../../agent/kpGraph.js', () => ({
   invokeKPAgent: vi.fn(),
   createKPGraph: vi.fn(() => ({})),
 }))
+const invokeNarrativeMock = vi.hoisted(() => vi.fn(async () => '最终叙事回复。'))
 vi.mock('../kpAgentService.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../kpAgentService.js')>()
   return {
     ...actual,
     buildInvokeLLM: vi.fn(() => async () => ({ content: '' })),
+    buildInvokeNarrative: vi.fn(() => invokeNarrativeMock),
     getSharedGraph: vi.fn(() => ({})),
   }
 })
@@ -85,6 +87,8 @@ describe('runKpTurn wire 采样（T1）', () => {
   beforeEach(() => {
     invokeKPAgentMock.mockReset()
     invokeKPAgentMock.mockResolvedValue({ content: '最终叙事回复。', toolCalls: [] })
+    invokeNarrativeMock.mockReset()
+    invokeNarrativeMock.mockResolvedValue('最终叙事回复。')
   })
 
   afterEach(() => {
@@ -98,6 +102,7 @@ describe('runKpTurn wire 采样（T1）', () => {
         toolCalls: [{ id: 'call_1', name: 'roll_dice', arguments: '{"sides":100}' }],
       })
       .mockResolvedValueOnce({ content: '骰子落下。', toolCalls: [] })
+    invokeNarrativeMock.mockResolvedValueOnce('骰子落下。')
 
     await runKpTurn(7, { messages: WIRE_MESSAGES }, makeTurnDeps('room_wire_1'))
 
@@ -136,6 +141,7 @@ describe('runKpTurn wire 采样（T1）', () => {
       .mockResolvedValueOnce({ content: '第一段。', toolCalls: [{ id: 'c1', name: 'roll_dice', arguments: '{"sides":100}' }] })
       .mockResolvedValueOnce({ content: '第二段。', toolCalls: [{ id: 'c2', name: 'roll_dice', arguments: '{"sides":6}' }] })
       .mockResolvedValueOnce({ content: '最终叙事。', toolCalls: [] })
+    invokeNarrativeMock.mockResolvedValueOnce('最终叙事。')
 
     await runKpTurn(7, { messages: WIRE_MESSAGES }, makeTurnDeps('room_wire_multi'))
 
@@ -175,6 +181,7 @@ describe('runKpTurn wire 采样（T1）', () => {
 
   it('无最终叙事（空回复走兜底文案）不落库', async () => {
     invokeKPAgentMock.mockResolvedValue({ content: '', toolCalls: [] })
+    invokeNarrativeMock.mockResolvedValue('')
 
     await runKpTurn(7, { messages: WIRE_MESSAGES }, makeTurnDeps('room_wire_empty'))
 
