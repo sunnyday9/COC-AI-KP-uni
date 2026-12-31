@@ -179,7 +179,7 @@ it('rejects ambiguous and unauthorized treatment targets before changing either 
 it('keeps the healer and patient separate through a same-name, multi-check aid and medicine chain', async () => {
   const actor = character(7)
   const patient = { ...character(0), isDying: true, hasMajorWound: true }
-  const { requests, end, executed } = await play('我要做急救和医学检定。', { actor, patient }, [
+  const { requests, end, executed } = await play('我要对 patient 做急救和医学检定。', { actor, patient }, [
     '',
     [
       toolCall('aid-check', 'skill_check', { characterId: 'actor', skillName: '急救', skillValue: 60 }),

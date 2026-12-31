@@ -43,9 +43,11 @@ import {
 } from '../agent/narrativeGate.js'
 import {
   deriveRuleObligations,
+  doesToolCallSatisfyObligation,
   finalizeUnsettledObligations,
   isFirstAidSkillName,
   reconcileObligationsWithReceipts,
+  resolveFirstAidTarget,
   type RuleObligation,
 } from '../agent/ruleObligations.js'
 import { parseObjectArgs } from '../agent/kpToolHistory.js'
@@ -406,6 +408,7 @@ export async function runKpTurn(
   let currentSceneName = typeof body.storyContext?.sceneName === 'string'
     ? body.storyContext.sceneName
     : typeof body.storyContext?.sceneId === 'string' ? body.storyContext.sceneId : undefined
+  const initialSceneName = currentSceneName
   messages = injectCharacterRoster(messages, turn.characters, turn)
   const latestPlayerText = [...messages].reverse().find((message) => message.role === 'user')?.content ?? ''
   const rawTerminalEndings = body.storyContext?.terminalEndings
@@ -506,18 +509,75 @@ export async function runKpTurn(
   const withheldTexts = new Set(turn.clueEvidence?.withheld.filter(Boolean) ?? [])
   const grantedDescriptionsThisTurn = new Set<string>()
   const rolledFirstAidActors = new Set<string>()
-  let latestFirstAidCheck: { actorId: string | null; success: boolean; toolCallId: string } | null = null
+  const liveFirstAidObligations: Extract<RuleObligation, { kind: 'settle_first_aid' }>[] = []
   let turnObligations: RuleObligation[] = []
   let retryExhaustedObligations = false
   const generateId = (): string => `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
   let pendingWorldDelta: ReceiptWorldDelta | undefined
   let lastResolvedCharacterId: string | null = null
+  const createFirstAidObligationFromCheck = (toolCallId: string, skillName: string, success: boolean, isPush: boolean, roll?: number, threshold?: number, seq?: number): void => {
+    const resolvedTarget = resolveFirstAidTarget(actionContract, turn.characters, turn.allowedCharacterIds, turn.activeCharacterId)
+    if (isPush) {
+      const supersededKeys = new Set<string>()
+      for (let i = 0; i < turnObligations.length; i++) {
+        const existing = turnObligations[i]!
+        if (
+          existing.kind === 'settle_first_aid'
+          && !existing.expectedSuccess
+          && !existing.settledByToolCallId
+          && (existing.status === 'pending' || existing.status === 'unsettled')
+        ) {
+          turnObligations[i] = { ...existing, status: 'cancelled', reason: 'superseded_by_push_check' }
+          supersededKeys.add(existing.idempotencyKey)
+        }
+      }
+      for (let i = 0; i < liveFirstAidObligations.length; i++) {
+        if (supersededKeys.has(liveFirstAidObligations[i]!.idempotencyKey)) {
+          liveFirstAidObligations[i] = { ...liveFirstAidObligations[i]!, status: 'cancelled', reason: 'superseded_by_push_check' }
+        }
+      }
+    }
+    const target = resolvedTarget.target
+    const targetKey = target.kind === 'character'
+      ? target.characterId
+      : target.kind === 'unauthorized'
+        ? `unauth:${target.characterId}`
+        : 'ambiguous'
+    const careAction = actionContract.authorized.find((item) => item.expectedTools?.includes('first_aid'))
+    const obl: Extract<RuleObligation, { kind: 'settle_first_aid' }> = {
+      id: `obl_first_aid_${toolCallId}`,
+      kind: 'settle_first_aid',
+      actionId: careAction?.id ?? 'check_receipt',
+      authorizedAction: careAction?.label ?? actionContract.effectiveText,
+      target,
+      prerequisite: {
+        kind: 'skill_check_receipt',
+        toolCallId,
+        skillName,
+        success,
+        ...(roll !== undefined ? { roll } : {}),
+        ...(threshold !== undefined ? { threshold } : {}),
+        ...(seq !== undefined ? { seq } : {}),
+      },
+      requiredTool: 'first_aid',
+      expectedSuccess: success,
+      status: resolvedTarget.status,
+      idempotencyKey: `settle_first_aid:${toolCallId}:${targetKey}`,
+      ...(resolvedTarget.reason ? { reason: resolvedTarget.reason } : {}),
+    }
+    liveFirstAidObligations.push(obl)
+    const merged = new Map<string, RuleObligation>()
+    for (const item of turnObligations) merged.set(item.idempotencyKey, item)
+    for (const item of liveFirstAidObligations) merged.set(item.idempotencyKey, item)
+    turnObligations = [...merged.values()]
+  }
   const refreshObligationsFromHistory = (graphObligations?: readonly RuleObligation[]) => {
     const derived = deriveRuleObligations({
       messages: msgs,
       contract: actionContract,
       scriptContext,
       scriptId: scriptId || undefined,
+      readSceneName: initialSceneName,
       currentSceneName,
       obtainedClueIds,
       successfulChecks,
@@ -527,15 +587,28 @@ export async function runKpTurn(
     })
     const merged = new Map<string, RuleObligation>()
     for (const obl of turnObligations) merged.set(obl.idempotencyKey, obl)
-    for (const obl of graphObligations ?? []) merged.set(obl.idempotencyKey, obl)
+    for (const obl of graphObligations ?? []) {
+      const prior = merged.get(obl.idempotencyKey)
+      if (prior && (prior.status === 'satisfied' || prior.status === 'cancelled' || prior.status === 'unsettled')) continue
+      merged.set(obl.idempotencyKey, obl)
+    }
     for (const obl of derived) {
       const prior = merged.get(obl.idempotencyKey)
-      if (prior && (prior.status === 'satisfied' || prior.status === 'unsettled')) continue
+      if (prior && (prior.status === 'satisfied' || prior.status === 'cancelled' || prior.status === 'unsettled')) continue
       merged.set(obl.idempotencyKey, obl)
+    }
+    for (const obl of liveFirstAidObligations) {
+      const prior = merged.get(obl.idempotencyKey)
+      if (prior && (prior.status === 'satisfied' || prior.status === 'unsettled')) continue
+      if (obl.status === 'cancelled') {
+        merged.set(obl.idempotencyKey, obl)
+      } else if (!prior) {
+        merged.set(obl.idempotencyKey, obl)
+      }
     }
     turnObligations = reconcileObligationsWithReceipts([...merged.values()], receiptBuilder.getEntries())
   }
-  const checkRuleGuard = (tc: KpToolCall): string | null => {
+  const checkRuleGuard = (tc: KpToolCall, remainingCallsInBatch: readonly KpToolCall[] = []): string | null => {
     const args = parseObjectArgs(tc.arguments) ?? {}
     if (tc.name === 'grant_clue') {
       const requestedId = typeof args.clueId === 'string' ? args.clueId.trim() : ''
@@ -545,6 +618,13 @@ export async function runKpTurn(
       }
       if (description && grantedDescriptionsThisTurn.has(description)) {
         return 'duplicate clue grant: this clue was already granted during this turn'
+      }
+      const pendingClueObls = turnObligations.filter(
+        (obl): obl is Extract<RuleObligation, { kind: 'grant_public_clue' }> =>
+          obl.kind === 'grant_public_clue' && (obl.status === 'pending' || obl.status === 'unsettled'),
+      )
+      if (pendingClueObls.length > 0 && !pendingClueObls.some((obl) => doesToolCallSatisfyObligation(obl, tc))) {
+        return `grant_clue does not match the pending public clue obligation (${pendingClueObls.map((o) => o.target.clueId).join(', ')})`
       }
     }
     if (tc.name === 'skill_check' && isFirstAidSkillName(args.skillName) && args.isPush !== true) {
@@ -558,32 +638,48 @@ export async function runKpTurn(
       }
     }
     if (tc.name === 'first_aid') {
+      const hasLaterFirstAidCheck = remainingCallsInBatch.some((later) => {
+        if (later.name !== 'skill_check') return false
+        const laterArgs = parseObjectArgs(later.arguments)
+        return isFirstAidSkillName(laterArgs?.skillName)
+      })
+      if (hasLaterFirstAidCheck) {
+        return 'execute and settle the First Aid skill_check before calling first_aid'
+      }
+      const activeFirstAidObls = turnObligations.filter(
+        (obl): obl is Extract<RuleObligation, { kind: 'settle_first_aid' }> =>
+          obl.kind === 'settle_first_aid' && obl.status !== 'cancelled',
+      )
+      if (activeFirstAidObls.length === 0) return null
       let resolvedId: string | null = null
       try {
         resolvedId = resolveToolCharacter(turn, tc.name, args).characterId
       } catch {
         return null
       }
-      if (!resolvedId) return null
-      const matching = turnObligations.filter(
-        (obl): obl is Extract<RuleObligation, { kind: 'settle_first_aid' }> =>
-          obl.kind === 'settle_first_aid'
-          && obl.target.kind === 'character'
-          && obl.target.characterId === resolvedId,
-      )
-      const latest = matching.at(-1)
-      const requestedSuccess = args.success !== false
-      if (!latest) {
-        if (latestFirstAidCheck && requestedSuccess !== latestFirstAidCheck.success) {
-          return `first_aid success (${String(requestedSuccess)}) must match the settled skill_check result (${String(latestFirstAidCheck.success)})`
+      if (!resolvedId) return 'first_aid target is ambiguous; clarify which investigator to treat before calling first_aid'
+      const pending = activeFirstAidObls.filter((obl) => obl.status === 'pending')
+      if (pending.length === 0) {
+        const blocked = activeFirstAidObls.find(
+          (obl) => obl.status === 'blocked_ambiguous_target' || obl.status === 'blocked_unauthorized_target',
+        )
+        if (blocked?.status === 'blocked_ambiguous_target') {
+          return 'first_aid target is ambiguous; clarify which investigator to treat before calling first_aid'
         }
-        return null
-      }
-      if (latest.status === 'satisfied') {
+        if (blocked?.status === 'blocked_unauthorized_target') {
+          return 'first_aid target is not authorized for this turn'
+        }
         return 'first_aid has already been settled for this check; do not apply it twice'
       }
-      if (requestedSuccess !== latest.expectedSuccess) {
-        return `first_aid success (${String(requestedSuccess)}) must match the settled skill_check result (${String(latest.expectedSuccess)})`
+      const requestedSuccess = args.success !== false
+      const matched = pending.find(
+        (obl) => obl.target.kind === 'character' && obl.target.characterId === resolvedId,
+      )
+      if (!matched) {
+        return 'first_aid target does not match the resolved First Aid obligation target'
+      }
+      if (requestedSuccess !== matched.expectedSuccess) {
+        return `first_aid success (${String(requestedSuccess)}) must match the settled skill_check result (${String(matched.expectedSuccess)})`
       }
     }
     return null
@@ -680,6 +776,7 @@ export async function runKpTurn(
         },
         {
           actionContract,
+          readSceneName: initialSceneName,
           characters: turn.characters,
           activeCharacterId: turn.activeCharacterId,
           allowedCharacterIds: turn.allowedCharacterIds,
@@ -734,7 +831,8 @@ export async function runKpTurn(
 
     const results: { role: 'tool'; tool_call_id: string; content: string }[] = []
     const iterDisplay: Message[] = []
-    for (const tc of toolCalls) {
+    for (let tcIndex = 0; tcIndex < toolCalls.length; tcIndex++) {
+      const tc = toolCalls[tcIndex]!
       if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
         recoverForOwnerChange()
         return
@@ -780,7 +878,7 @@ export async function runKpTurn(
         }
         continue
       }
-      const guardError = checkRuleGuard(tc)
+      const guardError = checkRuleGuard(tc, toolCalls.slice(tcIndex + 1))
       if (guardError) {
         const msg = `error: ${guardError}`
         turn.handlers.onToolExecuted?.({
@@ -806,21 +904,21 @@ export async function runKpTurn(
         onToolExecuted: turn.handlers.onToolExecuted,
       })
       const content = tr[0]?.content ?? ''
+      let checkData: { success?: unknown; skillName?: unknown; isPush?: unknown; roll?: unknown; threshold?: unknown } | null = null
       if (tc.name === 'skill_check' && content.startsWith('{')) {
         try {
-          const result = JSON.parse(content) as { success?: unknown; skillName?: unknown }
-          if (result.success === true && typeof result.skillName === 'string' && result.skillName) {
-            successfulChecks.add(result.skillName)
+          checkData = JSON.parse(content) as { success?: unknown; skillName?: unknown; isPush?: unknown; roll?: unknown; threshold?: unknown }
+          if (checkData.success === true && typeof checkData.skillName === 'string' && checkData.skillName) {
+            successfulChecks.add(checkData.skillName)
           }
-          if (typeof result.skillName === 'string' && isFirstAidSkillName(result.skillName) && typeof result.success === 'boolean' && lastResolvedCharacterId) {
+          if (typeof checkData.skillName === 'string' && isFirstAidSkillName(checkData.skillName) && typeof checkData.success === 'boolean' && lastResolvedCharacterId) {
             rolledFirstAidActors.add(lastResolvedCharacterId)
-            latestFirstAidCheck = { actorId: lastResolvedCharacterId, success: result.success, toolCallId: tc.id }
           }
         } catch {
           // Malformed check output never unlocks conditional clues.
         }
       }
-      receiptBuilder.record({
+      const recordedEntry = receiptBuilder.record({
         toolCallId: tc.id,
         toolName: tc.name,
         characterId: lastResolvedCharacterId,
@@ -830,6 +928,18 @@ export async function runKpTurn(
         nextStateHash: hashTurnState(currentStateSnapshot()),
         worldDelta: pendingWorldDelta,
       })
+      if (recordedEntry.accepted && tc.name === 'skill_check' && checkData && typeof checkData.skillName === 'string' && isFirstAidSkillName(checkData.skillName) && typeof checkData.success === 'boolean') {
+        const parsedArgs = parseObjectArgs(tc.arguments)
+        createFirstAidObligationFromCheck(
+          tc.id,
+          checkData.skillName,
+          checkData.success,
+          checkData.isPush === true || parsedArgs?.isPush === true,
+          typeof checkData.roll === 'number' ? checkData.roll : undefined,
+          typeof checkData.threshold === 'number' ? checkData.threshold : undefined,
+          recordedEntry.seq,
+        )
+      }
       turnObligations = reconcileObligationsWithReceipts(turnObligations, receiptBuilder.getEntries())
       results.push(...tr)
       iterDisplay.push(...dm)

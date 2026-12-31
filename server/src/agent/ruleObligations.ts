@@ -83,6 +83,8 @@ export interface DeriveRuleObligationsInput {
   contract: TurnActionContract
   scriptContext?: ScriptContext | null
   scriptId?: string
+  /** Scene active when the player's read clause was uttered; never replaced by a mid-turn transition target. */
+  readSceneName?: string
   currentSceneName?: string
   obtainedClueIds?: readonly string[]
   successfulChecks?: ReadonlySet<string>
@@ -118,8 +120,13 @@ function charBigrams(text: string): Set<string> {
   return out
 }
 
-function clueOverlapScore(clause: string, description: string): number {
-  const clauseNorm = normalizeClueKey(clause)
+const READ_STOP_WORDS = /(?:我|我们|咱|先|再|然后|接着|随后|去|来|读一下|读一遍|看一下|看一眼|看看|查阅|阅读|翻阅|检查一下|调查一下|一下|一遍|这里|那里|这个|那个|这些|那些|里面|外面|上面|下面|墙上|桌上|的|了|和|与|及|、)/g
+
+function clueOverlapScore(clause: string, description: string, sceneName?: string): number {
+  let stripped = clause
+  if (sceneName) stripped = stripped.split(sceneName).join('')
+  stripped = stripped.replace(READ_STOP_WORDS, '')
+  const clauseNorm = normalizeClueKey(stripped)
   const descNorm = normalizeClueKey(description)
   if (!clauseNorm || !descNorm) return 0
   if (descNorm.includes(clauseNorm) || clauseNorm.includes(descNorm)) return Math.max(clauseNorm.length, 4)
@@ -132,23 +139,55 @@ function clueOverlapScore(clause: string, description: string): number {
   return shared
 }
 
+function selectTopScoredClues(
+  text: string,
+  candidates: readonly { id: string; description: string }[],
+  sceneName?: string,
+): { id: string; description: string }[] {
+  const scored = candidates
+    .map((clue) => ({ clue, score: clueOverlapScore(text, clue.description, sceneName) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score)
+  if (scored.length === 0) return []
+  const topScore = scored[0]!.score
+  return scored.filter((entry) => entry.score === topScore).map((entry) => entry.clue)
+}
+
 function selectPublicCluesForRead(
   readClauses: readonly { id: string; text: string }[],
   candidates: readonly { id: string; description: string }[],
+  sceneName?: string,
 ): { actionId: string; clause: string; clue: { id: string; description: string } }[] {
   if (!readClauses.length || !candidates.length) return []
   const selected = new Map<string, { actionId: string; clause: string; clue: { id: string; description: string } }>()
   for (const clause of readClauses) {
-    const scored = candidates
-      .map((clue) => ({ clue, score: clueOverlapScore(clause.text, clue.description) }))
-      .sort((a, b) => b.score - a.score)
-    const best = scored[0]!
-    const runnerUp = scored[1]
-    if (best.score > 0 && (!runnerUp || best.score > runnerUp.score)) {
-      selected.set(best.clue.id, { actionId: clause.id, clause: clause.text, clue: best.clue })
-      continue
+    const pieces = clause.text.split(/(?:还有|以及|和|与|及|、)/).map((part) => part.trim()).filter(Boolean)
+    let matchedAny = false
+    if (pieces.length > 1) {
+      for (const piece of pieces) {
+        const top = selectTopScoredClues(piece, candidates, sceneName)
+        if (top.length > 0) {
+          matchedAny = true
+          for (const clue of top) {
+            if (!selected.has(clue.id)) {
+              selected.set(clue.id, { actionId: clause.id, clause: clause.text, clue })
+            }
+          }
+        }
+      }
     }
-    if (candidates.length === 1 && !selected.has(candidates[0]!.id)) {
+    if (!matchedAny) {
+      const top = selectTopScoredClues(clause.text, candidates, sceneName)
+      if (top.length > 0) {
+        matchedAny = true
+        for (const clue of top) {
+          if (!selected.has(clue.id)) {
+            selected.set(clue.id, { actionId: clause.id, clause: clause.text, clue })
+          }
+        }
+      }
+    }
+    if (!matchedAny && candidates.length === 1 && !selected.has(candidates[0]!.id)) {
       // Only a single directly readable public clue exists in the scene and the player explicitly read/investigated.
       selected.set(candidates[0]!.id, { actionId: clause.id, clause: clause.text, clue: candidates[0]! })
     }
@@ -156,7 +195,7 @@ function selectPublicCluesForRead(
   return [...selected.values()]
 }
 
-function resolveFirstAidTarget(
+export function resolveFirstAidTarget(
   contract: TurnActionContract,
   characters: Record<string, COCCharacterSheet> | null | undefined,
   allowedCharacterIds: ReadonlySet<string> | undefined,
@@ -197,6 +236,39 @@ function resolveFirstAidTarget(
     return {
       target: { kind: 'character', characterId: speakerId, displayName: characters[speakerId]?.playerName || speakerId },
       status: 'pending',
+    }
+  }
+
+  const idMatchedEntries = entries.filter((entry) => {
+    const escaped = entry.id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    if (entry.id.length >= 2) {
+      return new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'i').test(careText)
+    }
+    return new RegExp(`(?:对|给|替|为|救|治|急救|包扎|止血|治疗)\\s*${escaped}(?![A-Za-z0-9_])`, 'i').test(careText)
+  })
+  if (idMatchedEntries.length === 1) {
+    const chosen = idMatchedEntries[0]!
+    if (!allowed(chosen.id)) {
+      return {
+        target: { kind: 'unauthorized', characterId: chosen.id, displayName: chosen.displayName },
+        status: 'blocked_unauthorized_target',
+        reason: 'unauthorized_target',
+      }
+    }
+    return {
+      target: { kind: 'character', characterId: chosen.id, displayName: chosen.displayName },
+      status: 'pending',
+    }
+  }
+  if (idMatchedEntries.length > 1) {
+    return {
+      target: {
+        kind: 'ambiguous',
+        candidates: idMatchedEntries.map((entry) => entry.id),
+        rawTarget: idMatchedEntries.map((entry) => entry.id).join('、'),
+      },
+      status: 'blocked_ambiguous_target',
+      reason: 'ambiguous_character_id',
     }
   }
 
@@ -261,19 +333,23 @@ export function deriveRuleObligations(input: DeriveRuleObligationsInput): RuleOb
   const blocked = new Set([...(input.blockedTools ?? []), ...input.contract.blockedTools])
   const noTools = input.noTools ?? input.contract.noTools
 
-  // 1. Directly readable public clue obligations (never hidden or unverified clues).
-  if (input.scriptContext && input.currentSceneName) {
-    const scene = findScene(input.scriptContext, input.currentSceneName)
+  // 1. Directly readable public clue obligations (bound to the scene active at read time, never a later destination scene).
+  const readSceneName = input.readSceneName ?? input.currentSceneName
+  if (input.scriptContext && readSceneName) {
+    const scene = findScene(input.scriptContext, readSceneName)
     const obtained = input.obtainedClueIds ?? []
     const readClauses = input.contract.authorized
       .filter((item) => isExplicitReadClause(item.label))
       .map((item) => ({ id: item.id, text: item.label }))
     if (scene && readClauses.length > 0) {
+      // Keep already-obtained readable clues in scoring so obtaining one never shrinks the scene to trigger a single-clue fallback on an unrelated clue.
+      const obtainedSet = new Set(obtained)
       const publicCandidates = (scene.clueIds ?? [])
         .map((clueId) => input.scriptContext!.clues.find((clue) => clue.id === clueId))
         .filter((clue): clue is NonNullable<typeof clue> =>
-          !!clue && isDirectlyReadablePublicClue(clue, obtained, input.scriptContext!, input.successfulChecks))
-      const matched = selectPublicCluesForRead(readClauses, publicCandidates)
+          !!clue && isDirectlyReadablePublicClue(clue, obtained.filter((id) => id !== clue.id), input.scriptContext!, input.successfulChecks))
+      const matched = selectPublicCluesForRead(readClauses, publicCandidates, scene.name)
+        .filter((item) => !obtainedSet.has(item.clue.id))
       for (const item of matched) {
         const cancelled = noTools || blocked.has('grant_clue')
         obligations.push({
@@ -317,7 +393,7 @@ export function deriveRuleObligations(input: DeriveRuleObligationsInput): RuleOb
   const turnMessages = input.messages.slice(lastUserIdx + 1)
   const careAction = input.contract.authorized.find((item) => isFirstAidClause(item.label))
   let seq = 0
-  const checks: { toolCallId: string; skillName: string; success: boolean; roll?: number; threshold?: number; seq: number }[] = []
+  const checks: { toolCallId: string; skillName: string; success: boolean; isPush: boolean; roll?: number; threshold?: number; seq: number }[] = []
   const settledFirstAid: { toolCallId: string; characterId: string | null; success: boolean; seq: number }[] = []
 
   for (const batch of toolBatches([...turnMessages])) {
@@ -325,10 +401,12 @@ export function deriveRuleObligations(input: DeriveRuleObligationsInput): RuleOb
       seq += 1
       const data = parseToolResultContent(item.content)
       if (item.name === 'skill_check' && isFirstAidSkillName(data?.skillName) && typeof data?.success === 'boolean') {
+        const args = parseObjectArgs(item.args)
         checks.push({
           toolCallId: item.id,
           skillName: String(data.skillName),
           success: data.success,
+          isPush: data.isPush === true || args?.isPush === true,
           ...(typeof data.roll === 'number' ? { roll: data.roll } : {}),
           ...(typeof data.threshold === 'number' ? { threshold: data.threshold } : {}),
           seq,
@@ -348,7 +426,8 @@ export function deriveRuleObligations(input: DeriveRuleObligationsInput): RuleOb
     }
   }
 
-  for (const check of checks) {
+  for (let i = 0; i < checks.length; i++) {
+    const check = checks[i]!
     const cancelled = noTools || blocked.has('first_aid')
     const resolvedTarget = cancelled
       ? {
@@ -369,7 +448,19 @@ export function deriveRuleObligations(input: DeriveRuleObligationsInput): RuleOb
           && fa.characterId === target.characterId
           && fa.success === check.success)
       : undefined
-    const status: RuleObligationStatus = matchedSettlement ? 'satisfied' : resolvedTarget.status
+    // If an earlier failed check was followed by a pushed check before any first_aid settled, supersede the failed obligation.
+    const supersededByPush = !cancelled && !matchedSettlement && !check.success
+      && checks.slice(i + 1).some((later) => later.isPush)
+    const status: RuleObligationStatus = matchedSettlement
+      ? 'satisfied'
+      : supersededByPush
+        ? 'cancelled'
+        : resolvedTarget.status
+    const reason = supersededByPush
+      ? 'superseded_by_push_check'
+      : resolvedTarget.reason && !matchedSettlement
+        ? resolvedTarget.reason
+        : undefined
     obligations.push({
       id: `obl_first_aid_${check.toolCallId}`,
       kind: 'settle_first_aid',
@@ -390,7 +481,7 @@ export function deriveRuleObligations(input: DeriveRuleObligationsInput): RuleOb
       status,
       idempotencyKey: `settle_first_aid:${check.toolCallId}:${targetKey}`,
       ...(matchedSettlement ? { settledByToolCallId: matchedSettlement.toolCallId } : {}),
-      ...(resolvedTarget.reason && !matchedSettlement ? { reason: resolvedTarget.reason } : {}),
+      ...(reason ? { reason } : {}),
     })
   }
 

@@ -49,7 +49,24 @@ export interface NarrativeValidationResult {
 
 const KP_ONLY_PREFIX = '（仅限 KP 裁定，达成条件并授予后才可披露）'
 const RESTRICTED_HEADERS = [CROSS_SCENE_PREFIX, UNREVIEWED_EVIDENCE_LABEL, KP_ONLY_PREFIX]
-const INTERNAL_LEAK_RE = /仅限\s*KP|未来场景片段|剧透层|可见性未经确认|requires_check\s*:|requires_clues\s*:|characterId\s*[:=]|clueId\s*[:=]|kp-turn-action-contract|kp-turn-outcome-receipt|请调用\s*[a-z_]+|(?:\b(?:skill_check|opposed_check|grant_clue|transition_scene|san_check|trigger_insanity|first_aid|medicine|adjust_hp|adjust_mp|adjust_san|spend_luck|melee_attack|ranged_attack|apply_major_wound|end_game|verify_original|scene_dossier|scene_list|lexical_search)\s*\()/i
+const INTERNAL_LEAK_RE = /仅限\s*KP|未来场景片段|剧透层|可见性未经确认|requires_check\s*:|requires_clues\s*:|characterId\s*[:=]|clueId\s*[:=]|kp-turn-action-contract|kp-turn-outcome-receipt|请调用\s*[a-z_]+|\b(?:skill_check|opposed_check|grant_clue|transition_scene|san_check|trigger_insanity|first_aid|adjust_hp|adjust_mp|adjust_san|spend_luck|melee_attack|ranged_attack|apply_major_wound|end_game|verify_original|scene_dossier|scene_list|lexical_search|roll_dice|cast_spell|read_tome|chase_turn|reset_day|environment_damage|development_phase|inspiration_check)\b|\bmedicine\s*\(|(?:工具|调用|执行)\s*medicine\b/i
+const REJECTED_TOOL_LABELS: Record<string, string> = {
+  first_aid: '急救操作',
+  medicine: '医学处理',
+  skill_check: '技能检定',
+  opposed_check: '对抗检定',
+  san_check: '理智检定',
+  trigger_insanity: '疯狂判定',
+  adjust_hp: '生命调整',
+  adjust_mp: '魔法值调整',
+  adjust_san: '理智调整',
+  spend_luck: '幸运消耗',
+  melee_attack: '近战攻击',
+  ranged_attack: '远程攻击',
+  apply_major_wound: '重伤判定',
+  roll_dice: '投掷操作',
+  end_game: '结局结算',
+}
 const NEGATION_BEFORE_RE = /(?:没有|未曾|并未|尚未|还没|没能|未能|无法|不能|未|没|不|停止|取消|放弃|收回|撤回|勿|别|不再|拒绝|避免).{0,2}$/
 const YEAR_RE = /(?<!\d)(1[89]\d{2}|20\d{2})\s*年/g
 const ASCII_CODE_TAG_RE = /(?<![A-Za-z0-9])([A-Za-z]{1,6}-\d{1,4})(?!\d)/g
@@ -263,7 +280,8 @@ function formatReceiptEntry(
   if (!entry.accepted) {
     if (entry.toolName === 'grant_clue') return `线索授予未获允许，未获得新线索。`
     if (entry.toolName === 'transition_scene') return `场景切换未获允许，仍停留在原场景。`
-    return `一项 ${entry.toolName} 操作未被允许执行，状态未变化。`
+    const label = REJECTED_TOOL_LABELS[entry.toolName] ?? '规则操作'
+    return `一项${label}未被允许执行，状态未变化。`
   }
   const data = entry.resultData ?? {}
   if (entry.toolName === 'skill_check') {
@@ -540,15 +558,25 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
     }
   }
 
-  const isPlayerGuess = /(?:我猜|猜是|是不是|难道是|莫非是)/.test(view.contract.rawUserText)
-  if (isPlayerGuess && !clueGranted) {
+  const guessMatch = /(?:我猜|猜是|是不是|难道是|莫非是)([^，,。；;！!？?\n]+)/.exec(view.contract.rawUserText)
+  if (guessMatch) {
     const confirmsGuess = hasUnnegatedMatch(text, /(?:你猜对了|猜得没错|确实是|没错[，,、]?就是)/)
     if (confirmsGuess) {
-      violations.push({
-        code: 'ungrounded_fact',
-        detail: '本轮无新证据支持，正文却确认了玩家猜测。',
-        evidence: confirmsGuess,
-      })
+      const guessProp = normalizeEvidenceText(guessMatch[1] ?? '')
+      const supportedEntries = [
+        ...view.authorizedDisclosable,
+        ...view.receipt.worldDeltas.cluesAdded.map((clue) => clue.description),
+      ]
+      const directlySupported = guessProp.length >= 2 && supportedEntries.some(
+        (entry) => normalizeEvidenceText(entry).includes(guessProp),
+      )
+      if (!directlySupported) {
+        violations.push({
+          code: 'ungrounded_fact',
+          detail: '本轮无直接证据支持该猜测内容，正文却确认了玩家猜测。',
+          evidence: confirmsGuess,
+        })
+      }
     }
   }
 

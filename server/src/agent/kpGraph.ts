@@ -83,6 +83,7 @@ export type InvokeLLM = (msgs: KpMessage[]) => Promise<InvokeLLMResult>
 
 export interface KpRuleContext {
   actionContract?: TurnActionContract
+  readSceneName?: string
   characters?: Record<string, COCCharacterSheet> | null
   activeCharacterId?: string | null
   allowedCharacterIds?: ReadonlySet<string>
@@ -93,6 +94,7 @@ const KPContext = Annotation.Root({
   readSanity: Annotation<ReadSanity | undefined>(),
   resolveTarget: Annotation<ResolveTarget | undefined>(),
   actionContract: Annotation<TurnActionContract | undefined>(),
+  readSceneName: Annotation<string | undefined>(),
   characters: Annotation<Record<string, COCCharacterSheet> | null | undefined>(),
   activeCharacterId: Annotation<string | null | undefined>(),
   allowedCharacterIds: Annotation<ReadonlySet<string> | undefined>(),
@@ -601,6 +603,7 @@ function createPlanNode(agentKind: string, userId?: number) {
       contract,
       scriptContext: loadedScriptCtx ?? (state.storyContext?.preparedScript as import('./scriptContext.js').ScriptContext | undefined) ?? null,
       scriptId: typeof state.storyContext?.scriptId === 'string' ? state.storyContext.scriptId : undefined,
+      readSceneName: context?.readSceneName ?? (currentSceneName || undefined),
       currentSceneName: currentSceneName || undefined,
       obtainedClueIds: obtainedIds,
       successfulChecks,
@@ -1136,6 +1139,7 @@ export async function invokeKPAgent(
       resolveTarget,
       readSanity,
       actionContract: ruleContext?.actionContract,
+      readSceneName: ruleContext?.readSceneName,
       characters: ruleContext?.characters,
       activeCharacterId: ruleContext?.activeCharacterId,
       allowedCharacterIds: ruleContext?.allowedCharacterIds,

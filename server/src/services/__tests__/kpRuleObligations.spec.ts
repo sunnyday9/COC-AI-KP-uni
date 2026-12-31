@@ -7,6 +7,7 @@ import { createCharacterMutatorFactory } from '../../rule-engine/characterMutato
 import { parseScriptContent } from '../../agent/scriptContext.js'
 import { buildTurnActionContract, TURN_ACTION_CONTRACT_VERSION, TURN_OUTCOME_RECEIPT_VERSION } from '../../agent/turnContract.js'
 import { validateNarrativeDraft } from '../../agent/narrativeGate.js'
+import type { RuleObligation } from '../../agent/ruleObligations.js'
 import { _clearRoomRegistryForTests, getOrCreateRoom, type RoomSnapshot } from '../roomService.js'
 import * as roomStorage from '../roomStorage.js'
 import type { COCCharacterSheet } from '../../../../shared/types/character.js'
@@ -603,5 +604,371 @@ describe('rule obligations and tool-free narrative separation', () => {
     const restored = await getOrCreateRoom(roomId, userId, username)
     expect(restored.getCharacter('patient')?.derived.hp).toBe(0)
     expect(restored.getCharacter('patient')?.isDying).toBe(true)
+  })
+
+  it('rejects guessed ambiguous targets, unspecified targets, and wrong healer target when First Aid obligation exists', async () => {
+    // 1) Duplicate display name林致 + guessed first_aid(b)
+    const dup = await seedProvider([
+      { toolCalls: [{ id: 'd_chk', name: 'skill_check', arguments: '{"skillName":"急救","skillValue":65,"difficulty":"regular","characterId":"a"}' }] },
+      { toolCalls: [{ id: 'd_guess', name: 'first_aid', arguments: '{"characterId":"b","success":true}' }] },
+      { content: '规划结束' },
+      { content: '急救对象尚不明确，当前尚未进行急救结算，请先明确要急救哪位调查员。' },
+    ])
+    const dice1 = vi.spyOn(Math, 'random').mockReturnValue(0.2)
+    const dupChars: Record<string, COCCharacterSheet> = {
+      a: makeSheet('林致'),
+      b: makeSheet('林致', { derived: { hp: 0, hpMax: 12, mp: 8, mpMax: 12, san: 60, sanMax: 99 }, hasMajorWound: true, isDying: true }),
+    }
+    const onDupEnd = vi.fn<KpTurnHandlers['onEnd']>()
+    await runKpTurn(
+      dup.userId,
+      { messages: [{ role: 'system', content: '你是守密人。' }, { role: 'user', content: '【林致】我对林致做急救检定。' }] },
+      {
+        characters: dupChars, activeCharacterId: 'a', allowedCharacterIds: new Set(['a', 'b']),
+        mutatorFactory: createCharacterMutatorFactory({ resolveSheet: (id) => (id ? dupChars[id] : null) }),
+        handlers: { onChunk: () => {}, onEnd: onDupEnd, onError: () => {} },
+      },
+    )
+    dice1.mockRestore()
+    expect(dupChars.b!.derived.hp).toBe(0)
+    expect(dupChars.b!.isDying).toBe(true)
+    expect(onDupEnd.mock.calls[0]![0].delivery?.receipt.entries.find((e) => e.toolCallId === 'd_guess')?.accepted).toBe(false)
+
+    // 1b) Unspecified multi-investigator target + guessed first_aid(b)
+    const unspec = await seedProvider([
+      { toolCalls: [{ id: 'u_chk', name: 'skill_check', arguments: '{"skillName":"急救","skillValue":65,"difficulty":"regular","characterId":"a"}' }] },
+      { toolCalls: [{ id: 'u_guess', name: 'first_aid', arguments: '{"characterId":"b","success":true}' }] },
+      { content: '规划结束' },
+      { content: '急救对象尚不明确，当前尚未进行急救结算，请先明确要急救哪位调查员。' },
+    ])
+    const dice1b = vi.spyOn(Math, 'random').mockReturnValue(0.2)
+    const unspecChars: Record<string, COCCharacterSheet> = {
+      a: makeSheet('文霁'),
+      b: makeSheet('邓蕙', { derived: { hp: 0, hpMax: 12, mp: 8, mpMax: 12, san: 60, sanMax: 99 }, hasMajorWound: true, isDying: true }),
+    }
+    const onUnspecEnd = vi.fn<KpTurnHandlers['onEnd']>()
+    await runKpTurn(
+      unspec.userId,
+      { messages: [{ role: 'system', content: '你是守密人。' }, { role: 'user', content: '【文霁】我做急救检定。' }] },
+      {
+        characters: unspecChars, activeCharacterId: 'a', allowedCharacterIds: new Set(['a', 'b']),
+        mutatorFactory: createCharacterMutatorFactory({ resolveSheet: (id) => (id ? unspecChars[id] : null) }),
+        handlers: { onChunk: () => {}, onEnd: onUnspecEnd, onError: () => {} },
+      },
+    )
+    dice1b.mockRestore()
+    expect(unspecChars.b!.derived.hp).toBe(0)
+    expect(unspecChars.b!.isDying).toBe(true)
+    expect(onUnspecEnd.mock.calls[0]![0].delivery?.receipt.entries.find((e) => e.toolCallId === 'u_guess')?.accepted).toBe(false)
+
+    // 2) Wrong target (healer HP 6 instead of patient HP 0)
+    const wrong = await seedProvider([
+      { toolCalls: [{ id: 'w_chk', name: 'skill_check', arguments: '{"skillName":"急救","skillValue":65,"difficulty":"regular","characterId":"healer"}' }] },
+      { toolCalls: [{ id: 'w_bad', name: 'first_aid', arguments: '{"characterId":"healer","success":true}' }] },
+      { toolCalls: [{ id: 'w_ok', name: 'first_aid', arguments: '{"characterId":"patient","success":true}' }] },
+      { content: '规划结束' },
+      { content: '文霁的急救稳住了邓蕙的伤势，她脱离了濒死状态。' },
+    ])
+    const dice2 = vi.spyOn(Math, 'random').mockReturnValue(0.2)
+    const wrongChars: Record<string, COCCharacterSheet> = {
+      healer: makeSheet('文霁', { derived: { hp: 6, hpMax: 12, mp: 8, mpMax: 12, san: 60, sanMax: 99 } }),
+      patient: makeSheet('邓蕙', { derived: { hp: 0, hpMax: 12, mp: 8, mpMax: 12, san: 60, sanMax: 99 }, hasMajorWound: true, isDying: true }),
+    }
+    const onWrongEnd = vi.fn<KpTurnHandlers['onEnd']>()
+    await runKpTurn(
+      wrong.userId,
+      { messages: [{ role: 'system', content: '你是守密人。' }, { role: 'user', content: '【文霁】我对邓蕙做急救检定。' }] },
+      {
+        characters: wrongChars, activeCharacterId: 'healer', allowedCharacterIds: new Set(['healer', 'patient']),
+        mutatorFactory: createCharacterMutatorFactory({ resolveSheet: (id) => (id ? wrongChars[id] : null) }),
+        handlers: { onChunk: () => {}, onEnd: onWrongEnd, onError: () => {} },
+      },
+    )
+    dice2.mockRestore()
+    expect(wrongChars.healer!.derived.hp).toBe(6)
+    expect(wrongChars.patient!.derived.hp).toBe(1)
+    expect(wrongChars.patient!.isDying).toBe(false)
+    expect(onWrongEnd.mock.calls[0]![0].delivery?.receipt.entries.find((e) => e.toolCallId === 'w_bad')?.accepted).toBe(false)
+  })
+
+  it('prevents same-batch double healing and rejects first_aid ordered before its skill_check', async () => {
+    const dupBatch = await seedProvider([
+      {
+        toolCalls: [
+          { id: 'b_chk', name: 'skill_check', arguments: '{"skillName":"急救","skillValue":65,"difficulty":"regular","characterId":"healer"}' },
+          { id: 'b_fa1', name: 'first_aid', arguments: '{"characterId":"patient","success":true}' },
+          { id: 'b_fa2', name: 'first_aid', arguments: '{"characterId":"patient","success":true}' },
+        ],
+      },
+      { content: '规划结束' },
+      { content: '文霁的急救稳住了邓蕙的伤势。' },
+    ])
+    const dice1 = vi.spyOn(Math, 'random').mockReturnValue(0.2)
+    const chars1: Record<string, COCCharacterSheet> = {
+      healer: makeSheet('文霁'),
+      patient: makeSheet('邓蕙', { derived: { hp: 0, hpMax: 12, mp: 8, mpMax: 12, san: 60, sanMax: 99 }, hasMajorWound: true, isDying: true }),
+    }
+    const onDupBatch = vi.fn<KpTurnHandlers['onEnd']>()
+    await runKpTurn(
+      dupBatch.userId,
+      { messages: [{ role: 'system', content: '你是守密人。' }, { role: 'user', content: '【文霁】我对邓蕙做急救检定。' }] },
+      {
+        characters: chars1, activeCharacterId: 'healer', allowedCharacterIds: new Set(['healer', 'patient']),
+        mutatorFactory: createCharacterMutatorFactory({ resolveSheet: (id) => (id ? chars1[id] : null) }),
+        handlers: { onChunk: () => {}, onEnd: onDupBatch, onError: () => {} },
+      },
+    )
+    dice1.mockRestore()
+    expect(chars1.patient!.derived.hp).toBe(1)
+    expect(onDupBatch.mock.calls[0]![0].delivery?.receipt.entries.find((e) => e.toolCallId === 'b_fa1')?.accepted).toBe(true)
+    expect(onDupBatch.mock.calls[0]![0].delivery?.receipt.entries.find((e) => e.toolCallId === 'b_fa2')?.accepted).toBe(false)
+
+    const earlyBatch = await seedProvider([
+      {
+        toolCalls: [
+          { id: 'e_fa_early', name: 'first_aid', arguments: '{"characterId":"patient","success":true}' },
+          { id: 'e_chk', name: 'skill_check', arguments: '{"skillName":"急救","skillValue":65,"difficulty":"regular","characterId":"healer"}' },
+        ],
+      },
+      { toolCalls: [{ id: 'e_fa_ok', name: 'first_aid', arguments: '{"characterId":"patient","success":true}' }] },
+      { content: '规划结束' },
+      { content: '文霁的急救稳住了邓蕙的伤势。' },
+    ])
+    const dice2 = vi.spyOn(Math, 'random').mockReturnValue(0.2)
+    const chars2: Record<string, COCCharacterSheet> = {
+      healer: makeSheet('文霁'),
+      patient: makeSheet('邓蕙', { derived: { hp: 0, hpMax: 12, mp: 8, mpMax: 12, san: 60, sanMax: 99 }, hasMajorWound: true, isDying: true }),
+    }
+    const onEarly = vi.fn<KpTurnHandlers['onEnd']>()
+    await runKpTurn(
+      earlyBatch.userId,
+      { messages: [{ role: 'system', content: '你是守密人。' }, { role: 'user', content: '【文霁】我对邓蕙做急救检定。' }] },
+      {
+        characters: chars2, activeCharacterId: 'healer', allowedCharacterIds: new Set(['healer', 'patient']),
+        mutatorFactory: createCharacterMutatorFactory({ resolveSheet: (id) => (id ? chars2[id] : null) }),
+        handlers: { onChunk: () => {}, onEnd: onEarly, onError: () => {} },
+      },
+    )
+    dice2.mockRestore()
+    expect(chars2.patient!.derived.hp).toBe(1)
+    expect(onEarly.mock.calls[0]![0].delivery?.receipt.entries.find((e) => e.toolCallId === 'e_fa_early')?.accepted).toBe(false)
+    expect(onEarly.mock.calls[0]![0].delivery?.receipt.entries.find((e) => e.toolCallId === 'e_fa_ok')?.accepted).toBe(true)
+  })
+
+  it('binds read obligations to the original scene, rejects wrong clueId, and emits all tied public clues', async () => {
+    const twoSceneScript = parseScriptContent(JSON.stringify({
+      scenes: [
+        { id: 'hall', name: '前厅', clueIds: ['hall_notice'] },
+        { id: 'archive', name: '档案室', clueIds: ['archive_notice'] },
+      ],
+      clues: [
+        { id: 'hall_notice', description: '前厅公告写明周三闭馆。', public: true },
+        { id: 'archive_notice', description: '档案室牌子写明需预约。', public: true },
+      ],
+      npcs: [],
+    }))!
+    const sceneRun = await seedProvider([
+      {
+        toolCalls: [
+          { id: 'm_arch', name: 'transition_scene', arguments: '{"sceneName":"档案室"}' },
+          { id: 'g_arch', name: 'grant_clue', arguments: '{"clueId":"archive_notice","description":"档案室牌子写明需预约。"}' },
+        ],
+      },
+      {
+        toolCalls: [
+          { id: 'm_arch', name: 'transition_scene', arguments: '{"sceneName":"档案室"}' },
+          { id: 'g_arch', name: 'grant_clue', arguments: '{"clueId":"archive_notice","description":"档案室牌子写明需预约。"}' },
+        ],
+      },
+      { content: '规划结束' },
+      { content: '规划结束' },
+      { content: '你前往了档案室，但前厅公告尚未完成记录。' },
+    ])
+    const chars: Record<string, COCCharacterSheet> = { a: makeSheet('程栩') }
+    const onSceneEnd = vi.fn<KpTurnHandlers['onEnd']>()
+    await runKpTurn(
+      sceneRun.userId,
+      {
+        messages: [{ role: 'system', content: '你是守密人。' }, { role: 'user', content: '我读一下前厅的公告，然后前往档案室。' }],
+        storyContext: { scriptId: 'two_scenes', sceneId: '前厅', sceneName: '前厅', openClues: [] },
+      },
+      {
+        preparedScript: twoSceneScript,
+        clueEvidence: { disclosable: ['前厅公告写明周三闭馆。'], withheld: [] },
+        characters: chars, activeCharacterId: 'a', allowedCharacterIds: new Set(['a']),
+        mutatorFactory: createCharacterMutatorFactory({ resolveSheet: (id) => (id ? chars[id] : null) }),
+        handlers: { onChunk: () => {}, onEnd: onSceneEnd, onError: () => {} },
+      },
+    )
+    const sceneEnd = onSceneEnd.mock.calls[0]![0]
+    expect(sceneEnd.worldDeltas.cluesAdded).toEqual([])
+    expect(sceneEnd.delivery?.obligations.some((o) => o.kind === 'grant_public_clue' && o.target.clueId === 'archive_notice')).toBe(false)
+    expect(sceneEnd.delivery?.receipt.entries.find((e) => e.toolCallId === 'g_arch')?.accepted).toBe(false)
+
+    // Wrong clueId rejected when pub_water is pending; tied dual-clue read emits both pub_water and pub_roster.
+    const dualScript = parseScriptContent(JSON.stringify({
+      scenes: [{ id: 'hall', name: '前厅', clueIds: ['pub_water', 'pub_roster', 'pub_open'] }],
+      clues: [
+        { id: 'pub_water', description: '停水通知：今晚八点停水。', public: true },
+        { id: 'pub_roster', description: '值班表：周三由甲值班。', public: true },
+        { id: 'pub_open', description: '开放通知：周末照常开放。', public: true },
+      ],
+      npcs: [],
+    }))!
+    const wrongClue = await seedProvider([
+      { toolCalls: [{ id: 'g_wrong', name: 'grant_clue', arguments: '{"clueId":"pub_roster","description":"值班表：周三由甲值班。"}' }] },
+      {
+        toolCalls: [
+          { id: 'g_wrong', name: 'grant_clue', arguments: '{"clueId":"pub_roster","description":"值班表：周三由甲值班。"}' },
+          { id: 'g_right', name: 'grant_clue', arguments: '{"clueId":"pub_water","description":"停水通知：今晚八点停水。"}' },
+        ],
+      },
+      { content: '规划结束' },
+      { content: '停水通知写明今晚八点停水。' },
+    ])
+    const onWrongClue = vi.fn<KpTurnHandlers['onEnd']>()
+    await runKpTurn(
+      wrongClue.userId,
+      {
+        messages: [{ role: 'system', content: '你是守密人。' }, { role: 'user', content: '我读一下停水通知。' }],
+        storyContext: { scriptId: 'dual', sceneId: '前厅', sceneName: '前厅', openClues: [] },
+      },
+      {
+        preparedScript: dualScript,
+        clueEvidence: { disclosable: ['停水通知：今晚八点停水。', '值班表：周三由甲值班。', '开放通知：周末照常开放。'], withheld: [] },
+        characters: chars, activeCharacterId: 'a', allowedCharacterIds: new Set(['a']),
+        mutatorFactory: createCharacterMutatorFactory({ resolveSheet: (id) => (id ? chars[id] : null) }),
+        handlers: { onChunk: () => {}, onEnd: onWrongClue, onError: () => {} },
+      },
+    )
+    expect(onWrongClue.mock.calls[0]![0].delivery?.receipt.entries.find((e) => e.toolCallId === 'g_wrong')?.accepted).toBe(false)
+    expect(onWrongClue.mock.calls[0]![0].worldDeltas.cluesAdded).toEqual([{ clueId: 'pub_water', description: '停水通知：今晚八点停水。' }])
+
+    const tiedRead = await seedProvider([
+      {
+        toolCalls: [
+          { id: 't_w', name: 'grant_clue', arguments: '{"clueId":"pub_water","description":"停水通知：今晚八点停水。"}' },
+          { id: 't_r', name: 'grant_clue', arguments: '{"clueId":"pub_roster","description":"值班表：周三由甲值班。"}' },
+        ],
+      },
+      { content: '规划结束' },
+      { content: '停水通知写明今晚八点停水，值班表写明周三由甲值班。' },
+    ])
+    const onTied = vi.fn<KpTurnHandlers['onEnd']>()
+    await runKpTurn(
+      tiedRead.userId,
+      {
+        messages: [{ role: 'system', content: '你是守密人。' }, { role: 'user', content: '我读一下前厅的停水通知和值班表。' }],
+        storyContext: { scriptId: 'dual', sceneId: '前厅', sceneName: '前厅', openClues: [] },
+      },
+      {
+        preparedScript: dualScript,
+        clueEvidence: { disclosable: ['停水通知：今晚八点停水。', '值班表：周三由甲值班。', '开放通知：周末照常开放。'], withheld: [] },
+        characters: chars, activeCharacterId: 'a', allowedCharacterIds: new Set(['a']),
+        mutatorFactory: createCharacterMutatorFactory({ resolveSheet: (id) => (id ? chars[id] : null) }),
+        handlers: { onChunk: () => {}, onEnd: onTied, onError: () => {} },
+      },
+    )
+    const tiedIds = onTied.mock.calls[0]![0].delivery?.obligations
+      .filter((o): o is Extract<RuleObligation, { kind: 'grant_public_clue' }> => o.kind === 'grant_public_clue' && o.status === 'satisfied')
+      .map((o) => o.target.clueId)
+      .sort()
+    expect(tiedIds).toEqual(['pub_roster', 'pub_water'])
+    expect(onTied.mock.calls[0]![0].delivery?.obligations.some((o) => o.kind === 'grant_public_clue' && o.target.clueId === 'pub_open')).toBe(false)
+  })
+
+  it('supersedes a failed First Aid obligation on push, blocks unrelated guess confirmations, and scrubs bare tool names', async () => {
+    const pushRun = await seedProvider([
+      { toolCalls: [{ id: 'p_fail', name: 'skill_check', arguments: '{"skillName":"急救","skillValue":65,"difficulty":"regular","characterId":"healer"}' }] },
+      { toolCalls: [{ id: 'p_push', name: 'skill_check', arguments: '{"skillName":"急救","skillValue":65,"difficulty":"regular","isPush":true,"characterId":"healer"}' }] },
+      { toolCalls: [{ id: 'p_fa', name: 'first_aid', arguments: '{"characterId":"patient","success":true}' }] },
+      { content: '规划结束' },
+      { content: '孤注一掷的急救稳住了邓蕙的伤势。' },
+    ])
+    let rollSeq = 0
+    const dice = vi.spyOn(Math, 'random').mockImplementation(() => (new Error().stack?.includes('rollD') ? (rollSeq++ === 0 ? 0.9 : 0.2) : 0.5))
+    const chars: Record<string, COCCharacterSheet> = {
+      healer: makeSheet('文霁'),
+      patient: makeSheet('邓蕙', { derived: { hp: 0, hpMax: 12, mp: 8, mpMax: 12, san: 60, sanMax: 99 }, hasMajorWound: true, isDying: true }),
+    }
+    const onPush = vi.fn<KpTurnHandlers['onEnd']>()
+    await runKpTurn(
+      pushRun.userId,
+      { messages: [{ role: 'system', content: '你是守密人。' }, { role: 'user', content: '【文霁】我对邓蕙做急救检定。' }] },
+      {
+        characters: chars, activeCharacterId: 'healer', allowedCharacterIds: new Set(['healer', 'patient']),
+        mutatorFactory: createCharacterMutatorFactory({ resolveSheet: (id) => (id ? chars[id] : null) }),
+        handlers: { onChunk: () => {}, onEnd: onPush, onError: () => {} },
+      },
+    )
+    dice.mockRestore()
+    expect(chars.patient!.derived.hp).toBe(1)
+    const pushObls = onPush.mock.calls[0]![0].delivery?.obligations ?? []
+    expect(pushObls.find((o) => o.prerequisite.kind === 'skill_check_receipt' && o.prerequisite.toolCallId === 'p_fail')?.status).toBe('cancelled')
+    expect(pushObls.find((o) => o.prerequisite.kind === 'skill_check_receipt' && o.prerequisite.toolCallId === 'p_push')?.status).toBe('satisfied')
+
+    const guessContract = buildTurnActionContract({
+      turnId: 't_guess_clue', userText: '我猜凶手是管家。', characters: null, activeCharacterId: null,
+    })
+    const guessCheck = validateNarrativeDraft('你猜得没错，凶手就是管家。', {
+      contract: guessContract,
+      receipt: {
+        schemaVersion: TURN_OUTCOME_RECEIPT_VERSION,
+        contractVersion: TURN_ACTION_CONTRACT_VERSION,
+        turnId: 't_guess_clue', actorIds: [], activeCharacterId: null,
+        beforeStateHash: 'a', afterStateHash: 'a',
+        entries: [{
+          seq: 1, toolCallId: 'rej_fa', toolName: 'first_aid', characterId: null,
+          rawArguments: '{}', accepted: false, rejectReason: 'blocked', resultSummary: 'error: blocked', stateChanged: false,
+        }],
+        successfulChecks: [],
+        worldDeltas: { cluesAdded: [{ description: '公告：周三闭馆检修。' }] },
+        actionContract: guessContract,
+      },
+      authorizedDisclosable: ['公告：周三闭馆检修。'],
+      restrictedTexts: [],
+      knownSceneNames: [],
+      currentScene: '前厅',
+      priorContextTexts: [],
+      characters: null,
+    })
+    expect(guessCheck.accepted).toBe(false)
+    expect(guessCheck.violations.some((v) => v.code === 'ungrounded_fact')).toBe(true)
+
+    const bareToolCheck = validateNarrativeDraft('工具 first_aid 未执行，状态没有变化。', {
+      contract: guessContract,
+      receipt: {
+        schemaVersion: TURN_OUTCOME_RECEIPT_VERSION,
+        contractVersion: TURN_ACTION_CONTRACT_VERSION,
+        turnId: 't_guess_clue', actorIds: [], activeCharacterId: null,
+        beforeStateHash: 'a', afterStateHash: 'a', entries: [], successfulChecks: [],
+        worldDeltas: { cluesAdded: [] }, actionContract: guessContract,
+      },
+      authorizedDisclosable: [],
+      restrictedTexts: [],
+      knownSceneNames: [],
+      currentScene: '前厅',
+      priorContextTexts: [],
+      characters: null,
+    })
+    expect(bareToolCheck.accepted).toBe(false)
+    expect(bareToolCheck.violations.some((v) => v.code === 'internal_leak')).toBe(true)
+
+    // Ensure rejected tool names are never echoed into the narrative prompt.
+    const rejRun = await seedProvider([
+      { toolCalls: [{ id: 'rej_bad', name: 'first_aid', arguments: '{"characterId":"outsider","success":true}' }] },
+      { content: '规划结束' },
+      { content: '未执行该操作，当前状态没有变化。' },
+    ])
+    await runKpTurn(
+      rejRun.userId,
+      { messages: [{ role: 'system', content: '你是守密人。' }, { role: 'user', content: '我急救他。' }] },
+      {
+        characters: { healer: makeSheet('文霁') }, activeCharacterId: 'healer', allowedCharacterIds: new Set(['healer']),
+        mutatorFactory: createCharacterMutatorFactory({ resolveSheet: () => makeSheet('文霁') }),
+        handlers: { onChunk: () => {}, onEnd: () => {}, onError: () => {} },
+      },
+    )
+    expect(JSON.stringify(rejRun.requests.at(-1)!.messages)).not.toContain('first_aid')
   })
 })
