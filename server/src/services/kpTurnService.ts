@@ -512,8 +512,8 @@ export async function runKpTurn(
         pendingWorldDelta = { ...(pendingWorldDelta ?? {}), clueAdded: { description, clueId } }
         if (description) {
           disclosableTexts.add(description)
-          const norm = evidenceText(description)
-          if (norm) disclosable.add(norm)
+          const trimmed = description.trim()
+          if (trimmed) disclosable.add(trimmed)
         }
         if (clueId && !obtainedClueIds.includes(clueId)) {
           obtainedClueIds.push(clueId)

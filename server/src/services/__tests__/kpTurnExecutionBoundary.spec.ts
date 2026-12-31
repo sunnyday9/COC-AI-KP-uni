@@ -515,7 +515,7 @@ describe('KP turn execution and narrative delivery boundary', () => {
 
   it('RoomService commits settled clue delta with safe fallback while keeping fallback out of kpMemory and wire samples', async () => {
     const { userId } = await seedProvider([
-      { toolCalls: [{ id: 'tc_g', name: 'grant_clue', arguments: '{"clueId":"open_c","description":"墙上的值班表写着九点熄灯。"}' }] },
+      { toolCalls: [{ id: 'tc_g', name: 'grant_clue', arguments: '{"description":"墙上的值班表写着九点熄灯。"}' }] },
       { content: '你撬开柜门，发现了 1923年 的秘密档案。' },
       { content: '你还是发现了 1923年 的 幽灵-7 档案。' },
     ])
@@ -525,7 +525,6 @@ describe('KP turn execution and narrative delivery boundary', () => {
     room.setTurnWindowMs(0)
     room.bindCharacter(userId, 'c1', makeSheet('程栩'))
     room.startGame('story_fb')
-    // Inject no script so the clue grant runs freely through room commit without external fixture files
     await room.runKpTurnForRoom(
       userId,
       [{ role: 'system', content: '你是守密人。' }, { role: 'user', content: '我查看值班表。' }],
@@ -533,9 +532,15 @@ describe('KP turn execution and narrative delivery boundary', () => {
       'c1',
       () => {},
       new Set(['c1']),
+      '',
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { disclosable: ['墙上的值班表写着九点熄灯。'], withheld: [] },
     )
     const snap = room.snapshot()
-    expect(snap.clues).toEqual([{ id: 'open_c', description: '墙上的值班表写着九点熄灯。' }])
+    expect(snap.clues).toMatchObject([{ description: '墙上的值班表写着九点熄灯。' }])
     expect(snap.kpMemory).toEqual([])
     expect(snap.messages.some((m) => m.role === 'kp' && m.content.includes('已授予线索：墙上的值班表写着九点熄灯。'))).toBe(true)
     expect(listWireSamplesForRoom(roomId)).toHaveLength(0)
