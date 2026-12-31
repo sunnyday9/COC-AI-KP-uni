@@ -28,6 +28,13 @@ export interface ScriptClue {
   description: string
   obtainCondition?: string
   requiredClues?: string[]
+  public?: boolean
+}
+
+const HIDDEN_CLUE_MARKER = /未(?:获(?:得)?|公开)(?:的)?线索|尚未获得|仅限(?:守[秘密]人|kp)|守[秘密]人专用|不(?:得|可)向玩家(?:揭示|透露)|剧透警告/i
+
+export function hasHiddenClueMarker(content: string): boolean {
+  return HIDDEN_CLUE_MARKER.test(String(content ?? '').replace(/\s+/g, '').toLowerCase())
 }
 
 export interface ScriptScene {
@@ -91,6 +98,7 @@ export function parseScriptContent(content: string): ScriptContext | null {
         description: typeof cl.description === 'string' ? cl.description : cl.id,
         obtainCondition: typeof cl.obtainCondition === 'string' ? cl.obtainCondition : undefined,
         requiredClues: Array.isArray(cl.requiredClues) ? cl.requiredClues.filter((x): x is string => typeof x === 'string') : undefined,
+        ...(typeof cl.public === 'boolean' ? { public: cl.public } : {}),
       })
     }
   }
@@ -261,6 +269,19 @@ export function clueUnlocked(
   if (prerequisites.unlocked === false) return prerequisites
   const passed = successfulChecks && [...successfulChecks].some(skill => checkSkillId(skill) === requiredSkill)
   return passed ? { unlocked: true, missing: [] } : { unlocked: false, missing: [], reason: 'missing-check' }
+}
+
+/** True only for directly readable current-scene public clues whose conditions pass and that have not been obtained yet. */
+export function isDirectlyReadablePublicClue(
+  clue: ScriptClue,
+  obtainedClueIds: readonly string[],
+  ctx: Pick<ScriptContext, 'clues'>,
+  successfulChecks?: ReadonlySet<string>,
+): boolean {
+  if (clue.public !== true) return false
+  if (obtainedClueIds.includes(clue.id)) return false
+  if (hasHiddenClueMarker(clue.description)) return false
+  return clueUnlocked(clue, [...obtainedClueIds], ctx, successfulChecks).unlocked !== false
 }
 
 /** Clues available in a scene that the player has not obtained and whose prerequisites are met. */

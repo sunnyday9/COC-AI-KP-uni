@@ -23,8 +23,7 @@ import type { COCCharacterSheet } from '../../../shared/types/character.js'
 import type { Message } from '../../../shared/types/game.js'
 import { logger } from '../utils/logging.js'
 import { errorMessage } from '../utils/errors.js'
-import { recordKpWireSample, type KpWireSampleIteration, type KpWireSamplingMeta } from './wireSampleService.js'
-import { normalizeEvidenceText } from '../rag/evidencePolicy.js'
+import { recordKpWireSample, recordNarrativeFallback, type KpWireSampleIteration, type KpWireSamplingMeta } from './wireSampleService.js'
 import {
   buildTurnActionContract,
   formatActionContractPrompt,
@@ -35,13 +34,21 @@ import {
   type TurnOutcomeReceipt,
 } from '../agent/turnContract.js'
 import {
+  buildNarrativeMessages,
   buildNarrativeRevisionMessages,
   buildSafeFallbackNarrative,
-  sanitizeSystemForNarrative,
   validateNarrativeDraft,
   type NarrativeView,
   type NarrativeViolation,
 } from '../agent/narrativeGate.js'
+import {
+  deriveRuleObligations,
+  finalizeUnsettledObligations,
+  isFirstAidSkillName,
+  reconcileObligationsWithReceipts,
+  type RuleObligation,
+} from '../agent/ruleObligations.js'
+import { parseObjectArgs } from '../agent/kpToolHistory.js'
 import type { StoryLookupHandler, TurnClueEvidence } from './turnKnowledge.js'
 import { injectCharacterRoster } from './kpPromptService.js'
 // 工具循环上限 + 结果回填/工具调用 wire 形态单源：离线 distill replay 直引同一实现（票 #75/#83）
@@ -90,6 +97,9 @@ export interface KpTurnDeliveryMeta {
   violations: readonly NarrativeViolation[]
   contract: TurnActionContract
   receipt: TurnOutcomeReceipt
+  obligations: readonly RuleObligation[]
+  fallbackUsed: boolean
+  fallbackCount: number
 }
 
 export interface KpTurnHandlers {
@@ -491,14 +501,93 @@ export async function runKpTurn(
     }
   }
   refreshGraphStoryContext()
-  const evidenceText = normalizeEvidenceText
   const disclosableTexts = new Set(turn.clueEvidence?.disclosable.filter(Boolean) ?? [])
   const disclosable = new Set(turn.clueEvidence?.disclosable.map((text) => text.trim()).filter(Boolean))
   const withheldTexts = new Set(turn.clueEvidence?.withheld.filter(Boolean) ?? [])
-  const withheld = new Set(turn.clueEvidence?.withheld.map(evidenceText).filter(Boolean))
+  const grantedDescriptionsThisTurn = new Set<string>()
+  const rolledFirstAidActors = new Set<string>()
+  let latestFirstAidCheck: { actorId: string | null; success: boolean; toolCallId: string } | null = null
+  let turnObligations: RuleObligation[] = []
+  let retryExhaustedObligations = false
   const generateId = (): string => `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
   let pendingWorldDelta: ReceiptWorldDelta | undefined
   let lastResolvedCharacterId: string | null = null
+  const refreshObligationsFromHistory = (graphObligations?: readonly RuleObligation[]) => {
+    const derived = deriveRuleObligations({
+      messages: msgs,
+      contract: actionContract,
+      scriptContext,
+      scriptId: scriptId || undefined,
+      currentSceneName,
+      obtainedClueIds,
+      successfulChecks,
+      characters: turn.characters,
+      allowedCharacterIds: turn.allowedCharacterIds,
+      activeCharacterId: turn.activeCharacterId,
+    })
+    const merged = new Map<string, RuleObligation>()
+    for (const obl of turnObligations) merged.set(obl.idempotencyKey, obl)
+    for (const obl of graphObligations ?? []) merged.set(obl.idempotencyKey, obl)
+    for (const obl of derived) {
+      const prior = merged.get(obl.idempotencyKey)
+      if (prior && (prior.status === 'satisfied' || prior.status === 'unsettled')) continue
+      merged.set(obl.idempotencyKey, obl)
+    }
+    turnObligations = reconcileObligationsWithReceipts([...merged.values()], receiptBuilder.getEntries())
+  }
+  const checkRuleGuard = (tc: KpToolCall): string | null => {
+    const args = parseObjectArgs(tc.arguments) ?? {}
+    if (tc.name === 'grant_clue') {
+      const requestedId = typeof args.clueId === 'string' ? args.clueId.trim() : ''
+      const description = typeof args.description === 'string' ? args.description.trim() : ''
+      if (requestedId && obtainedClueIds.includes(requestedId)) {
+        return `duplicate clue grant: clue "${requestedId}" has already been obtained`
+      }
+      if (description && grantedDescriptionsThisTurn.has(description)) {
+        return 'duplicate clue grant: this clue was already granted during this turn'
+      }
+    }
+    if (tc.name === 'skill_check' && isFirstAidSkillName(args.skillName) && args.isPush !== true) {
+      try {
+        const { characterId } = resolveToolCharacter(turn, tc.name, args)
+        if (characterId && rolledFirstAidActors.has(characterId)) {
+          return 'First Aid check already rolled this turn; settle first_aid instead of re-rolling'
+        }
+      } catch {
+        // Invalid character errors are handled by resolveToolCharacter in processToolCalls.
+      }
+    }
+    if (tc.name === 'first_aid') {
+      let resolvedId: string | null = null
+      try {
+        resolvedId = resolveToolCharacter(turn, tc.name, args).characterId
+      } catch {
+        return null
+      }
+      if (!resolvedId) return null
+      const matching = turnObligations.filter(
+        (obl): obl is Extract<RuleObligation, { kind: 'settle_first_aid' }> =>
+          obl.kind === 'settle_first_aid'
+          && obl.target.kind === 'character'
+          && obl.target.characterId === resolvedId,
+      )
+      const latest = matching.at(-1)
+      const requestedSuccess = args.success !== false
+      if (!latest) {
+        if (latestFirstAidCheck && requestedSuccess !== latestFirstAidCheck.success) {
+          return `first_aid success (${String(requestedSuccess)}) must match the settled skill_check result (${String(latestFirstAidCheck.success)})`
+        }
+        return null
+      }
+      if (latest.status === 'satisfied') {
+        return 'first_aid has already been settled for this check; do not apply it twice'
+      }
+      if (requestedSuccess !== latest.expectedSuccess) {
+        return `first_aid success (${String(requestedSuccess)}) must match the settled skill_check result (${String(latest.expectedSuccess)})`
+      }
+    }
+    return null
+  }
   const contextForTool = (name: string, args: Record<string, unknown>) => {
     const { characterId, characterSheet } = resolveToolCharacter(turn, name, args)
     lastResolvedCharacterId = characterId
@@ -513,7 +602,10 @@ export async function runKpTurn(
         if (description) {
           disclosableTexts.add(description)
           const trimmed = description.trim()
-          if (trimmed) disclosable.add(trimmed)
+          if (trimmed) {
+            disclosable.add(trimmed)
+            grantedDescriptionsThisTurn.add(trimmed)
+          }
         }
         if (clueId && !obtainedClueIds.includes(clueId)) {
           obtainedClueIds.push(clueId)
@@ -586,6 +678,13 @@ export async function runKpTurn(
           const sheet = turn.characters?.[id]
           return sheet && { sanAfter: sheet.derived.san, dailySanLoss: sheet.dailySanLoss ?? 0, intValue: sheet.attributes.int }
         },
+        {
+          actionContract,
+          characters: turn.characters,
+          activeCharacterId: turn.activeCharacterId,
+          allowedCharacterIds: turn.allowedCharacterIds,
+          speakerCharacterIds: turn.speakerCharacterIds,
+        },
       )
     } catch (err) {
       if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
@@ -609,6 +708,10 @@ export async function runKpTurn(
     turn.execution?.signal.throwIfAborted()
     if (providerPause) throw providerPause
     const iterFinal = r?.content || ''
+    refreshObligationsFromHistory(r?.obligations)
+    if ((r?.obligations ?? []).some((obl) => obl.status === 'unsettled' && obl.reason === 'retry_exhausted')) {
+      retryExhaustedObligations = true
+    }
     const toolCalls = ((r?.toolCalls ?? []) as KpToolCall[]).filter(
       (call) => !hasStructuredTerminalMetadata || call.name !== 'end_game',
     )
@@ -624,13 +727,8 @@ export async function runKpTurn(
       const otherCalls = toolCalls.filter((call) => call.name !== 'end_game')
       toolCalls.splice(0, toolCalls.length, ...otherCalls, endGameCall)
     }
-    // Structured stories are gated by their dossier endings and a matched
-    // completed signal. Stories without that metadata retain the legacy
-    // model-selected end_game behavior. A matched structured ending is
-    // synthesized above without waiting for another model decision.
+    // Rule planning stops here; player-visible prose is generated separately by a tool-free narrative call.
     if (toolCalls.length === 0) {
-      // Only a terminal no-tool iteration provides the final narrative candidate.
-      draftNarrative = iterFinal
       break
     }
 
@@ -656,8 +754,6 @@ export async function runKpTurn(
           }
           for (const text of res.withheldEvidence ?? []) {
             withheldTexts.add(text)
-            const fact = evidenceText(text)
-            if (fact) withheld.add(fact)
           }
           receiptBuilder.record({
             toolCallId: tc.id,
@@ -684,6 +780,28 @@ export async function runKpTurn(
         }
         continue
       }
+      const guardError = checkRuleGuard(tc)
+      if (guardError) {
+        const msg = `error: ${guardError}`
+        turn.handlers.onToolExecuted?.({
+          name: tc.name,
+          args: parseObjectArgs(tc.arguments) ?? {},
+          resultSummary: msg.slice(0, 300),
+          success: false,
+          durationMs: 0,
+        })
+        receiptBuilder.record({
+          toolCallId: tc.id,
+          toolName: tc.name,
+          characterId: lastResolvedCharacterId,
+          rawArguments: tc.arguments,
+          content: msg,
+          previousStateHash: prevHash,
+          nextStateHash: prevHash,
+        })
+        results.push({ role: 'tool', tool_call_id: tc.id, content: msg })
+        continue
+      }
       const { toolResults: tr, displayMessages: dm } = processToolCalls([tc], contextForTool, {
         onToolExecuted: turn.handlers.onToolExecuted,
       })
@@ -693,6 +811,10 @@ export async function runKpTurn(
           const result = JSON.parse(content) as { success?: unknown; skillName?: unknown }
           if (result.success === true && typeof result.skillName === 'string' && result.skillName) {
             successfulChecks.add(result.skillName)
+          }
+          if (typeof result.skillName === 'string' && isFirstAidSkillName(result.skillName) && typeof result.success === 'boolean' && lastResolvedCharacterId) {
+            rolledFirstAidActors.add(lastResolvedCharacterId)
+            latestFirstAidCheck = { actorId: lastResolvedCharacterId, success: result.success, toolCallId: tc.id }
           }
         } catch {
           // Malformed check output never unlocks conditional clues.
@@ -708,6 +830,7 @@ export async function runKpTurn(
         nextStateHash: hashTurnState(currentStateSnapshot()),
         worldDelta: pendingWorldDelta,
       })
+      turnObligations = reconcileObligationsWithReceipts(turnObligations, receiptBuilder.getEntries())
       results.push(...tr)
       iterDisplay.push(...dm)
     }
@@ -749,9 +872,9 @@ export async function runKpTurn(
     // Invalid end_game arguments (for example, a missing summary) produce an
     // error tool result without an ending delta; let the model recover once.
     if (endsTurn && worldDeltas.ending) {
-      draftNarrative = iterFinal
       break
     }
+    refreshObligationsFromHistory()
   }
 
   if (graphFailed) {
@@ -759,7 +882,12 @@ export async function runKpTurn(
     return
   }
 
-  const receipt = receiptBuilder.build(currentStateSnapshot(), successfulChecks, worldDeltas)
+  refreshObligationsFromHistory()
+  const finalObligations = finalizeUnsettledObligations(
+    reconcileObligationsWithReceipts(turnObligations, receiptBuilder.getEntries()),
+    retryExhaustedObligations ? 'retry_exhausted' : 'missing_rule_call',
+  )
+  const receipt = receiptBuilder.build(currentStateSnapshot(), successfulChecks, worldDeltas, finalObligations)
   const restrictedList = [...withheldTexts]
   if (scriptContext) {
     const obtainedSet = new Set(obtainedClueIds)
@@ -773,39 +901,66 @@ export async function runKpTurn(
     if (item.status === 'kp_only' || item.status === 'future') restrictedList.push(item.text)
   }
   const authorizedList = [...disclosableTexts]
-  const priorContextTexts = messages
-    .filter((m) => m.role === 'user' || m.role === 'assistant')
-    .map((m) => m.content)
-  for (const m of messages) {
-    if (m.role === 'system') {
-      priorContextTexts.push(sanitizeSystemForNarrative(m.content, restrictedList, authorizedList))
-    }
-  }
   const narrativeView: NarrativeView = {
     contract: receipt.actionContract,
     receipt,
+    obligations: finalObligations,
     authorizedDisclosable: authorizedList,
     restrictedTexts: restrictedList,
     retrievalStatus: turn.clueEvidence?.retrievalStatus,
     knownSceneNames: scriptContext?.scenes.map((scene) => scene.name) ?? [],
     currentScene: currentSceneName ?? null,
-    priorContextTexts,
+    // Do not feed raw conversation history or system prose into grounding.
+    priorContextTexts: [],
     characters: turn.characters,
   }
 
   let deliveryStage: NarrativeDeliveryStage = 'first_draft'
-  let attempts = draftNarrative.trim() ? 1 : 0
-  let finalContent = draftNarrative.trim()
-  let validation = validateNarrativeDraft(finalContent, narrativeView)
-  let violations = validation.violations
+  let attempts = 0
+  let finalContent = ''
+  let violations: NarrativeViolation[] = []
+  let fallbackReason = ''
 
-  if (!validation.accepted) {
+  if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
+    recoverForOwnerChange()
+    return
+  }
+  attempts = 1
+  let firstValidation: ReturnType<typeof validateNarrativeDraft> | null = null
+  try {
+    draftNarrative = await invokeNarrativeBase(buildNarrativeMessages(narrativeView))
     if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
       recoverForOwnerChange()
       return
     }
-    const revisionMessages = buildNarrativeRevisionMessages(narrativeView, validation.violations)
-    attempts += 1
+    turn.execution?.signal.throwIfAborted()
+    firstValidation = validateNarrativeDraft(draftNarrative, narrativeView)
+    if (firstValidation.accepted) {
+      finalContent = draftNarrative.trim()
+      deliveryStage = 'first_draft'
+      violations = []
+    } else {
+      violations = firstValidation.violations
+    }
+  } catch (err) {
+    if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
+      recoverForOwnerChange()
+      return
+    }
+    turn.execution?.signal.throwIfAborted()
+    if (err instanceof KeeperPressureError) throw err
+    finalContent = buildSafeFallbackNarrative(narrativeView)
+    deliveryStage = 'fallback'
+    fallbackReason = 'first_narrative_error'
+  }
+
+  if (deliveryStage !== 'fallback' && firstValidation && !firstValidation.accepted) {
+    if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
+      recoverForOwnerChange()
+      return
+    }
+    const revisionMessages = buildNarrativeRevisionMessages(narrativeView, firstValidation.violations)
+    attempts = 2
     try {
       const revised = await invokeNarrativeBase(revisionMessages)
       if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
@@ -822,6 +977,7 @@ export async function runKpTurn(
         finalContent = buildSafeFallbackNarrative(narrativeView)
         deliveryStage = 'fallback'
         violations = revisedCheck.violations
+        fallbackReason = 'revision_rejected'
       }
     } catch (err) {
       if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
@@ -832,14 +988,25 @@ export async function runKpTurn(
       if (err instanceof KeeperPressureError) throw err
       finalContent = buildSafeFallbackNarrative(narrativeView)
       deliveryStage = 'fallback'
+      fallbackReason = 'revision_error'
     }
   }
 
   if (finalContent) turn.handlers.onChunk(finalContent)
 
-  // wire 采样收口（T1）：只收已验收的模型首稿/修正稿；fallback 兜底文本不进 SFT 语料。
-  // recordKpWireSample 内部处理开关/MOCK_AI gate，且绝不抛错（采样不影响回合）。
-  if (turn.sampling && (deliveryStage === 'first_draft' || deliveryStage === 'revised')) {
+  let fallbackCount = 0
+  if (deliveryStage === 'fallback') {
+    const counts = recordNarrativeFallback({
+      roomId: turn.sampling?.roomId ?? '__direct__',
+      ownerId: userId,
+      storyId: turn.sampling?.storyId ?? (scriptId || null),
+      reason: fallbackReason || 'validation_failed',
+      violations: violations.map((v) => v.code),
+    })
+    fallbackCount = counts.roomCount
+  } else if (turn.sampling) {
+    // wire 采样收口（T1）：只收已验收的模型首稿/修正稿；fallback 兜底文本不进 SFT 语料。
+    // recordKpWireSample 内部处理开关/MOCK_AI gate，且绝不抛错（采样不影响回合）。
     recordKpWireSample({
       roomId: turn.sampling.roomId,
       ownerId: userId,
@@ -856,6 +1023,9 @@ export async function runKpTurn(
     violations,
     contract: receipt.actionContract,
     receipt,
+    obligations: finalObligations,
+    fallbackUsed: deliveryStage === 'fallback',
+    fallbackCount,
   }
   turn.handlers.onEnd({
     content: finalContent,

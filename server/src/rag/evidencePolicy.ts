@@ -11,6 +11,7 @@ import { SCENE_REGION_LEAD, normalizeText } from './dossier/regions.js'
 import type { CoverageGaps } from './dossier/coverageGaps.js'
 import { findScene } from './dossier/sceneLookup.js'
 import type { StoryDossier } from './dossier/schema.js'
+import { hasHiddenClueMarker } from '../agent/scriptContext.js'
 
 export type EvidenceMode = 'supplement' | 'plain'
 export type EvidenceSlot = 'in' | 'none' | 'future'
@@ -224,8 +225,6 @@ export function prepareAuthorization(ctx: Pick<EvidencePolicyContext, 'dossier' 
   return { known: known.filter(Boolean), publicFacts, local, other, secrets }
 }
 
-const HIDDEN_MARKER = /未(?:获(?:得)?|公开)(?:的)?线索|尚未获得|仅限(?:守[秘密]人|kp)|守[秘密]人专用|不(?:得|可)向玩家(?:揭示|透露)|剧透警告/i
-
 export const UNREVIEWED_EVIDENCE_LABEL = '（仅限 KP 参考，可见性未经确认，不得向玩家披露）'
 
 /** Keep the scene narrative separate from the KP's conditional clues. */
@@ -275,8 +274,7 @@ const HIDDEN_VISIBILITY = new Set([
 ])
 
 function hasHiddenMarker(content: string): boolean {
-  const normalized = normalizeText(content).toLowerCase()
-  return HIDDEN_MARKER.test(normalized)
+  return hasHiddenClueMarker(content)
 }
 
 const EXCLUDED_VISIBILITY = new Set(['future_truth', 'future-truth', 'future', 'wrong_scene', 'wrong-scene'])

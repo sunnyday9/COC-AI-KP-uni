@@ -103,6 +103,33 @@ function isClassifierCall(messages: ChatMessage[]): boolean {
   )
 }
 
+function isNarrativeOnlyCall(messages: ChatMessage[]): boolean {
+  return (
+    messages.length > 0 &&
+    messages[0]?.role === 'system' &&
+    typeof messages[0].content === 'string' &&
+    messages[0].content.includes('### 已结算规则结果（唯一事实依据）')
+  )
+}
+
+function mockNarrativeReply(messages: ChatMessage[]): { content: string } {
+  const sys = String(messages[0]?.content ?? '')
+  const receiptIdx = sys.indexOf('### 已结算规则结果（唯一事实依据）')
+  const rest = receiptIdx >= 0 ? sys.slice(receiptIdx) : ''
+  const lines = rest.split(/\r?\n/)
+  const collected: string[] = []
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i]!.trim()
+    if (line.startsWith('### ')) break
+    if (line.startsWith('- ')) collected.push(line.slice(2))
+  }
+  if (collected.length > 0) {
+    const text = collected.join(' ').replace(/已授予线索：/g, '线索已记录：')
+    return { content: `${text}请说明你下一步的行动。` }
+  }
+  return { content: '当前仅能确认已知状态，请说明你下一步的行动。' }
+}
+
 function isForceToolCall(messages: ChatMessage[]): boolean {
   const last = messages[messages.length - 1]
   return (
@@ -226,6 +253,9 @@ export function mockChatForAgent(
   }
   if (isForceToolCall(messages)) {
     return mockForceTools(messages)
+  }
+  if (isNarrativeOnlyCall(messages)) {
+    return mockNarrativeReply(messages)
   }
 
   const last = messages[messages.length - 1]

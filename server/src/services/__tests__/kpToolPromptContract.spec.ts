@@ -102,6 +102,7 @@ it.each([
 ])('routes a single investigator through the $difficulty check with or without the explicit ID', async ({ threshold, ...args }) => {
   const resolve = (characterId: string | undefined) => play('我要做检定。', { actor: character() }, [
     [toolCall('check', 'skill_check', characterId ? { ...args, characterId } : args)],
+    '规划结束。',
     '检定完成。',
   ])
   const explicit = await resolve('actor')
@@ -121,6 +122,7 @@ it('applies the same SAN loss with an omitted or explicit solo actor', async () 
   const args = { currentSan: 60, successLoss: '1', failureLoss: '5' }
   const resolve = (who: object) => play('我看到恐怖景象。', { actor: character() }, [
     [toolCall('san', 'san_check', { ...args, ...who })],
+    '规划结束。',
     '你稳住了心神。',
   ])
   for (const turn of [await resolve({}), await resolve({ characterId: 'actor' })]) {
@@ -133,6 +135,7 @@ it('applies the same SAN loss with an omitted or explicit solo actor', async () 
 it('permits an actor-only check with only one authorized actor in a larger roster', async () => {
   const { end, executed, requests } = await play('我要做检定。', { actor: character(), patient: character() }, [
     [toolCall('check', 'skill_check', { skillName: '技艺', skillValue: 60, difficulty: 'regular' })],
+    '规划结束。',
     '检定完成。',
   ], { allowedCharacterIds: new Set(['actor']) })
   expect(requests[0].messages[0].content).toMatch(/本轮授权 characterId: actor\n/)
@@ -146,6 +149,7 @@ it('rejects the display name and an unknown ID before rolling or touching a solo
       toolCall('display-name', 'skill_check', { skillName: '技艺', characterId: '文霁' }),
       toolCall('unknown-id', 'skill_check', { skillName: '技艺', characterId: 'unlisted' }),
     ],
+    '规划结束。',
     '请确认行动者。',
   ])
   expect(executed.map(event => event.success)).toEqual([false, false])
@@ -163,6 +167,7 @@ it('rejects ambiguous and unauthorized treatment targets before changing either 
       toolCall('display-name', 'medicine', { characterId: '文霁', success: true }),
       toolCall('unauthorized', 'medicine', { characterId: 'patient', success: true }),
     ],
+    '规划结束。',
     '请明确治疗对象。',
   ], { allowedCharacterIds: new Set(['actor']) })
   expect(executed.map(event => event.success)).toEqual([false, false, false])
@@ -184,6 +189,7 @@ it('keeps the healer and patient separate through a same-name, multi-check aid a
       toolCall('aid', 'first_aid', { characterId: 'patient', success: true }),
       toolCall('medicine', 'medicine', { characterId: 'patient', success: true }),
     ],
+    '规划结束。',
     '受助者已经稳定。',
   ])
   const system = requests[0].messages.find(message => message.role === 'system')!.content
@@ -222,7 +228,7 @@ it.each([
       droppedWrongStory: 0, droppedStale: 0, droppedDuplicate: 0, droppedUnauthorized: 0, droppedWrongScene: 0,
     },
   })
-  const { requests } = await play(text, { actor: character() }, ['现有信息不足以确认。'], {
+  const { requests } = await play(text, { actor: character() }, ['规划结束。', '现有信息不足以确认。'], {
     system: system.content,
     storyContext: { workflow },
     storyLookup: workflow === 'dossier' ? vi.fn(async () => ({ content: '' })) : undefined,
@@ -238,6 +244,7 @@ it.each([
 it.each(['rag', 'dossier'])('rejects an invented grant in %s without changing clues or scene', async workflow => {
   const { end, executed, cluesAdded } = await play('我检查房间。', { actor: character() }, [
     [toolCall('unfounded', 'grant_clue', { description: contaminatedClue })],
+    '规划结束。',
     '没有找到可以确认的新线索。',
   ], {
     storyContext: { workflow, sceneId: 'current' },
@@ -256,6 +263,7 @@ it('rejects an unverified clue ID even when its description comes from a verifie
       toolCall('invented-id', 'grant_clue', { description: contaminatedClue, clueId: 'invented' }),
       toolCall('wrong-id-type', 'grant_clue', { description: contaminatedClue, clueId: 0 }),
     ],
+    '规划结束。',
     '这条资料的来源还需要确认。',
   ], { clueEvidence: { disclosable: [contaminatedClue], withheld: [] } })
   expect(executed.map(event => event.success)).toEqual([false, false])
@@ -266,6 +274,7 @@ it('rejects an unverified clue ID even when its description comes from a verifie
 it('still grants the same wording when the turn has verified public evidence', async () => {
   const { requests, end, cluesAdded } = await play('我检查资料。', { actor: character() }, [
     [toolCall('public', 'grant_clue', { description: contaminatedClue })],
+    '规划结束。',
     contaminatedClue,
   ], {
     system: '可向玩家披露的原文：' + contaminatedClue,
@@ -283,6 +292,7 @@ it('filters out a provider tool call for a mundane action even when the clue tex
       toolCall('grant', 'grant_clue', { description: contaminatedClue }),
       toolCall('move', 'transition_scene', { sceneName: '另一个房间' }),
     ],
+    '已按你本轮的决定保持当前状态。',
   ], { clueEvidence: { disclosable: [contaminatedClue], withheld: [] } })
   expect(executed).toEqual([])
   expect(cluesAdded).toEqual([])

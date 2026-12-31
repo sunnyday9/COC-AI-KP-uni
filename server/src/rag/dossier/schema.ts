@@ -732,6 +732,7 @@ export function toScriptContext(d: StoryDossier): ScriptContext {
       description: c.description,
       obtainCondition: c.obtainCondition,
       requiredClues: c.requiredClues,
+      ...(typeof c.public === 'boolean' ? { public: c.public } : {}),
     })),
     npcs: d.npcs.map((n) => ({
       id: n.id,

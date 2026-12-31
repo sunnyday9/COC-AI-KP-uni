@@ -74,6 +74,9 @@ export function resolveStoryToolCall(
       return null
     }
 
+    if (obtainedClueIds.includes(clue.id)) {
+      return { error: `Story condition blocks duplicate clue grant: clue "${clue.description}" has already been obtained.` }
+    }
     const currentScene = currentSceneName ? findScene(ctx, currentSceneName) : null
     if (currentScene?.clueIds && !currentScene.clueIds.includes(clue.id)) {
       return { error: `Story condition blocks clue "${clue.description}": it is not listed in the current scene "${currentScene.name}". Keep it locked and explain the scene mismatch to the player.` }

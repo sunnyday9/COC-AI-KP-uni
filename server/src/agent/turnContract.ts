@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import type { COCCharacterSheet } from '../../../shared/types/character.js'
 import { resolvePlayerActionDetails, type ActionResolutionSource } from './kpIntent.js'
+import type { RuleObligation } from './ruleObligations.js'
 
 export const TURN_ACTION_CONTRACT_VERSION = 'kp-turn-action-contract/v1' as const
 export const TURN_OUTCOME_RECEIPT_VERSION = 'kp-turn-outcome-receipt/v1' as const
@@ -116,6 +117,7 @@ export interface TurnOutcomeReceipt {
   successfulChecks: readonly string[]
   worldDeltas: TurnWorldDeltas
   actionContract: TurnActionContract
+  obligations?: readonly RuleObligation[]
 }
 
 export interface TurnStateSnapshot {
@@ -384,6 +386,7 @@ export class TurnReceiptBuilder {
     finalState: TurnStateSnapshot,
     successfulChecks: ReadonlySet<string>,
     worldDeltas: TurnWorldDeltas,
+    obligations?: readonly RuleObligation[],
   ): TurnOutcomeReceipt {
     const updatedContract = updateContractWithReceipts(this.contract, this.entries)
     return {
@@ -402,6 +405,7 @@ export class TurnReceiptBuilder {
         ...(worldDeltas.ending !== undefined ? { ending: worldDeltas.ending } : {}),
       },
       actionContract: updatedContract,
+      ...(obligations !== undefined ? { obligations } : {}),
     }
   }
 }

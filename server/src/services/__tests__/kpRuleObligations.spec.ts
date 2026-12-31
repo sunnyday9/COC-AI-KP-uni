@@ -93,9 +93,11 @@ async function seedProvider(
     expect(new URL(req.url).origin).toBe(BASE_URL)
     const raw = await req.json() as Record<string, unknown>
     const messages = (raw.messages ?? []) as CapturedRequest['messages']
-    const isClassifier = messages[0]?.role === 'system'
-      && String(messages[0]?.content ?? '').includes('只回复一个英文意图关键词')
+    const sysText = String(messages[0]?.content ?? '')
+    const isClassifier = messages[0]?.role === 'system' && sysText.includes('只回复一个英文意图关键词')
     if (isClassifier) return providerResponse({ content: 'narrative' }, raw.stream === true)
+    const isBackgroundMemory = sysText.includes('记忆提取') || sysText.includes('长期摘要') || sysText.includes('摘要助手') || sysText.includes('跑团记忆') || sysText.includes('总结')
+    if (isBackgroundMemory) return providerResponse({ content: '[]' }, raw.stream === true)
     requests.push({
       messages,
       tools: Array.isArray(raw.tools) ? raw.tools : undefined,
@@ -175,6 +177,7 @@ describe('rule obligations and tool-free narrative separation', () => {
     const delivery = end.delivery as { obligations?: { kind: string; status: string }[] } | undefined
     expect(delivery?.obligations?.some((o) => o.kind === 'grant_public_clue' && o.status === 'satisfied')).toBe(true)
     expect(delivery?.obligations?.some((o) => o.kind === 'grant_public_clue' && o.status !== 'satisfied')).toBe(false)
+    expect(JSON.stringify(delivery?.obligations ?? [])).not.toContain('hidden_seal')
   })
 
   it('marks public clue obligation unsettled when retry exhausts and does not fake completion', async () => {
@@ -562,5 +565,43 @@ describe('rule obligations and tool-free narrative separation', () => {
       { disclosable: ['墙上的公告写明周三闭馆检修。'], withheld: ['夹层里藏着封存的旧印章。'] },
     )
     expect(restored.snapshot().clues).toEqual([{ id: 'pub_board', description: '墙上的公告写明周三闭馆检修。' }])
+  })
+
+  it('persists first_aid settlement across Room restart and rejects same-batch success mismatch', async () => {
+    const { userId, username } = await seedProvider([
+      {
+        toolCalls: [
+          { id: 'sb_chk', name: 'skill_check', arguments: '{"skillName":"急救","skillValue":65,"difficulty":"regular","characterId":"healer"}' },
+          { id: 'sb_lie', name: 'first_aid', arguments: '{"characterId":"patient","success":true}' },
+        ],
+      },
+      { toolCalls: [{ id: 'sb_ok', name: 'first_aid', arguments: '{"characterId":"patient","success":false}' }] },
+      { content: '规划结束' },
+      { content: '这次急救没能起到作用，邓蕙仍处于濒死状态。' },
+    ])
+    const dice = vi.spyOn(Math, 'random').mockReturnValue(0.9) // roll = 91 > 65
+    const roomId = `room_fa_restart_${Date.now()}`
+    await roomStorage.insertRoom(roomId, userId, `INV-FA-${userSeq}`, null)
+    const room = await getOrCreateRoom(roomId, userId, username)
+    room.bindCharacter(userId, 'healer', makeSheet('文霁'))
+    room.bindCharacter(userId, 'patient', makeSheet('邓蕙', { derived: { hp: 0, hpMax: 12, mp: 8, mpMax: 12, san: 60, sanMax: 99 }, hasMajorWound: true, isDying: true }))
+    room.startGame('pub_script')
+
+    await room.runKpTurnForRoom(
+      userId,
+      [{ role: 'system', content: '你是守密人。' }, { role: 'user', content: '【文霁】我对邓蕙做急救检定。' }],
+      null,
+      'healer',
+      () => {},
+      new Set(['healer', 'patient']),
+    )
+    dice.mockRestore()
+    await room.persistSnapshot()
+    room.dispose()
+    _clearRoomRegistryForTests()
+
+    const restored = await getOrCreateRoom(roomId, userId, username)
+    expect(restored.getCharacter('patient')?.derived.hp).toBe(0)
+    expect(restored.getCharacter('patient')?.isDying).toBe(true)
   })
 })

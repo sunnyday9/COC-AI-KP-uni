@@ -55,13 +55,15 @@ type GeminiRequest = { contents: { role: string; parts: Record<string, unknown>[
 const geminiSse = (...parts: Record<string, unknown>[]) => sse([{ candidates: [{ content: { parts } }] }])
 
 it('echoes each Gemini signature on its original call across two tool rounds', async () => {
-  const { requests, end, samples } = await play<GeminiRequest>('google_compatible', [
+  const { requests, end, samples } = await play<GeminiRequest & { tools?: unknown[] }>('google_compatible', [
     geminiSse({ functionCall: { name: 'roll_dice', args: { sides: 6 } }, thoughtSignature: 'fixture-signature-first' }),
     geminiSse({ functionCall: { name: 'roll_dice', args: { sides: 8 } }, thoughtSignature: 'fixture-signature-second' }),
-    geminiSse({ text: '雨声渐停。' }),
+    geminiSse({ text: '规划结束。' }),
+    Response.json({ candidates: [{ content: { parts: [{ text: '雨声渐停。' }] } }] }),
   ])
 
-  expect(requests).toHaveLength(3)
+  expect(requests).toHaveLength(4)
+  expect(requests[3].tools).toBeUndefined()
   for (const request of [requests[1], requests[2]]) {
     const calls = request.contents.flatMap(turn => turn.parts).filter(part => part.functionCall)
     expect(calls[0]).toMatchObject({ functionCall: { args: { sides: 6 } }, thoughtSignature: 'fixture-signature-first' })
@@ -80,7 +82,7 @@ type ChatRequest = {
 const chatSse = (...deltas: object[]) => sse(deltas.map(delta => ({ choices: [{ index: 0, delta }] })))
 
 it('preserves OpenAI Chat call IDs and names across blank SSE fragments', async () => {
-  const { requests, end } = await play<ChatRequest>('openai_chat', [
+  const { requests, end } = await play<ChatRequest & { tools?: unknown[] }>('openai_chat', [
     chatSse(
       { tool_calls: [
         { index: 0, id: 'call_given', function: { name: 'roll_dice', arguments: '{"sides":' } },
@@ -89,9 +91,11 @@ it('preserves OpenAI Chat call IDs and names across blank SSE fragments', async 
       { tool_calls: [{ index: 0, id: '', function: { name: '', arguments: '6}' } }] },
     ),
     chatSse({ tool_calls: [{ index: 0, function: { name: 'roll_dice', arguments: '{}' } }] }),
-    chatSse({ content: '风停了。' }),
+    chatSse({ content: '规划结束。' }),
+    Response.json({ choices: [{ index: 0, message: { role: 'assistant', content: '风停了。' } }] }),
   ])
-  expect(requests).toHaveLength(3)
+  expect(requests).toHaveLength(4)
+  expect(requests[3].tools).toBeUndefined()
   expect(end.content).toBe('风停了。')
   expect(end.toolCalls).toEqual([
     { id: 'call_given', name: 'roll_dice', arguments: '{"sides":6}' },
@@ -110,7 +114,7 @@ type AnthropicRequest = {
 const anthropicSse = (...events: object[]) => sse(events)
 
 it('pairs Anthropic tool blocks across two rounds when IDs are omitted and events interleave', async () => {
-  const { requests, end } = await play<AnthropicRequest>('anthropic_messages', [
+  const { requests, end } = await play<AnthropicRequest & { tools?: unknown[] }>('anthropic_messages', [
     anthropicSse(
       { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: '', name: 'roll_dice' } },
       { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: '', name: 'roll_dice' } },
@@ -125,10 +129,12 @@ it('pairs Anthropic tool blocks across two rounds when IDs are omitted and event
       { type: 'content_block_stop', index: 0 },
     ),
     anthropicSse(
-      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '钟声落定。' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '规划结束。' } },
     ),
+    Response.json({ content: [{ type: 'text', text: '钟声落定。' }] }),
   ])
-  expect(requests).toHaveLength(3)
+  expect(requests).toHaveLength(4)
+  expect(requests[3].tools).toBeUndefined()
   expect(end.content).toBe('钟声落定。')
   expect(end.toolCalls.map((call) => call.name)).toEqual(['roll_dice', 'roll_dice', 'roll_dice'])
   expect(end.toolCalls.map((call) => call.arguments)).toEqual(['{"sides":6}', '{"sides":8}', '{}'])
@@ -152,12 +158,14 @@ type ResponsesRequest = {
 }
 
 it('pairs Responses tool calls across two rounds when call IDs are missing', async () => {
-  const { requests, end } = await play<ResponsesRequest>('openai_responses', [
+  const { requests, end } = await play<ResponsesRequest & { tools?: unknown[] }>('openai_responses', [
     sse([{ type: 'response.output_item.done', item: { type: 'function_call', call_id: '', name: 'roll_dice', arguments: '{"sides":6}' } }]),
     sse([{ type: 'response.output_item.done', item: { type: 'function_call', call_id: '', name: 'roll_dice', arguments: '' } }]),
-    sse([{ type: 'response.output_text.delta', delta: '烛火摇曳。' }]),
+    sse([{ type: 'response.output_text.delta', delta: '规划结束。' }]),
+    Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: '烛火摇曳。' }] }] }),
   ])
-  expect(requests).toHaveLength(3)
+  expect(requests).toHaveLength(4)
+  expect(requests[3].tools).toBeUndefined()
   expect(end.content).toBe('烛火摇曳。')
   expect(end.toolCalls.map((call) => call.name)).toEqual(['roll_dice', 'roll_dice'])
   expect(end.toolCalls[1].arguments).toBe('{}')

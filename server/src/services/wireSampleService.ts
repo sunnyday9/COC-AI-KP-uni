@@ -120,3 +120,51 @@ export function listWireSamplesForRoom(roomId: string): KpWireSampleRow[] {
     .prepare(`SELECT * FROM kp_wire_samples WHERE room_id = ? ORDER BY turn_seq ASC`)
     .all(roomId) as unknown as KpWireSampleRow[]
 }
+
+export interface NarrativeFallbackInput {
+  roomId: string
+  ownerId: number
+  storyId: string | null
+  reason: string
+  violations: readonly string[]
+}
+
+let totalNarrativeFallbacks = 0
+const fallbacksByRoom = new Map<string, number>()
+
+/**
+ * Count a narrative delivery fallback separately from `kp_wire_samples`.
+ * Fallbacks must never be written to golden wire samples.
+ */
+export function recordNarrativeFallback(input: NarrativeFallbackInput): { roomCount: number; totalCount: number } {
+  totalNarrativeFallbacks += 1
+  const roomCount = (fallbacksByRoom.get(input.roomId) ?? 0) + 1
+  fallbacksByRoom.set(input.roomId, roomCount)
+  logger.warn('kp:narrative fallback delivered', {
+    roomId: input.roomId,
+    ownerId: input.ownerId,
+    storyId: input.storyId,
+    roomCount,
+    totalCount: totalNarrativeFallbacks,
+    reason: input.reason,
+    violations: input.violations,
+  })
+  return { roomCount, totalCount: totalNarrativeFallbacks }
+}
+
+export function getNarrativeFallbackStats(roomId?: string): {
+  total: number
+  roomCount: number
+  byRoom: Record<string, number>
+} {
+  return {
+    total: totalNarrativeFallbacks,
+    roomCount: roomId ? (fallbacksByRoom.get(roomId) ?? 0) : totalNarrativeFallbacks,
+    byRoom: Object.fromEntries(fallbacksByRoom.entries()),
+  }
+}
+
+export function _resetNarrativeFallbackStatsForTests(): void {
+  totalNarrativeFallbacks = 0
+  fallbacksByRoom.clear()
+}

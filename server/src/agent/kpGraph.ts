@@ -36,6 +36,16 @@ import {
 } from './scriptContext.js'
 import { detectEndgameIntent, resolvePlayerAction, type ActionResolutionSource, type PlayerActionResolution } from './kpIntent.js'
 import { combatFollowUps, pendingInsanity, type InsanityCheck, type ReadSanity, type ResolveTarget } from './kpToolHistory.js'
+import {
+  deriveRuleObligations,
+  doesToolCallSatisfyObligation,
+  finalizeUnsettledObligations,
+  formatObligationPrompt,
+  unsatisfiedPendingObligations,
+  type RuleObligation,
+} from './ruleObligations.js'
+import { buildTurnActionContract, type TurnActionContract } from './turnContract.js'
+import type { COCCharacterSheet } from '../../../shared/types/character.js'
 
 export { extractSanStateFromHistory, parseToolResultContent, shouldTriggerInsanity, type SanState } from './kpToolHistory.js'
 import { logger } from '../utils/logging.js'
@@ -71,9 +81,22 @@ export type InvokeLLMResult = string | { content?: string; toolCalls?: KpToolCal
 /** The LLM function injected by the caller (kpAgentService builds it). */
 export type InvokeLLM = (msgs: KpMessage[]) => Promise<InvokeLLMResult>
 
+export interface KpRuleContext {
+  actionContract?: TurnActionContract
+  characters?: Record<string, COCCharacterSheet> | null
+  activeCharacterId?: string | null
+  allowedCharacterIds?: ReadonlySet<string>
+  speakerCharacterIds?: Readonly<Record<string, string | null>>
+}
+
 const KPContext = Annotation.Root({
   readSanity: Annotation<ReadSanity | undefined>(),
   resolveTarget: Annotation<ResolveTarget | undefined>(),
+  actionContract: Annotation<TurnActionContract | undefined>(),
+  characters: Annotation<Record<string, COCCharacterSheet> | null | undefined>(),
+  activeCharacterId: Annotation<string | null | undefined>(),
+  allowedCharacterIds: Annotation<ReadonlySet<string> | undefined>(),
+  speakerCharacterIds: Annotation<Readonly<Record<string, string | null>> | undefined>(),
 })
 
 export interface KpTraceEvent {
@@ -85,6 +108,7 @@ export interface KpTraceEvent {
 export interface KpGraphResult {
   content: string
   toolCalls?: KpToolCall[]
+  obligations?: RuleObligation[]
   _traceEvents?: KpTraceEvent[]
 }
 
@@ -109,6 +133,7 @@ const KPState = Annotation.Root({
   actionResolutionSource: Annotation<ActionResolutionSource>({ reducer: (_: unknown, r: ActionResolutionSource) => r, default: () => 'none' }),
   noTools:             Annotation<boolean>({ reducer: (_, r) => r, default: () => false }),
   blockedTools:        Annotation<string[]>({ reducer: (_: unknown, r: string[]) => r, default: () => [] }),
+  obligations:         Annotation<RuleObligation[]>({ reducer: (_: unknown, r: RuleObligation[]) => r, default: () => [] }),
   _traceEvents:        Annotation<KpTraceEvent[]>({ reducer: (prev: KpTraceEvent[], r: unknown) => (prev || []).concat(Array.isArray(r) ? r : [r]), default: () => [] }),
 })
 
@@ -130,6 +155,7 @@ export interface KpAgentState {
   actionResolutionSource: ActionResolutionSource
   blockedTools: string[]
   noTools: boolean
+  obligations: RuleObligation[]
   _traceEvents: KpTraceEvent[]
 }
 
@@ -386,7 +412,7 @@ function insanityHint(checks: InsanityCheck[]) {
 }
 
 function createPlanNode(agentKind: string, userId?: number) {
-  return async function planTools(state: KpAgentState) {
+  return async function planTools(state: KpAgentState, { context }: Runtime<typeof KPContext.State>) {
     const intent = state.playerIntent || 'narrative'
     const plan = TOOL_PLANS[intent] || TOOL_PLANS.narrative
 
@@ -449,31 +475,33 @@ function createPlanNode(agentKind: string, userId?: number) {
     // scanned for a known scene name (a different scene than the current one
     // is a move target); exploration turns get the scene's obtainable clues.
     let gatingHint = ''
+    let loadedScriptCtx: import('./scriptContext.js').ScriptContext | null = null
+    const obtainedIds: string[] = []
+    if (Array.isArray(state.storyContext?.openClues)) {
+      for (const c of state.storyContext.openClues) {
+        const id = typeof c === 'string' ? c : ((c as { id?: unknown })?.id)
+        if (typeof id === 'string' && id) obtainedIds.push(id)
+      }
+    }
+    const currentSceneName =
+      (typeof state.storyContext?.sceneName === 'string' && state.storyContext.sceneName) ||
+      (typeof state.storyContext?.sceneId === 'string' && state.storyContext.sceneId) ||
+      ''
+    const successfulChecks = Array.isArray(state.storyContext?.successfulChecks)
+      ? new Set(state.storyContext.successfulChecks.filter((skill): skill is string => typeof skill === 'string' && skill.trim().length > 0))
+      : undefined
     const storyOwnerId = Number.isSafeInteger(state.storyContext?.storyOwnerId)
       && Number(state.storyContext?.storyOwnerId) > 0
       ? Number(state.storyContext?.storyOwnerId)
       : userId
-    if (!state.noTools && agentKind === 'narrative' && storyOwnerId && state.storyContext?.scriptId) {
+    if (!state.noTools && agentKind === 'narrative' && state.storyContext?.scriptId && (storyOwnerId || state.storyContext.preparedScript)) {
       try {
         const scriptCtx = state.storyContext.preparedScript as import('./scriptContext.js').ScriptContext | undefined
-          ?? await loadScriptContext(storyOwnerId, String(state.storyContext.scriptId))
-        const obtainedIds: string[] = []
-        if (Array.isArray(state.storyContext.openClues)) {
-          for (const c of state.storyContext.openClues) {
-            const id = typeof c === 'string' ? c : ((c as { id?: unknown })?.id)
-            if (typeof id === 'string' && id) obtainedIds.push(id)
-          }
-        }
+          ?? (storyOwnerId ? await loadScriptContext(storyOwnerId, String(state.storyContext.scriptId)) : null)
+        loadedScriptCtx = scriptCtx
         if (scriptCtx) {
           const userText = effectiveTextForPlanning(state)
-          const currentSceneName =
-            (typeof state.storyContext.sceneName === 'string' && state.storyContext.sceneName) ||
-            (typeof state.storyContext.sceneId === 'string' && state.storyContext.sceneId) ||
-            ''
           const currentScene = currentSceneName ? findScene(scriptCtx, currentSceneName) : null
-          const successfulChecks = Array.isArray(state.storyContext.successfulChecks)
-            ? new Set(state.storyContext.successfulChecks.filter((skill): skill is string => typeof skill === 'string' && skill.trim().length > 0))
-            : undefined
           const available = currentScene ? getAvailableClues(currentScene, obtainedIds, scriptCtx, successfulChecks) : []
           const blocked = currentScene ? getBlockedClues(currentScene, obtainedIds, scriptCtx, successfulChecks) : []
           const hasCheckUnlocked = available.some((entry) => entry.reason === 'unlocked-by-check')
@@ -560,16 +588,47 @@ function createPlanNode(agentKind: string, userId?: number) {
 
     if (blockedTools.length) required = required.filter(name => !blockedTools.includes(name) || (name === 'trigger_insanity' && state.insanityChecks.length))
     const effectiveBlockedTools = blockedTools.filter(name => !required.includes(name))
+    const contract = context?.actionContract ?? buildTurnActionContract({
+      turnId: 'graph',
+      userText: lastUserMessageText(state.messages),
+      characters: context?.characters ?? null,
+      activeCharacterId: context?.activeCharacterId ?? null,
+      allowedCharacterIds: context?.allowedCharacterIds,
+      speakerCharacterIds: context?.speakerCharacterIds,
+    })
+    const obligations = deriveRuleObligations({
+      messages: state.messages,
+      contract,
+      scriptContext: loadedScriptCtx ?? (state.storyContext?.preparedScript as import('./scriptContext.js').ScriptContext | undefined) ?? null,
+      scriptId: typeof state.storyContext?.scriptId === 'string' ? state.storyContext.scriptId : undefined,
+      currentSceneName: currentSceneName || undefined,
+      obtainedClueIds: obtainedIds,
+      successfulChecks,
+      characters: context?.characters,
+      allowedCharacterIds: context?.allowedCharacterIds,
+      activeCharacterId: context?.activeCharacterId,
+      blockedTools: effectiveBlockedTools,
+      noTools: state.noTools,
+    })
+    for (const obl of obligations) {
+      if (obl.status !== 'pending') continue
+      if (agentKind === 'generic' && obl.requiredTool === 'grant_clue') continue
+      if (effectiveBlockedTools.includes(obl.requiredTool)) continue
+      if (!required.includes(obl.requiredTool)) required.push(obl.requiredTool)
+    }
+    const obligationHint = formatObligationPrompt(obligations)
     let finalPlan = state.insanityChecks.length && !continuing ? TOOL_PLANS.tool_continuation.plan : plan.plan
     if (state.noTools && !required.length) finalPlan = '本轮无需工具。只确认最新有效行动；如仅撤销或意图不明，保持状态并澄清。'
     if (continuationHint) finalPlan += `\n\n${continuationHint}`
     if (gatingHint) finalPlan += `\n\n${gatingHint}`
+    if (obligationHint) finalPlan += `\n\n${obligationHint}`
     if (effectiveBlockedTools.length) {
       finalPlan += `\n\n【动作解析】本轮禁止调用的工具：${effectiveBlockedTools.join('、')}。不要为被取消、否定或转述的动作调用这些工具。`
     }
     return {
       requiredTools: required,
       blockedTools: effectiveBlockedTools,
+      obligations,
       toolPlan: finalPlan,
       narrativeStallLevel: stallLevel,
       _traceEvents: [{
@@ -579,6 +638,7 @@ function createPlanNode(agentKind: string, userId?: number) {
           requiredTools: required,
           blockedTools: effectiveBlockedTools.length ? effectiveBlockedTools : undefined,
           resolutionSource: state.actionResolutionSource,
+          obligations: obligations.length ? obligations : undefined,
           plan: finalPlan,
           stallLevel,
           gatingHint: gatingHint || undefined,
@@ -755,21 +815,34 @@ function missingToolsFor(state: KpAgentState) {
 }
 
 function createValidateNode() {
-  return async function validate(state: KpAgentState) {
+  return async function validate(state: KpAgentState, { context }: Runtime<typeof KPContext.State>) {
     const { response, retryCount } = state
     const rawToolCalls = state.toolCalls ?? []
     const allowedCalls = allowedToolCalls(state)
     const removedBlockedCalls = rawToolCalls.length - allowedCalls.length
     const missingTools = missingToolsFor(state)
+    const missingObligations = unsatisfiedPendingObligations(state.obligations ?? [], allowedCalls, context?.resolveTarget)
+    const missingCount = missingTools.length + missingObligations.length
     const simulated = hasTextSimulation(response)
-    const result = missingTools.length === 0 ? 'valid' : retryCount >= 1 ? 'max_retries' : 'missing_tools'
+    const result = missingCount === 0 ? 'valid' : retryCount >= 1 ? 'max_retries' : 'missing_tools'
+    const nextObligations = result === 'max_retries' && missingObligations.length > 0
+      ? finalizeUnsettledObligations(state.obligations ?? [], 'retry_exhausted')
+      : state.obligations ?? []
     return {
       validationResult: result,
       response: simulated ? cleanTextSimulation(response) : response,
+      obligations: nextObligations,
       ...(removedBlockedCalls > 0 ? { toolCalls: allowedCalls } : {}),
       _traceEvents: [{
         span: 'kp_agent', type: 'validation_result',
-        data: { result, hasSimulation: simulated, missingTools, retryCount, blockedToolCallsRemoved: removedBlockedCalls || undefined },
+        data: {
+          result,
+          hasSimulation: simulated,
+          missingTools,
+          missingObligations: missingObligations.length ? missingObligations.map((o) => o.id) : undefined,
+          retryCount,
+          blockedToolCallsRemoved: removedBlockedCalls || undefined,
+        },
       }],
     }
   }
@@ -825,6 +898,7 @@ function mergeRetryCalls(
   missing: string[],
   resolveTarget?: ResolveTarget,
   playerIntent?: string,
+  missingObligations: readonly RuleObligation[] = [],
 ) {
   const entries = first.map((call) => ({ call, identity: retryIdentity(call, resolveTarget), fromFirst: true }))
   const acceptsOpposed = playerIntent === 'combat' && missing.includes('skill_check')
@@ -833,9 +907,10 @@ function mergeRetryCalls(
   for (const call of retry) {
     const equivs = TOOL_EQUIVALENTS[call.name]
     const satisfiesMissing = !!equivs?.some((name) => missing.includes(name))
-    if (!requested.has(call.name) && !satisfiesMissing) continue
+    const satisfiesObligation = missingObligations.some((obl) => doesToolCallSatisfyObligation(obl, call, resolveTarget))
+    if (!requested.has(call.name) && !satisfiesMissing && !satisfiesObligation) continue
     const next = retryIdentity(call, resolveTarget)
-    if (next && entries.some(({ identity: prior, fromFirst }) => {
+    if (next && !satisfiesObligation && entries.some(({ identity: prior, fromFirst }) => {
       if (!prior || prior.target !== next.target) return false
       if (prior.name !== next.name) {
         if (TOOL_EQUIVALENTS[prior.name]?.includes(next.name)) return true
@@ -865,14 +940,18 @@ function mergeRetryCalls(
 function createForceToolNode(invokeLLM: InvokeLLM) {
   return async function forceTools(state: KpAgentState, { context }: Runtime<typeof KPContext.State>) {
     const msgs = state.messages || []
-    const missing = missingToolsFor(state)
+    const allowedFirst = allowedToolCalls(state)
+    const missingObligations = unsatisfiedPendingObligations(state.obligations ?? [], allowedFirst, context?.resolveTarget)
+    const missing = [...new Set([...missingToolsFor(state), ...missingObligations.map((obl) => obl.requiredTool)])]
     const retryCount = state.retryCount || 0
 
     const toolList = missing.join(', ')
+    const obligationGuidance = missingObligations.length ? '\n' + formatObligationPrompt(missingObligations) + '\n' : ''
     const forcePrompt =
       '你是 COC 7th 守密人 AI 的工具调度模块。\n' +
       '你必须根据当前对话上下文调用以下工具: ' + toolList + '\n\n' +
       '只结算玩家最新有效行动，禁止为撤销、否定、转述或改口前的行为调用工具。\n' +
+      obligationGuidance +
       '规则:\n' +
       '1. 只输出工具调用，不要输出任何叙事文字\n' +
       '2. 只补充上述缺失工具，根据对话中的角色技能信息确定参数，不要重复已完成的结算。\n' +
@@ -928,13 +1007,14 @@ function createForceToolNode(invokeLLM: InvokeLLM) {
       return {
         retryCount: retryCount + 1,
         validationResult: 'max_retries',
+        obligations: finalizeUnsettledObligations(state.obligations ?? [], 'retry_exhausted'),
       }
     }
 
-    const first = allowedToolCalls(state)
+    const first = allowedFirst
     const retryRaw = typeof result === 'string' ? [] : result?.toolCalls ?? []
     const retry = retryRaw.filter(call => isToolAuthorized(state, call.name))
-    const merged = mergeRetryCalls(first, retry, missing, context?.resolveTarget, state.playerIntent)
+    const merged = mergeRetryCalls(first, retry, missing, context?.resolveTarget, state.playerIntent, missingObligations)
 
     return {
       toolCalls: merged.length > 0 ? merged : undefined,
@@ -1044,16 +1124,28 @@ export async function invokeKPAgent(
   graph?: ReturnType<typeof createKPGraph>,
   resolveTarget?: ResolveTarget,
   readSanity?: ReadSanity,
+  ruleContext?: KpRuleContext,
 ): Promise<KpGraphResult> {
   const instance = graph ?? createKPGraph(invokeLLM, userId)
   const initialState: Partial<KpAgentState> = { messages: messages }
   if (storyContext !== undefined && storyContext !== null) {
     initialState.storyContext = storyContext
   }
-  const result = (await instance.invoke(initialState as KpAgentState, { context: { resolveTarget, readSanity } })) as KpAgentState
+  const result = (await instance.invoke(initialState as KpAgentState, {
+    context: {
+      resolveTarget,
+      readSanity,
+      actionContract: ruleContext?.actionContract,
+      characters: ruleContext?.characters,
+      activeCharacterId: ruleContext?.activeCharacterId,
+      allowedCharacterIds: ruleContext?.allowedCharacterIds,
+      speakerCharacterIds: ruleContext?.speakerCharacterIds,
+    },
+  })) as KpAgentState
   return {
     content: result.response || '',
     toolCalls: (result.toolCalls && result.toolCalls.length > 0) ? result.toolCalls : undefined,
+    obligations: result.obligations || [],
     _traceEvents: result._traceEvents || [],
   }
 }
