@@ -7,7 +7,7 @@ import { createCharacterMutatorFactory } from '../../rule-engine/characterMutato
 import { parseScriptContent } from '../../agent/scriptContext.js'
 import { buildTurnActionContract, TURN_ACTION_CONTRACT_VERSION, TURN_OUTCOME_RECEIPT_VERSION } from '../../agent/turnContract.js'
 import { validateNarrativeDraft } from '../../agent/narrativeGate.js'
-import type { RuleObligation } from '../../agent/ruleObligations.js'
+import { resolveFirstAidTarget, type RuleObligation } from '../../agent/ruleObligations.js'
 import { _clearRoomRegistryForTests, getOrCreateRoom, type RoomSnapshot } from '../roomService.js'
 import * as roomStorage from '../roomStorage.js'
 import type { COCCharacterSheet } from '../../../../shared/types/character.js'
@@ -934,6 +934,49 @@ describe('rule obligations and tool-free narrative separation', () => {
     })
     expect(guessCheck.accepted).toBe(false)
     expect(guessCheck.violations.some((v) => v.code === 'ungrounded_fact')).toBe(true)
+
+    for (const userText of ['我猜，凶手是管家。', '我猜\n凶手是管家。', '我猜，\n凶手是管家。', '我猜。']) {
+      const pContract = buildTurnActionContract({ turnId: 't_guess_p', userText, characters: null, activeCharacterId: null })
+      const pCheck = validateNarrativeDraft('你猜得没错，凶手就是管家。', {
+        contract: pContract,
+        receipt: {
+          schemaVersion: TURN_OUTCOME_RECEIPT_VERSION,
+          contractVersion: TURN_ACTION_CONTRACT_VERSION,
+          turnId: 't_guess_p', actorIds: [], activeCharacterId: null,
+          beforeStateHash: 'a', afterStateHash: 'a', entries: [], successfulChecks: [],
+          worldDeltas: { cluesAdded: [] }, actionContract: pContract,
+        },
+        authorizedDisclosable: [], restrictedTexts: [], knownSceneNames: [],
+        currentScene: '前厅', priorContextTexts: [], characters: null,
+      })
+      expect(pCheck.accepted, userText).toBe(false)
+      expect(pCheck.violations.some((v) => v.code === 'ungrounded_fact'), userText).toBe(true)
+    }
+
+    const shiContract = buildTurnActionContract({
+      turnId: 't_guess_shi', userText: '我猜是周三闭馆检修。', characters: null, activeCharacterId: null,
+    })
+    const shiCheck = validateNarrativeDraft('确实是周三闭馆检修。', {
+      contract: shiContract,
+      receipt: {
+        schemaVersion: TURN_OUTCOME_RECEIPT_VERSION,
+        contractVersion: TURN_ACTION_CONTRACT_VERSION,
+        turnId: 't_guess_shi', actorIds: [], activeCharacterId: null,
+        beforeStateHash: 'a', afterStateHash: 'a', entries: [], successfulChecks: [],
+        worldDeltas: { cluesAdded: [{ description: '公告：周三闭馆检修。' }] },
+        actionContract: shiContract,
+      },
+      authorizedDisclosable: ['公告：周三闭馆检修。'], restrictedTexts: [], knownSceneNames: [],
+      currentScene: '前厅', priorContextTexts: [], characters: null,
+    })
+    expect(shiCheck.accepted).toBe(true)
+
+    const mixedArticleContract = buildTurnActionContract({
+      turnId: 't_mixed_article', userText: '我要对 a patient 做急救。',
+      characters: { a: makeSheet('A'), b: makeSheet('B') }, activeCharacterId: 'a',
+    })
+    expect(resolveFirstAidTarget(mixedArticleContract, { a: makeSheet('A'), b: makeSheet('B') }, new Set(['a', 'b']), 'a').status)
+      .toBe('blocked_ambiguous_target')
 
     const bareToolCheck = validateNarrativeDraft('工具 first_aid 未执行，状态没有变化。', {
       contract: guessContract,

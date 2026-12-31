@@ -244,7 +244,7 @@ export function resolveFirstAidTarget(
     if (entry.id.length >= 2) {
       return new RegExp(`(?<![A-Za-z0-9_])${escaped}(?![A-Za-z0-9_])`, 'i').test(careText)
     }
-    return new RegExp(`(?:对|给|替|为|救|治|急救|包扎|止血|治疗)\\s*${escaped}(?![A-Za-z0-9_])`, 'i').test(careText)
+    return new RegExp(`(?:对|给|替|为|救|治|急救|包扎|止血|治疗)\\s*${escaped}(?![A-Za-z0-9_])(?!\\s+[A-Za-z])`, 'i').test(careText)
   })
   if (idMatchedEntries.length === 1) {
     const chosen = idMatchedEntries[0]!
