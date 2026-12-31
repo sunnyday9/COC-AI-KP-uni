@@ -123,11 +123,17 @@ function mockNarrativeReply(messages: ChatMessage[]): { content: string } {
     if (line.startsWith('### ')) break
     if (line.startsWith('- ')) collected.push(line.slice(2))
   }
-  if (collected.length > 0) {
-    const text = collected.join(' ').replace(/已授予线索：/g, '线索已记录：')
-    return { content: `${text}请说明你下一步的行动。` }
+  if (collected.length === 0) {
+    return { content: MOCK_NARRATIVE }
   }
-  return { content: '当前仅能确认已知状态，请说明你下一步的行动。' }
+  const joined = collected.join(' ')
+  if (joined.includes('已授予线索：')) {
+    return { content: '（测试模式）线索已记录。' }
+  }
+  if (joined.includes('投掷结果：') && joined.includes('完成了一项规则结算，状态已更新。')) {
+    return { content: '（测试模式）你受到了伤害，HP 下降。' }
+  }
+  return { content: `（测试模式）${joined.replace(/已授予线索：/g, '线索已记录：')}请说明你下一步的行动。` }
 }
 
 function isForceToolCall(messages: ChatMessage[]): boolean {

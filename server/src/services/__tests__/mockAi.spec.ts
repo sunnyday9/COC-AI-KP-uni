@@ -377,6 +377,20 @@ describe('MOCK_AI=1 — real kpGraph driven by the mock LLM (kpAgentService)', (
     expect(end.toolCalls?.[0].name).toBe('skill_check')
   })
 
+  it('preserves MOCK_AI E2E markers on separated tool-free narrative prompts', async () => {
+    const { mockChatForAgent } = await import('../mockAi.js')
+    const header = '### 已结算规则结果（唯一事实依据）\n'
+    const opening = mockChatForAgent([{ role: 'system', content: `${header}本轮未执行任何规则工具。\n### 可披露的结构化事实来源\n无` }], false)
+    expect(opening.content).toBe('（测试模式）守秘人回应：你听到了远处的脚步声。')
+    const clue = mockChatForAgent([{ role: 'system', content: `${header}- 已授予线索：书架后的暗格里藏着一把铜钥匙\n### 可披露的结构化事实来源\n- x` }], false)
+    expect(clue.content).toBe('（测试模式）线索已记录。')
+    const combat = mockChatForAgent([{ role: 'system', content: `${header}- 投掷结果：4。\n- 调查员 完成了一项规则结算，状态已更新。\n### 可披露的结构化事实来源\n无` }], false)
+    expect(combat.content).toBe('（测试模式）你受到了伤害，HP 下降。')
+    const other = mockChatForAgent([{ role: 'system', content: `${header}- 调查员 进行理智检定：通过，理智损失 0。\n### 可披露的结构化事实来源\n无` }], false)
+    expect(other.content).toContain('（测试模式）')
+    expect(other.content).toContain('理智检定')
+  })
+
   it('non-mock path unchanged: invokeKp without settings fails (zero-impact proof)', async () => {
     // MOCK_AI deliberately NOT set; a bare user with no AI settings fails at
     // resolveAiConfig inside the graph, surfaced as UpstreamError (same path
