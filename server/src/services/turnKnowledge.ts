@@ -25,6 +25,7 @@
  * 装配失败不阻断回合。检索状态与注入文本分开传递。
  */
 import { resolvePlayerAction } from '../agent/kpIntent.js'
+import type { StructuredEvidenceItem } from '../agent/turnContract.js'
 import type { SupplementBlock } from '../rag/supplementAssembly.js'
 import { scopedSceneDossier, UNREVIEWED_EVIDENCE_LABEL } from '../rag/evidencePolicy.js'
 import { SHARED_ROOMS_ENABLED } from '../config.js'
@@ -105,6 +106,8 @@ export interface TurnRetrievalDiagnostics {
 export interface TurnClueEvidence {
   disclosable: readonly string[]
   withheld: readonly string[]
+  items?: readonly StructuredEvidenceItem[]
+  retrievalStatus?: SupplementStatus
 }
 
 export interface TurnKnowledge {
@@ -232,13 +235,76 @@ export async function assembleTurnKnowledge(input: TurnKnowledgeInput): Promise<
     [knowledge.sceneBlock, supplement].filter((s) => !!s && s.trim().length > 0).join('\n\n') || knowledge.ragContext
   const result = input.workflow === 'dossier' ? supplementOutcome : knowledge
   const blocks = result.blocks ?? []
-  const clueEvidence = input.storyId ? {
-    disclosable: [...(input.knownClues ?? []), ...blocks
-      .filter(block => block.source?.visibility === 'visible' || block.source?.visibility === 'known')
-      .map(block => block.text)],
-    withheld: [...(knowledge.withheldEvidence ?? []), ...blocks.filter(block => block.kpOnly).map(block => block.text),
-      ...(verifyBlock ? [verifyBlock] : [])],
-  } : undefined
+  const clueEvidence: TurnClueEvidence | undefined = input.storyId ? (() => {
+    const items: StructuredEvidenceItem[] = []
+    const alignedOpenClues = input.openClues?.length === input.knownClues?.length ? input.openClues : undefined
+    for (const [index, text] of (input.knownClues ?? []).entries()) {
+      const clueId = alignedOpenClues?.[index]
+      items.push({
+        id: clueId ? `known:${clueId}` : `known:${index}`,
+        ...(clueId ? { clueId } : {}),
+        text,
+        status: 'disclosable_this_turn',
+        obtained: true,
+        source: { scriptId: input.storyId!, visibility: 'known' },
+      })
+    }
+    for (const block of blocks) {
+      const status = block.crossScene && block.source?.visibility === 'known'
+        ? 'known_cross_scene'
+        : block.crossScene
+          ? 'future'
+          : block.kpOnly
+            ? 'kp_only'
+            : block.source?.visibility === 'visible' || block.source?.visibility === 'known'
+              ? 'disclosable_this_turn'
+              : 'unknown'
+      items.push({
+        id: block.id,
+        text: block.text,
+        status,
+        obtained: block.source?.visibility === 'known',
+        ...(block.source ? {
+          source: {
+            scriptId: block.source.scriptId,
+            ...(block.source.revision ? { revision: block.source.revision } : {}),
+            start: block.source.start,
+            end: block.source.end,
+            ...(block.scenes[0]?.id ? { sceneId: block.scenes[0].id } : {}),
+            visibility: block.unreviewed ? 'unreviewed' : block.source.visibility,
+          },
+        } : {}),
+      })
+    }
+    for (const [index, text] of (knowledge.withheldEvidence ?? []).entries()) {
+      const matched = knowledge.withheldItems?.[index]
+      items.push(matched ?? {
+        id: `withheld:${index}`,
+        text,
+        status: 'kp_only',
+        obtained: false,
+        source: { scriptId: input.storyId!, ...(knowledge.sceneName ? { sceneId: knowledge.sceneName } : {}), visibility: 'kp_only' },
+      })
+    }
+    if (verifyBlock) {
+      items.push({
+        id: 'verify:prefetch',
+        text: verifyBlock,
+        status: 'kp_only',
+        obtained: false,
+        source: { scriptId: input.storyId!, ...(knowledge.sceneName ? { sceneId: knowledge.sceneName } : {}), visibility: 'kp_only' },
+      })
+    }
+    return {
+      disclosable: [...(input.knownClues ?? []), ...blocks
+        .filter(block => block.source?.visibility === 'visible' || block.source?.visibility === 'known')
+        .map(block => block.text)],
+      withheld: [...(knowledge.withheldEvidence ?? []), ...blocks.filter(block => block.kpOnly).map(block => block.text),
+        ...(verifyBlock ? [verifyBlock] : [])],
+      items,
+      ...(result.retrieval ? { retrievalStatus: result.retrieval.status } : {}),
+    }
+  })() : undefined
   return {
     ragContext: knowledge.ragContext,
     sceneBlock: knowledge.sceneBlock,
@@ -259,11 +325,31 @@ export async function assembleTurnKnowledge(input: TurnKnowledgeInput): Promise<
 async function fetchKnowledge(
   input: TurnKnowledgeInput,
   ragQuery: string,
-): Promise<{ ragContext: string; sceneBlock: string; sceneName?: string; coverage?: SceneCoverage | null; storyName?: string; terminalEndings: DossierEnding[]; retrieval?: TurnRetrievalDiagnostics; blocks?: SupplementBlock[]; withheldEvidence?: string[] }> {
+): Promise<{
+  ragContext: string
+  sceneBlock: string
+  sceneName?: string
+  coverage?: SceneCoverage | null
+  storyName?: string
+  terminalEndings: DossierEnding[]
+  retrieval?: TurnRetrievalDiagnostics
+  blocks?: SupplementBlock[]
+  withheldEvidence?: string[]
+  withheldItems?: StructuredEvidenceItem[]
+}> {
   if (!input.storyId) return { ragContext: '', sceneBlock: '', terminalEndings: [] }
   if (input.workflow === 'dossier') {
     const d = await fetchDossierContext(input)
-    return { ragContext: '', sceneBlock: d.block, sceneName: d.sceneName, coverage: d.coverage, storyName: d.storyName, terminalEndings: d.terminalEndings, withheldEvidence: d.withheldEvidence }
+    return {
+      ragContext: '',
+      sceneBlock: d.block,
+      sceneName: d.sceneName,
+      coverage: d.coverage,
+      storyName: d.storyName,
+      terminalEndings: d.terminalEndings,
+      withheldEvidence: d.withheldEvidence,
+      ...(d.withheldItems ? { withheldItems: d.withheldItems } : {}),
+    }
   }
   const rag = await fetchRagContext(input, ragQuery)
   return {
@@ -348,7 +434,15 @@ async function fetchRagContext(input: TurnKnowledgeInput, query: string): Promis
  */
 async function fetchDossierContext(
   input: TurnKnowledgeInput,
-): Promise<{ block: string; sceneName?: string; coverage?: SceneCoverage | null; storyName?: string; terminalEndings: DossierEnding[]; withheldEvidence?: string[] }> {
+): Promise<{
+  block: string
+  sceneName?: string
+  coverage?: SceneCoverage | null
+  storyName?: string
+  terminalEndings: DossierEnding[]
+  withheldEvidence?: string[]
+  withheldItems?: StructuredEvidenceItem[]
+}> {
   if (!input.storyId) return { block: '', terminalEndings: [] }
   try {
     const { loadDossier, buildSceneBlock, listScenes, findScene, renderSceneUncovered } = await import('../rag/dossier/dossierCore.js')
@@ -384,9 +478,29 @@ async function fetchDossierContext(
     const block = unmatched
       ? renderSceneUncovered(wanted, scenes.map((s) => s.name))
       : buildSceneBlock(scope?.dossier ?? dossier, resolved?.id ?? '', coverage)
+    const withheldItems: StructuredEvidenceItem[] | undefined = scope?.withheldEvidence.map((text, index) => {
+      const clue = dossier.clues?.find((candidate) => candidate.description === text)
+      const condition = clue?.obtainCondition?.trim()
+        || (clue?.requiredClues?.length ? `requires_clues: ${clue.requiredClues.join(', ')}` : undefined)
+      return {
+        id: clue?.id ? `clue:${clue.id}` : `withheld:${index}`,
+        ...(clue?.id ? { clueId: clue.id } : {}),
+        text,
+        status: 'kp_only',
+        obtained: false,
+        ...(condition ? { condition } : {}),
+        source: {
+          scriptId: input.storyId!,
+          ...(dossier.sourceRevision ? { revision: dossier.sourceRevision } : {}),
+          ...(resolved?.id ? { sceneId: resolved.id } : {}),
+          visibility: 'kp_only',
+        },
+      }
+    })
     return {
       block, sceneName, coverage, storyName: dossier.storyName, terminalEndings: dossier.endings ?? [],
       withheldEvidence: scope?.withheldEvidence,
+      ...(withheldItems ? { withheldItems } : {}),
     }
   } catch (err) {
     // 静默降级为空块（既有约定：注入失败不阻断回合），但留可见诊断——

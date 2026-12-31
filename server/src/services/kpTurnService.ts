@@ -24,6 +24,24 @@ import type { Message } from '../../../shared/types/game.js'
 import { logger } from '../utils/logging.js'
 import { errorMessage } from '../utils/errors.js'
 import { recordKpWireSample, type KpWireSampleIteration, type KpWireSamplingMeta } from './wireSampleService.js'
+import { normalizeEvidenceText } from '../rag/evidencePolicy.js'
+import {
+  buildTurnActionContract,
+  formatActionContractPrompt,
+  hashTurnState,
+  TurnReceiptBuilder,
+  type ReceiptWorldDelta,
+  type TurnActionContract,
+  type TurnOutcomeReceipt,
+} from '../agent/turnContract.js'
+import {
+  buildNarrativeRevisionMessages,
+  buildSafeFallbackNarrative,
+  sanitizeSystemForNarrative,
+  validateNarrativeDraft,
+  type NarrativeView,
+  type NarrativeViolation,
+} from '../agent/narrativeGate.js'
 import type { StoryLookupHandler, TurnClueEvidence } from './turnKnowledge.js'
 import { injectCharacterRoster } from './kpPromptService.js'
 // 工具循环上限 + 结果回填/工具调用 wire 形态单源：离线 distill replay 直引同一实现（票 #75/#83）
@@ -64,12 +82,22 @@ export interface TurnCharacterMutators {
   generateId(): string
 }
 
+export type NarrativeDeliveryStage = 'first_draft' | 'revised' | 'fallback'
+
+export interface KpTurnDeliveryMeta {
+  stage: NarrativeDeliveryStage
+  attempts: number
+  violations: readonly NarrativeViolation[]
+  contract: TurnActionContract
+  receipt: TurnOutcomeReceipt
+}
+
 export interface KpTurnHandlers {
-  /** 流式叙事块（WS chunk 帧）。 */
+  /** 流式叙事块（WS chunk 帧）。仅在最终叙事验收通过后下发。 */
   onChunk: (chunk: string) => void
   /** 工具执行事件（trace 帧/日志）。 */
   onToolExecuted?: (info: { name: string; args: Record<string, unknown>; resultSummary: string; success: boolean; durationMs: number }) => void
-  /** 循环结束（end 帧）：content + 工具展示消息 + 执行过的工具调用 + 世界增量 + 更新后的角色卡。 */
+  /** 循环结束（end 帧）：content + 工具展示消息 + 执行过的工具调用 + 世界增量 + 更新后的角色卡 + 可选交付元数据。 */
   onEnd: (result: {
     content: string
     displayMessages: Message[]
@@ -81,6 +109,7 @@ export interface KpTurnHandlers {
       ending?: { outcome: string; title: string; summary: string; epilogueOptions?: string[]; keyFacts?: string[]; keyTurnIds?: string[] }
     }
     characterSheet: COCCharacterSheet | null
+    delivery?: KpTurnDeliveryMeta
   }) => void
   onError: (error: string) => void
 }
@@ -97,6 +126,8 @@ export interface KpTurnDeps {
   mutatorFactory: (characterId: string | null) => TurnCharacterMutators
   /** Authorized investigator IDs for this turn, when restricted by the caller. */
   allowedCharacterIds?: Set<string>
+  /** Optional map from merged-turn speaker header (e.g. account username) to bound characterId; null marks ambiguity. */
+  speakerCharacterIds?: Record<string, string | null>
   /** wire 采样元数据（T1，spec #36「唯一新缝」）：提供且回合完整完成（图未中断、
    *  产生了最终叙事）时，把完整 wire 消息序列落库（见 wireSampleService）。 */
   sampling?: KpWireSamplingMeta
@@ -321,7 +352,8 @@ export async function runKpTurn(
   turn: KpTurnDeps,
 ): Promise<void> {
   // Keep knowledge-only consumers independent of the graph and provider stack.
-  const [{ invokeKPAgent }, { buildInvokeLLM, normalizeMessages, getSharedGraph }] = await loadKeeperAgent()
+  const [{ invokeKPAgent }, kpAgentModule] = await loadKeeperAgent()
+  const { buildInvokeLLM, normalizeMessages, getSharedGraph } = kpAgentModule
   if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
     turn.onOwnerChanged?.()
     return
@@ -382,7 +414,7 @@ export async function runKpTurn(
   const ai = turn.execution?.ai ?? (SHARED_ROOMS_ENABLED ? await getSharedAiConfig(userId) : getAiConfig(userId))
   const invokeBase = buildInvokeLLM(userId, ai, {
     stream: true,
-    onChunk: turn.handlers.onChunk,
+    // Raw provider chunks stay unemitted until settlement and final acceptance pass.
     execution: turn.execution,
     ...(turn.sampling?.roomId ? { sessionKey: `room:${turn.sampling.roomId}` } : {}),
     // dossier workflow: append story-lookup tools to the base COC tool set.
@@ -390,6 +422,16 @@ export async function runKpTurn(
       ? (COC_KP_TOOLS as unknown[]).concat(STORY_LOOKUP_TOOLS) as typeof COC_KP_TOOLS
       : undefined,
   })
+  const invokeNarrativeBase = 'buildInvokeNarrative' in kpAgentModule
+    && typeof kpAgentModule.buildInvokeNarrative === 'function'
+    ? kpAgentModule.buildInvokeNarrative(userId, ai, {
+        execution: turn.execution,
+        ...(turn.sampling?.roomId ? { sessionKey: `room:${turn.sampling.roomId}` } : {}),
+      })
+    : async (revMsgs: KpMessage[]) => {
+        const res = await invokeBase(revMsgs)
+        return typeof res === 'string' ? res : (res?.content ?? '')
+      }
   let providerPause: KeeperPressureError | undefined
   const invokeLLM: InvokeLLM = async (llmMessages) => {
     if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
@@ -404,7 +446,7 @@ export async function runKpTurn(
     }
   }
 
-  let fullContent = ''
+  let draftNarrative = ''
   let msgs: KpMessage[] = messages
   // wire 采样累积（T1）：初始消息 + 各工具循环轮的 assistant/tool 消息（与 msgs 追加同源）
   const wireInitialMessages: KpMessage[] = messages
@@ -419,10 +461,47 @@ export async function runKpTurn(
     ending?: { outcome: string; title: string; summary: string; epilogueOptions?: string[]; keyFacts?: string[]; keyTurnIds?: string[] }
   } = { cluesAdded: [] }
   const successfulChecks = new Set<string>()
-  const disclosable = new Set(turn.clueEvidence?.disclosable.map(text => text.trim()))
+  const turnId = `turn_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
+  const actionContract = buildTurnActionContract({
+    turnId,
+    userText: latestPlayerText,
+    characters: turn.characters,
+    activeCharacterId: turn.activeCharacterId,
+    allowedCharacterIds: turn.allowedCharacterIds,
+    speakerCharacterIds: turn.speakerCharacterIds,
+  })
+  const actionContractPrompt = formatActionContractPrompt(actionContract)
+  const snapshotClues = () => [
+    ...obtainedClueIds.map((id) => ({ id, description: '' })),
+    ...worldDeltas.cluesAdded.map((clue) => ({ id: clue.clueId ?? '', description: clue.description })),
+  ]
+  const currentStateSnapshot = () => ({
+    characters: turn.characters,
+    scene: currentSceneName ?? null,
+    clues: snapshotClues(),
+    ending: worldDeltas.ending ?? null,
+  })
+  const receiptBuilder = new TurnReceiptBuilder(actionContract, currentStateSnapshot())
+  const refreshGraphStoryContext = () => {
+    const base = graphStoryContext ?? {}
+    graphStoryContext = {
+      ...base,
+      successfulChecks: [...successfulChecks],
+      turnActionContractPrompt: actionContractPrompt,
+    }
+  }
+  refreshGraphStoryContext()
+  const evidenceText = normalizeEvidenceText
+  const disclosableTexts = new Set(turn.clueEvidence?.disclosable.filter(Boolean) ?? [])
+  const disclosable = new Set(turn.clueEvidence?.disclosable.map((text) => text.trim()).filter(Boolean))
+  const withheldTexts = new Set(turn.clueEvidence?.withheld.filter(Boolean) ?? [])
+  const withheld = new Set(turn.clueEvidence?.withheld.map(evidenceText).filter(Boolean))
   const generateId = (): string => `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
+  let pendingWorldDelta: ReceiptWorldDelta | undefined
+  let lastResolvedCharacterId: string | null = null
   const contextForTool = (name: string, args: Record<string, unknown>) => {
     const { characterId, characterSheet } = resolveToolCharacter(turn, name, args)
+    lastResolvedCharacterId = characterId
     const mutators = turn.mutatorFactory(characterId)
     return buildToolContext({
       ...mutators,
@@ -430,6 +509,12 @@ export async function runKpTurn(
       generateId,
       addClue: (description, clueId) => {
         worldDeltas.cluesAdded.push({ description, clueId })
+        pendingWorldDelta = { ...(pendingWorldDelta ?? {}), clueAdded: { description, clueId } }
+        if (description) {
+          disclosableTexts.add(description)
+          const trimmed = description.trim()
+          if (trimmed) disclosable.add(trimmed)
+        }
         if (clueId && !obtainedClueIds.includes(clueId)) {
           obtainedClueIds.push(clueId)
           if (graphStoryContext) {
@@ -446,17 +531,21 @@ export async function runKpTurn(
         if (sceneName !== currentSceneName) {
           successfulChecks.clear()
           disclosable.clear()
+          disclosableTexts.clear()
         }
         worldDeltas.sceneChanged = sceneName
+        pendingWorldDelta = { ...(pendingWorldDelta ?? {}), sceneChanged: sceneName }
         currentSceneName = sceneName
         if (graphStoryContext) {
           graphStoryContext = { ...graphStoryContext, sceneId: sceneName, sceneName }
         }
+        refreshGraphStoryContext()
         mutators.transitionToScene(sceneName)
       },
       endGame: (ending) => {
         mutators.endGame(ending)
         worldDeltas.ending = ending
+        pendingWorldDelta = { ...(pendingWorldDelta ?? {}), ending: { outcome: ending.outcome, title: ending.title, summary: ending.summary } }
       },
       resolveNarrativeToolCall: (toolName, params) => {
         const scripted = scriptContext && resolveStoryToolCall
@@ -482,9 +571,7 @@ export async function runKpTurn(
       recoverForOwnerChange()
       return
     }
-    const base = fullContent
-    let iter = ''
-    const genStart = Date.now()
+    refreshGraphStoryContext()
     let r: Awaited<ReturnType<typeof invokeKPAgent>>
     try {
       // 非流式工具链复用当前回合的图实例；流式保留逐次构建。
@@ -522,9 +609,6 @@ export async function runKpTurn(
     turn.execution?.signal.throwIfAborted()
     if (providerPause) throw providerPause
     const iterFinal = r?.content || ''
-    if (iterFinal.trim()) {
-      fullContent = base ? base + '\n\n' + iterFinal : iterFinal
-    }
     const toolCalls = ((r?.toolCalls ?? []) as KpToolCall[]).filter(
       (call) => !hasStructuredTerminalMetadata || call.name !== 'end_game',
     )
@@ -544,7 +628,11 @@ export async function runKpTurn(
     // completed signal. Stories without that metadata retain the legacy
     // model-selected end_game behavior. A matched structured ending is
     // synthesized above without waiting for another model decision.
-    if (toolCalls.length === 0) break
+    if (toolCalls.length === 0) {
+      // Only a terminal no-tool iteration provides the final narrative candidate.
+      draftNarrative = iterFinal
+      break
+    }
 
     const results: { role: 'tool'; tool_call_id: string; content: string }[] = []
     const iterDisplay: Message[] = []
@@ -553,6 +641,9 @@ export async function runKpTurn(
         recoverForOwnerChange()
         return
       }
+      const prevHash = hashTurnState(currentStateSnapshot())
+      pendingWorldDelta = undefined
+      lastResolvedCharacterId = null
       // dossier workflow 查证工具：只读、不进 rule-engine（同步 handler 无异步缝），
       // 由注入的 storyLookup 特判执行（结果同样经摘要+截断回填）。
       if (turn.storyLookup && STORY_LOOKUP_TOOL_NAMES.indexOf(tc.name) >= 0) {
@@ -563,20 +654,60 @@ export async function runKpTurn(
             recoverForOwnerChange()
             return
           }
+          for (const text of res.withheldEvidence ?? []) {
+            withheldTexts.add(text)
+            const fact = evidenceText(text)
+            if (fact) withheld.add(fact)
+          }
+          receiptBuilder.record({
+            toolCallId: tc.id,
+            toolName: tc.name,
+            characterId: null,
+            rawArguments: tc.arguments,
+            content: res.content,
+            previousStateHash: prevHash,
+            nextStateHash: prevHash,
+          })
           results.push({ role: 'tool', tool_call_id: tc.id, content: res.content })
         } catch (e) {
-          results.push({ role: 'tool', tool_call_id: tc.id, content: `error: ${e instanceof Error ? e.message : String(e)}` })
+          const msg = `error: ${e instanceof Error ? e.message : String(e)}`
+          receiptBuilder.record({
+            toolCallId: tc.id,
+            toolName: tc.name,
+            characterId: null,
+            rawArguments: tc.arguments,
+            content: msg,
+            previousStateHash: prevHash,
+            nextStateHash: prevHash,
+          })
+          results.push({ role: 'tool', tool_call_id: tc.id, content: msg })
         }
         continue
       }
       const { toolResults: tr, displayMessages: dm } = processToolCalls([tc], contextForTool, {
         onToolExecuted: turn.handlers.onToolExecuted,
       })
-      const check = tr[0]?.content
-      if (tc.name === 'skill_check' && check?.startsWith('{')) {
-        const result = JSON.parse(check) as { success: boolean; skillName: string }
-        if (result.success === true) successfulChecks.add(result.skillName)
+      const content = tr[0]?.content ?? ''
+      if (tc.name === 'skill_check' && content.startsWith('{')) {
+        try {
+          const result = JSON.parse(content) as { success?: unknown; skillName?: unknown }
+          if (result.success === true && typeof result.skillName === 'string' && result.skillName) {
+            successfulChecks.add(result.skillName)
+          }
+        } catch {
+          // Malformed check output never unlocks conditional clues.
+        }
       }
+      receiptBuilder.record({
+        toolCallId: tc.id,
+        toolName: tc.name,
+        characterId: lastResolvedCharacterId,
+        rawArguments: tc.arguments,
+        content,
+        previousStateHash: prevHash,
+        nextStateHash: hashTurnState(currentStateSnapshot()),
+        worldDelta: pendingWorldDelta,
+      })
       results.push(...tr)
       iterDisplay.push(...dm)
     }
@@ -617,13 +748,98 @@ export async function runKpTurn(
     ]
     // Invalid end_game arguments (for example, a missing summary) produce an
     // error tool result without an ending delta; let the model recover once.
-    if (endsTurn && worldDeltas.ending) break
+    if (endsTurn && worldDeltas.ending) {
+      draftNarrative = iterFinal
+      break
+    }
   }
 
-  // wire 采样收口（T1）：只收完整回合——图中断或无最终叙事（兜底文案）不进 SFT 语料。
+  if (graphFailed) {
+    turn.handlers.onError(graphError || 'KP turn failed')
+    return
+  }
+
+  const receipt = receiptBuilder.build(currentStateSnapshot(), successfulChecks, worldDeltas)
+  const restrictedList = [...withheldTexts]
+  if (scriptContext) {
+    const obtainedSet = new Set(obtainedClueIds)
+    for (const clue of scriptContext.clues) {
+      if (!obtainedSet.has(clue.id) && clue.description) {
+        restrictedList.push(clue.description)
+      }
+    }
+  }
+  for (const item of turn.clueEvidence?.items ?? []) {
+    if (item.status === 'kp_only' || item.status === 'future') restrictedList.push(item.text)
+  }
+  const authorizedList = [...disclosableTexts]
+  const priorContextTexts = messages
+    .filter((m) => m.role === 'user' || m.role === 'assistant')
+    .map((m) => m.content)
+  for (const m of messages) {
+    if (m.role === 'system') {
+      priorContextTexts.push(sanitizeSystemForNarrative(m.content, restrictedList, authorizedList))
+    }
+  }
+  const narrativeView: NarrativeView = {
+    contract: receipt.actionContract,
+    receipt,
+    authorizedDisclosable: authorizedList,
+    restrictedTexts: restrictedList,
+    retrievalStatus: turn.clueEvidence?.retrievalStatus,
+    knownSceneNames: scriptContext?.scenes.map((scene) => scene.name) ?? [],
+    currentScene: currentSceneName ?? null,
+    priorContextTexts,
+    characters: turn.characters,
+  }
+
+  let deliveryStage: NarrativeDeliveryStage = 'first_draft'
+  let attempts = draftNarrative.trim() ? 1 : 0
+  let finalContent = draftNarrative.trim()
+  let validation = validateNarrativeDraft(finalContent, narrativeView)
+  let violations = validation.violations
+
+  if (!validation.accepted) {
+    if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
+      recoverForOwnerChange()
+      return
+    }
+    const revisionMessages = buildNarrativeRevisionMessages(narrativeView, validation.violations)
+    attempts += 1
+    try {
+      const revised = await invokeNarrativeBase(revisionMessages)
+      if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
+        recoverForOwnerChange()
+        return
+      }
+      turn.execution?.signal.throwIfAborted()
+      const revisedCheck = validateNarrativeDraft(revised, narrativeView)
+      if (revisedCheck.accepted) {
+        finalContent = revised.trim()
+        deliveryStage = 'revised'
+        violations = []
+      } else {
+        finalContent = buildSafeFallbackNarrative(narrativeView)
+        deliveryStage = 'fallback'
+        violations = revisedCheck.violations
+      }
+    } catch (err) {
+      if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
+        recoverForOwnerChange()
+        return
+      }
+      turn.execution?.signal.throwIfAborted()
+      if (err instanceof KeeperPressureError) throw err
+      finalContent = buildSafeFallbackNarrative(narrativeView)
+      deliveryStage = 'fallback'
+    }
+  }
+
+  if (finalContent) turn.handlers.onChunk(finalContent)
+
+  // wire 采样收口（T1）：只收已验收的模型首稿/修正稿；fallback 兜底文本不进 SFT 语料。
   // recordKpWireSample 内部处理开关/MOCK_AI gate，且绝不抛错（采样不影响回合）。
-  const narrativeProduced = fullContent.trim().length > 0
-  if (turn.sampling && !graphFailed && narrativeProduced) {
+  if (turn.sampling && (deliveryStage === 'first_draft' || deliveryStage === 'revised')) {
     recordKpWireSample({
       roomId: turn.sampling.roomId,
       ownerId: userId,
@@ -631,15 +847,22 @@ export async function runKpTurn(
       ragContext: turn.sampling.ragContext,
       initialMessages: wireInitialMessages,
       iterations: wireIterations,
-      finalContent: fullContent,
+      finalContent,
     })
   }
-  if (graphFailed) {
-    turn.handlers.onError(graphError || 'KP turn failed')
-    return
+  const delivery: KpTurnDeliveryMeta = {
+    stage: deliveryStage,
+    attempts,
+    violations,
+    contract: receipt.actionContract,
+    receipt,
   }
-  if (!narrativeProduced) {
-    fullContent = '守密人正在思考……请稍候再试，或换一种方式描述你的行动。'
-  }
-  turn.handlers.onEnd({ content: fullContent, displayMessages: allDisplayMessages, toolCalls: executedToolCalls, worldDeltas, characterSheet: activeSheet })
+  turn.handlers.onEnd({
+    content: finalContent,
+    displayMessages: allDisplayMessages,
+    toolCalls: executedToolCalls,
+    worldDeltas,
+    characterSheet: activeSheet,
+    delivery,
+  })
 }

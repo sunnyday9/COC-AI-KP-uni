@@ -1339,6 +1339,16 @@ export class RoomService {
     if (preparedStory && !preparedScript) throw new RoomStoryUnavailableError()
     const characterMap = this.getCharacterMap()
     const batch = this.activeTurnBatch
+    const speakerCharacterIds: Record<string, string | null> = {}
+    for (const entry of batch) {
+      if (!entry.username) continue
+      const nextId = entry.characterId?.trim() || null
+      if (!Object.hasOwn(speakerCharacterIds, entry.username)) {
+        speakerCharacterIds[entry.username] = nextId
+      } else if (speakerCharacterIds[entry.username] !== nextId) {
+        speakerCharacterIds[entry.username] = null
+      }
+    }
     const checkpointOpening = this.openingInFlight && getRoom(this.roomId) === this
     const managedTurn = execution !== undefined && getRoom(this.roomId) === this
     const draft = SHARED_ROOMS_ENABLED || managedTurn || checkpointOpening || batch.some((entry) => entry.actionId) ? {
@@ -1349,6 +1359,7 @@ export class RoomService {
       ending: null as CharacterEnding | null,
       events: [] as RoomEvent[],
       content: '',
+      deliveryStage: undefined as 'first_draft' | 'revised' | 'fallback' | undefined,
       ownerChanged: false,
       failed: false,
       errorMessageId: null as string | null,
@@ -1412,6 +1423,7 @@ export class RoomService {
         activeCharacterId,
         mutatorFactory,
         allowedCharacterIds, // D5：归属校验（窗口内行动者可用的角色卡集）
+        ...(Object.keys(speakerCharacterIds).length > 0 ? { speakerCharacterIds } : {}),
         isOwnerCurrent,
         onOwnerChanged: () => {
           if (draft) draft.ownerChanged = true
@@ -1444,14 +1456,19 @@ export class RoomService {
           } : onChunk,
           onEnd: (result) => {
             // KP 回复追加消息流
+            const isFallback = result.delivery?.stage === 'fallback'
             if (result.content?.trim()) {
               append(
                 { id: `kp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, timestamp: Date.now(), role: 'kp', content: result.content },
                 'KP',
               )
-              // 回合后记忆编排（fire-and-forget，ADR-0002 上下文收口）
-              if (draft) draft.content = result.content
-              else void this.rememberTurn(result.content)
+              // 回合后记忆编排（fire-and-forget，ADR-0002 上下文收口）；兜底文本不进记忆抽取。
+              if (draft) {
+                draft.content = result.content
+                draft.deliveryStage = result.delivery?.stage
+              } else if (!isFallback) {
+                void this.rememberTurn(result.content)
+              }
             }
             // 工具展示消息（骰子/系统提示）追加消息流
             for (const dm of result.displayMessages ?? []) {
@@ -1510,7 +1527,7 @@ export class RoomService {
         snapshot.openingCheckpointed = !retryableOpeningFailure
         if (snapshot.openingCheckpointed) snapshot.openingRequired = undefined
       }
-      const checkpointMemory = !discardDraft && draft.content
+      const checkpointMemory = !discardDraft && draft.content && draft.deliveryStage !== 'fallback'
         ? this.appendFallbackTurnMemory(draft.content)
         : this.kpMemory
       snapshot.kpMemory = checkpointMemory
@@ -1549,7 +1566,7 @@ export class RoomService {
         this.kpMemory = checkpointMemory
         if (ended) this.clearTurnWindow()
       }, actionUpdates, turn)
-      if (!discardDraft && draft.content) {
+      if (!discardDraft && draft.content && draft.deliveryStage !== 'fallback') {
         this.recordCompletedTurn()
         void this.refineSharedTurnMemory(ownerUserId, draft.content, checkpointMemory)
       }

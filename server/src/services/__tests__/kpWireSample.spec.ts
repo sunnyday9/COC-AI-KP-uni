@@ -127,8 +127,8 @@ describe('runKpTurn wire 采样（T1）', () => {
     const toolContent = String(wire[3]!.content)
     expect(toolContent.startsWith('【结果摘要】')).toBe(true)
     expect(toolContent).toContain('"sides":100')
-    // 最终叙事回复 = onEnd 交付的完整叙事
-    expect(wire[4]).toEqual({ role: 'assistant', content: '你推开图书馆的门。\n\n骰子落下。' })
+    // 最终叙事回复 = onEnd 交付的终轮无工具叙事（不含中间轮 tool_call 前置文字）
+    expect(wire[4]).toEqual({ role: 'assistant', content: '骰子落下。' })
   })
 
   it('多轮工具链：每轮 assistant+tool 依序入 wire，tool_calls 聚合原始参数', async () => {
@@ -152,7 +152,7 @@ describe('runKpTurn wire 采样（T1）', () => {
     expect(wire[4]!.role).toBe('assistant')
     expect((wire[4]!.tool_calls as { function: { name: string } }[])[0]!.function.name).toBe('roll_dice')
     expect(wire[5]!.role).toBe('tool')
-    expect(wire[6]).toEqual({ role: 'assistant', content: '第一段。\n\n第二段。\n\n最终叙事。' })
+    expect(wire[6]).toEqual({ role: 'assistant', content: '最终叙事。' })
   })
 
   it('同房间多回合 turn_seq 单调递增', async () => {
