@@ -146,7 +146,7 @@ describe('wire 采样房间链路（T1）', () => {
     vi.unstubAllEnvs()
   })
 
-  it('合批按指定卡写入，缺省和 CH-1 越界回退到最后一个有卡的行动者', async () => {
+  it('合批只写入明确且获授权的角色，拒绝缺省和越界目标', async () => {
     const roomId = 'room_target_batch'
     await roomStorage.insertRoom(roomId, 7, 'INV-TARGET', null)
     const room = new RoomService({ roomId, ownerId: 7, ownerName: 'alice', turnWindowMs: 5000 })
@@ -169,11 +169,15 @@ describe('wire 采样房间链路（T1）', () => {
       room.bufferPlayerChat('alice', '我跟上。', 'a', 7)
       room.bufferPlayerChat('guest', '等等。', null, 10)
       await room.flushTurn()
-      expect(patches).toEqual(['characters.b', 'characters.a', 'characters.a'])
+      expect(patches).toEqual(['characters.b'])
+      expect(JSON.parse(listWireSamplesForRoom(roomId)[0]!.wire_messages)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ tool_call_id: 'default', content: expect.stringMatching(/^error: .*characterId/i) }),
+        expect.objectContaining({ tool_call_id: 'outside', content: expect.stringMatching(/^error: .*characterId/i) }),
+      ]))
       await room.persistSnapshot()
       const state = JSON.parse((await roomStorage.getRoomRow(roomId))!.state!) as RoomSnapshot
       expect(state.characters).toMatchObject({
-        a: { derived: { hp: 6 } }, b: { derived: { hp: 8 } }, c: { derived: { hp: 10 } },
+        a: { derived: { hp: 10 } }, b: { derived: { hp: 8 } }, c: { derived: { hp: 10 } },
       })
     } finally {
       room.dispose()

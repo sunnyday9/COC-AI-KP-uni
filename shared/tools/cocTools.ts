@@ -1,15 +1,6 @@
 /**
- * COC KP tool definitions — SINGLE SOURCE OF TRUTH (Task 10).
- *
- * Migrated verbatim from `shared/tools/cocTools.cjs` (which itself was
- * extracted byte-identical from `original/ai-trpg-web/electron/ipc/
- * aiHandlers.cjs` COC_KP_TOOLS in Task 1). name/description/parameters are
- * preserved word-for-word — do not "improve" wording, it must stay aligned
- * with the server-side AI function-calling semantics and prompt wording.
- *
- * Consumers:
- *  - server (kpAgentService → chatForAgent tools, aiService ChatTool type)
- *  - client (toolCalling orchestrator name validation, consistency tests)
+ * Shared KP tool catalog for provider requests, client validation, and exports.
+ * Descriptions explain mechanics and argument sources without adding story facts.
  */
 
 export interface KpToolDef {
@@ -192,12 +183,12 @@ const toolDefinitions = [
     type: 'function',
     function: {
       name: 'transition_scene',
-      description: 'Record a scene transition when the investigator moves to a new location mentioned in the story. Use the scene/location name from the story text.',
+      description: 'Record a scene transition when the investigator moves to a new location mentioned in the story. Use the exact scene/location name from the story text or verified script scene list; never invent a location.',
       parameters: {
         type: 'object',
         properties: {
-          sceneName: { type: 'string', description: 'The name of the scene/location (e.g. "昏暗的酒吧", "图书馆二楼")' },
-          sceneId: { type: 'string', description: 'Optional structured scene id from the script (when known)' },
+          sceneName: { type: 'string', description: 'Exact scene/location name from the story text or verified script scene list (never an invented place)' },
+          sceneId: { type: 'string', description: 'Optional exact structured scene id from the script (when known)' },
         },
         required: ['sceneName'],
       },
@@ -207,12 +198,12 @@ const toolDefinitions = [
     type: 'function',
     function: {
       name: 'grant_clue',
-      description: 'Grant a clue to the investigator when they discover important information. Use for obvious clues (no check needed) or after a successful investigation. Describe the clue in natural language.',
+      description: 'Grant a clue to the investigator when they discover important information. Grant only an eligible scripted clue whose conditions are met, or evidence verified as disclosable this turn. Copy the exact source wording. Do not invent or disclose withheld material.',
       parameters: {
         type: 'object',
         properties: {
-          description: { type: 'string', description: 'Natural language description of the clue (e.g. "日记本中记载了1923年的神秘仪式")' },
-          clueId: { type: 'string', description: 'Optional structured clue id from the script (when known)' },
+          description: { type: 'string', description: 'Exact text of the eligible scripted clue or the verified disclosable evidence.' },
+          clueId: { type: 'string', description: 'Optional script clue ID; pass it whenever the clue comes from the script so the exact clue and its eligibility can be verified.' },
         },
         required: ['description'],
       },
@@ -337,14 +328,14 @@ const toolDefinitions = [
     type: 'function',
     function: {
       name: 'inspiration_check',
-      description: 'COC 7th 灵感检定 (idea roll): an INT check whose difficulty is INVERTED by how much the clue was mentioned (never mentioned → regular; mentioned not emphasized → hard; already pointed out/discussed → extreme). Success or failure BOTH advance the story: success weaves the clue into the narrative; failure gives the clue anyway while putting the investigator in the worst possible spot ("千钧一发"). Use when the party is stuck or missed a key clue.',
+      description: 'COC 7th 灵感检定 (idea roll): an INT check whose difficulty is INVERTED by how much the clue was mentioned (never mentioned → regular; mentioned not emphasized → hard; already pointed out/discussed → extreme). Success or failure BOTH advance the story: success weaves the clue into the narrative; failure gives the clue anyway while putting the investigator in the worst possible spot ("千钧一发"). Use when the party is stuck or missed a key clue. The clue must come from a verified source: an existing eligible scripted clue (exact description) or the exact verified disclosable evidence wording for this turn; never invent a clue or fact.',
       parameters: {
         type: 'object',
         properties: {
           skillValue: { type: 'integer', description: 'The investigator INT value (0-99)' },
           difficulty: { type: 'string', enum: ['regular', 'hard', 'extreme'], description: 'Inverted difficulty by clue mention (see description)' },
-          clueDescription: { type: 'string', description: 'The clue that surfaces (given on both success and failure)' },
-          setback: { type: 'string', description: 'On failure: the additional setback that puts the investigator in a worse position' },
+          clueDescription: { type: 'string', description: 'The existing verified clue that surfaces (given on both success and failure): an eligible scripted clue\'s exact description or the exact verified disclosable evidence wording for this turn. Never invent or paraphrase a clue.' },
+          setback: { type: 'string', description: 'On failure: a setback supported by the current situation' },
         },
         required: ['skillValue', 'clueDescription'],
       },
@@ -378,7 +369,7 @@ const toolDefinitions = [
       parameters: {
         type: 'object',
         properties: {
-          tomeId: { type: 'string', description: 'Tome name/id (e.g. "死灵之书", "伊波恩之书")' },
+          tomeId: { type: 'string', description: 'Tome name or id from the scenario\'s verified script data (never invent a tome)' },
           mode: { type: 'string', enum: ['browse', 'study', 'consult'], description: 'browse=泛读, study=精读, consult=查资料' },
           languageSkill: { type: 'integer', description: 'Reader\'s language skill value (0-99), used for the browse language check (KP may auto-succeed)' },
           mythosCurrent: { type: 'integer', description: 'Reader\'s current Cthulhu Mythos skill value (0-99)' },
@@ -510,7 +501,7 @@ export const COC_KP_TOOLS: KpToolDef[] = toolDefinitions.map((tool) => {
   if (!INVESTIGATOR_TOOL_NAMES.has(fn.name)) return tool
   const properties = {
     ...fn.parameters.properties,
-    characterId: { type: 'string', description: 'ID of the affected investigator from the multiplayer roster.' },
+    characterId: { type: 'string', description: 'Stable roster ID of the affected investigator from the current roster (never a display name). Pass it explicitly when the tool affects another investigator or the target is ambiguous. Omit it only when the tool permits defaulting to the current actor.' },
   }
   return { ...tool, function: { ...fn, parameters: { ...fn.parameters, properties } } }
 })

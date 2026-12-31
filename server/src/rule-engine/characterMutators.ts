@@ -17,6 +17,8 @@ export function isUsableCharacterSheet(sheet: COCCharacterSheet | null): sheet i
     Number.isFinite(sheet.derived?.hp) && Number.isFinite(sheet.derived?.mp) && Number.isFinite(sheet.derived?.san)
 }
 
+const ACTIVE_ACTOR_TOOLS = new Set(['skill_check', 'spend_luck', 'cast_spell', 'read_tome'])
+
 export function resolveToolCharacter(
   { characters, activeCharacterId, allowedCharacterIds }: Pick<KpTurnDeps, 'characters' | 'activeCharacterId' | 'allowedCharacterIds'>,
   name: string,
@@ -32,9 +34,15 @@ export function resolveToolCharacter(
   let characterId = activeCharacterId
   if (requested !== undefined) {
     if (typeof requested !== 'string' || !requested || !characters || !Object.hasOwn(characters, requested)) {
-      throw new Error('Unknown characterId')
+      throw new Error('Unknown characterId; use a stable ID from the roster')
     }
-    if (!allowedCharacterIds || allowedCharacterIds.has(requested)) characterId = requested
+    characterId = requested
+  } else if (characters && Object.keys(characters).length > 1 &&
+      !(allowedCharacterIds?.size === 1 && ACTIVE_ACTOR_TOOLS.has(name))) {
+    throw new Error('Explicit characterId required for this tool in a multi-investigator room')
+  }
+  if (characterId && allowedCharacterIds && !allowedCharacterIds.has(characterId)) {
+    throw new Error('characterId is not authorized for this turn')
   }
   const characterSheet = characterId && characters && Object.hasOwn(characters, characterId)
     ? characters[characterId] : null

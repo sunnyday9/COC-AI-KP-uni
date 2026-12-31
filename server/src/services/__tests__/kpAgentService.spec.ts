@@ -95,13 +95,13 @@ describe('runKpTurn force-tools recovery', () => {
     const check = { name: 'skill_check', arguments: '{"characterId":"a","skillName":"侦查","skillValue":50,"difficulty":"regular"}' }
     const chat = vi.mocked(chatForAgent).mockClear()
     chat.mockResolvedValueOnce({ content: 'HP 降至 8 房门震动。', toolCalls: [
-      { id: 'gemini_tc_0', name: 'adjust_hp', arguments: '{"delta":-2}' },
+      { id: 'gemini_tc_0', name: 'adjust_hp', arguments: '{"delta":-2,"characterId":"a"}' },
       { id: 'san', name: 'adjust_san', arguments: '{"characterId":"a","delta":-3}' },
     ] }).mockResolvedValueOnce({ content: '', toolCalls: [
       { id: 'gemini_tc_0', ...check },
       { id: 'check2', ...check },
       { id: 'hp2', name: 'adjust_hp', arguments: '{"delta":-2,"characterId":"a"}' },
-      { id: 'san2', name: 'adjust_san', arguments: '{"delta":-3}' },
+      { id: 'san2', name: 'adjust_san', arguments: '{"delta":-3,"characterId":"a"}' },
       { id: 'hp3', name: 'adjust_hp', arguments: '{"characterId":"b","delta":-2}' },
       { id: 'san3', name: 'adjust_san', arguments: '{"characterId":"b","delta":-3}' },
       { id: 'hp4', name: 'adjust_hp', arguments: '{"characterId":"c","delta":-2}' },
@@ -121,12 +121,16 @@ describe('runKpTurn force-tools recovery', () => {
     expect(characters.b.derived).toMatchObject({ hp: 8, san: 57 })
     expect(characters.c.derived).toMatchObject({ hp: 10, san: 60 })
     expect([characters.a.dailySanLoss, characters.b.dailySanLoss]).toEqual([3, 3])
-    expect(onToolExecuted.mock.calls.map(([event]) => event.name)).toEqual([
+    const executed = onToolExecuted.mock.calls.map(([event]) => event)
+    expect(executed.filter(event => event.success).map(event => event.name)).toEqual([
       'adjust_hp', 'adjust_san', 'skill_check', 'skill_check', 'adjust_hp', 'adjust_san',
+    ])
+    expect(executed.filter(event => !event.success)).toMatchObject([
+      { name: 'adjust_hp', args: { characterId: 'c' } },
     ])
     const end = onEnd.mock.calls[0][0]
     expect(end.content).toBe('房门震动。\n\n脚步声停了。')
-    expect(new Set(end.toolCalls.map(call => call.id)).size).toBe(6)
+    expect(new Set(end.toolCalls.map(call => call.id)).size).toBe(7)
   }, REAL_GRAPH_TIMEOUT_MS)
 })
 
@@ -180,8 +184,8 @@ describe('runKpTurn routing with real tool execution', () => {
     const loss = { currentSan: 60, successLoss: '12', failureLoss: '12' }
     const trigger = { sanLost: 12, intValue: 50 }
     const { chat, end } = await play('目睹恐怖的仪式', { a, b }, [
-      { content: '', toolCalls: [call('san_check', loss), call('san_check', { ...loss, characterId: 'b' }, 'tc_1')] },
-      { content: '', toolCalls: [call('trigger_insanity', trigger)] },
+      { content: '', toolCalls: [call('san_check', { ...loss, characterId: 'a' }), call('san_check', { ...loss, characterId: 'b' }, 'tc_1')] },
+      { content: '', toolCalls: [call('trigger_insanity', { ...trigger, characterId: 'a' })] },
       { content: '', toolCalls: [call('trigger_insanity', { ...trigger, characterId: 'b' })] },
       { content: '你们听见相同的低语。' },
     ])

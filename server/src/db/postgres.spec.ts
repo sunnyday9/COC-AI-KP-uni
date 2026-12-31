@@ -367,8 +367,11 @@ type TeardownMode = 'pool' | 'signal' | 'transaction' | 'checkout' | 'cancelDrop
 const TEARDOWN_SNIPPETS: Record<TeardownMode, string> = {
   pool: `const pending = getPostgresPool().query('SELECT 1').catch((error) => console.log('rejected:', error.message))`,
   signal: `const ac = new AbortController();
+    const acquired = new Promise((resolve) => getPostgresPool().once('acquire', resolve));
     const pending = queryPostgresWithSignal('SELECT 1', ac.signal).catch((error) => console.log('rejected:', error.message));
-    setTimeout(() => ac.abort(), 20);`,
+    await acquired;
+    await new Promise((resolve) => setImmediate(resolve));
+    ac.abort();`,
   transaction: `const pending = inPostgresTransaction(async (client) => {
       await client.query('UPDATE rooms SET worker_id = NULL')
     }).catch((error) => console.log('rejected:', error.message))`,
@@ -431,7 +434,7 @@ function runChildScript(script: string, connectionString: string): Promise<Teard
 describe('real pg pool teardown when the cancel connection is refused or dropped', () => {
   it.each<[string, TeardownMode, ServerBehavior, string]>([
     ['getPostgresPool().query()', 'pool', {}, 'rejected: PostgreSQL pool shutdown timeout'],
-    ['queryPostgresWithSignal()', 'signal', {}, 'rejected: PostgreSQL pool shutdown timeout'],
+    ['queryPostgresWithSignal()', 'signal', { greetingDelayMs: 250 }, 'rejected: PostgreSQL pool shutdown timeout'],
     ['inPostgresTransaction()', 'transaction', { answerBegin: true }, 'rejected: PostgreSQL pool shutdown timeout'],
     ['getPostgresPool().connect()', 'checkout', { answerBegin: true }, 'rejected: checkout torn down'],
     ['cancelBackendPids() mid-query drop', 'cancelDrop', { cancelBehavior: 'dropMidQuery' }, 'rejected: PostgreSQL pool shutdown timeout'],
@@ -445,6 +448,7 @@ describe('real pg pool teardown when the cancel connection is refused or dropped
       expect(run.stderr).toBe('')
       expect(run.stdout).toContain(expected)
       expect(run.stdout).toContain('clean')
+      if (mode === 'signal') expect(backend.getQueryBytes()).toBeGreaterThan(0)
     } finally {
       await backend.close()
     }

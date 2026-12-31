@@ -24,7 +24,6 @@ import type { Message } from '../../../shared/types/game.js'
 import { logger } from '../utils/logging.js'
 import { errorMessage } from '../utils/errors.js'
 import { recordKpWireSample, type KpWireSampleIteration, type KpWireSamplingMeta } from './wireSampleService.js'
-import { normalizeEvidenceText } from '../rag/evidencePolicy.js'
 import type { StoryLookupHandler, TurnClueEvidence } from './turnKnowledge.js'
 import { injectCharacterRoster } from './kpPromptService.js'
 // 工具循环上限 + 结果回填/工具调用 wire 形态单源：离线 distill replay 直引同一实现（票 #75/#83）
@@ -86,28 +85,17 @@ export interface KpTurnHandlers {
   onError: (error: string) => void
 }
 
-/**
- * 运行一整个回合：图执行 + 服务端工具循环。
- * @param characters 房间角色组（characterId → sheet；多人模式多卡，单人单卡）
- * @param activeCharacterId 当前行动者（工具缺省 characterId 的回退目标；null = 无角色）
- * @param mutators 角色卡变更应用器（由会话/房间执行器实现）
- * @param characterMutatorFactory 按 characterId 构造变更应用器（D5 多角色分派）；
- *        缺省时全部工具作用于 mutators（单卡/兼容路径）
- * @param allowedCharacterIds 归属校验（D5）：工具 characterId 必须在此集内，
- *        否则回退行动者（防跨角色篡改）；缺省 = 不限制（单卡路径）
- */
-/** 一个回合的执行依赖（评审候选 1：8 位置参收窄为对象）。 */
 export interface KpTurnDeps {
   execution?: KeeperExecution
   preparedScript?: import('../agent/scriptContext.js').ScriptContext
   clueEvidence?: TurnClueEvidence
   /** 角色组（characterId → sheet；多人多卡，单人单卡） */
   characters: Record<string, COCCharacterSheet> | null
-  /** 当前行动者（工具缺省 characterId 的回退目标；null = 无角色） */
+  /** Current actor and default for eligible tools. */
   activeCharacterId: string | null
   /** 变更应用器工厂（characterMutators.createCharacterMutatorFactory 产出——15 个变更语义的唯一实现） */
   mutatorFactory: (characterId: string | null) => TurnCharacterMutators
-  /** 归属校验（D5）：工具 characterId 必须在此集内，否则回退行动者（防跨角色篡改）；缺省 = 不限制（单卡路径） */
+  /** Authorized investigator IDs for this turn, when restricted by the caller. */
   allowedCharacterIds?: Set<string>
   /** wire 采样元数据（T1，spec #36「唯一新缝」）：提供且回合完整完成（图未中断、
    *  产生了最终叙事）时，把完整 wire 消息序列落库（见 wireSampleService）。 */
@@ -376,8 +364,7 @@ export async function runKpTurn(
   let currentSceneName = typeof body.storyContext?.sceneName === 'string'
     ? body.storyContext.sceneName
     : typeof body.storyContext?.sceneId === 'string' ? body.storyContext.sceneId : undefined
-  // B5：多人模式注入房间内调查员花名册（id + 名称 + 关键属性），LLM 据此用 characterId 调工具
-  messages = injectCharacterRoster(messages, turn.characters)
+  messages = injectCharacterRoster(messages, turn.characters, turn)
   const latestPlayerText = [...messages].reverse().find((message) => message.role === 'user')?.content ?? ''
   const rawTerminalEndings = body.storyContext?.terminalEndings
   const hasStructuredTerminalMetadata = Array.isArray(rawTerminalEndings) && rawTerminalEndings.length > 0
@@ -432,9 +419,7 @@ export async function runKpTurn(
     ending?: { outcome: string; title: string; summary: string; epilogueOptions?: string[]; keyFacts?: string[]; keyTurnIds?: string[] }
   } = { cluesAdded: [] }
   const successfulChecks = new Set<string>()
-  const evidenceText = normalizeEvidenceText
-  const disclosable = new Set(turn.clueEvidence?.disclosable.map(evidenceText))
-  const withheld = new Set(turn.clueEvidence?.withheld.map(evidenceText).filter(Boolean))
+  const disclosable = new Set(turn.clueEvidence?.disclosable.map(text => text.trim()))
   const generateId = (): string => `msg_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`
   const contextForTool = (name: string, args: Record<string, unknown>) => {
     const { characterId, characterSheet } = resolveToolCharacter(turn, name, args)
@@ -477,15 +462,11 @@ export async function runKpTurn(
         const scripted = scriptContext && resolveStoryToolCall
           ? resolveStoryToolCall(toolName, params, scriptContext, obtainedClueIds, currentSceneName, successfulChecks)
           : null
-        if (scripted || toolName !== 'grant_clue' || typeof params.description !== 'string') return scripted
-        const description = evidenceText(params.description)
-        if (!description || disclosable.has(description)) return null
-        const citesWithheld = [...withheld].some(text => text === description
-          || (description.length >= 4 && text.includes(description))
-          || (text.length >= 4 && description.includes(text)))
-        return citesWithheld
-          ? { error: 'Story condition blocks this clue grant: the cited evidence has no verified disclosure authorization.' }
-          : null
+        if (scripted || toolName !== 'grant_clue') return scripted
+        const description = typeof params.description === 'string' ? params.description.trim() : ''
+        const withoutId = params.clueId === undefined || params.clueId === ''
+        if (description && withoutId && disclosable.has(description)) return null
+        return { error: 'Story condition blocks this clue grant: the cited evidence has no verified disclosure authorization. Use a verified clue ID or quote an eligible source exactly.' }
       },
     })
   }
@@ -581,10 +562,6 @@ export async function runKpTurn(
           if (turn.isOwnerCurrent && !turn.isOwnerCurrent()) {
             recoverForOwnerChange()
             return
-          }
-          for (const text of res.withheldEvidence ?? []) {
-            const fact = evidenceText(text)
-            if (fact) withheld.add(fact)
           }
           results.push({ role: 'tool', tool_call_id: tc.id, content: res.content })
         } catch (e) {

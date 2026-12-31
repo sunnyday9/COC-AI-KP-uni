@@ -67,7 +67,7 @@ export function buildSlimTurnMessages(skeleton: DistillSkeleton): KpWireMessage[
     skeleton.kind === 'opening'
       ? buildRoomOpeningMessages(input, skeleton.ragContext)
       : buildRoomTurnMessages(input, skeleton.ragContext, skeleton.batchContent)
-  return pruneForSeqCap(injectCharacterRoster(base, skeleton.characters) as KpWireMessage[])
+  return pruneForSeqCap(injectCharacterRoster(base, skeleton.characters, skeleton) as KpWireMessage[])
 }
 
 function makeMutatorFactory(characters: Record<string, COCCharacterSheet>, worldDeltas: WorldDeltas) {
