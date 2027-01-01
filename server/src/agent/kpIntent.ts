@@ -66,7 +66,9 @@ const ALL_ACTION_TOOLS = [...new Set([
 
 const ENDGAME = /结束冒险|完结|封存|不玩了|团灭|永久疯狂|成功逃离|真相大白|终止游戏|结局吧|到此为止/
 const QUOTED = /“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|‘[^’]*(?:’|$)|"[^"]*(?:"|$)|'[^']*(?:'|$)/g
-const PAST = /^(?:我们?|他|她|你|对方)?(?:刚才|刚刚|之前|此前|先前|原本|原先|本来|本想|原想|曾经|上次|昨天|说过|说错|还没(?:有)?(?:动手|迈步|动身|开始|行动|出手|打开|进去|离开|走)|尚未(?:动手|迈步|动身|开始|行动|出手|打开|进去|离开|走))/
+const PAST_UNFINISHED_VERB = '(?:动手|迈步|动身|开始|行动|出手|打开|进去|离开|走)'
+const PAST = new RegExp(`^(?:我们?|他|她|你|对方)?(?:刚才|刚刚|之前|此前|先前|原本|原先|本来|本想|原想|曾经|上次|昨天|说过|说错|还没(?:有)?${PAST_UNFINISHED_VERB}|尚未${PAST_UNFINISHED_VERB})`)
+const PAST_COMMA_LEAD = new RegExp(`(?:说过|说错|尚未${PAST_UNFINISHED_VERB}?|还没(?:有)?${PAST_UNFINISHED_VERB})$`)
 const REPORT_CLAUSE = /^(?:上面|下面|里面|外面|背面|这里|那里|纸上|信上|告示上?|通知上?|牌子上?|黑板上?|墙上?|屏幕上?|书上|日志上|记录上|它|他|她|那|这).{0,8}(?:写着|写有|注明|印着|刻着|标着|显示|提到|记录着?|说(?:着)?|发现|停止|取消|放弃)|(?:发现|看到|看见|听到|显示|写着|写有|注明|印着|刻着|标着).{0,8}(?:取消|撤销|撤回|作废|放弃|停止)/
 const CANCEL_LEAD = '(?:我|咱|我们|还是|等等|不过|但|那|就|先|现在|刚才|决定|打算|准备|要|把|将|立刻|立即|马上|赶紧|赶快|赶忙|只好|只能|直接|干脆|彻底|暂且|暂时|重新)*'
 const CANCEL_DIRECT = new RegExp(`^${CANCEL_LEAD}(?:算了(?!算)|停手|收回(?:(?:刚才|之前|先前)?[^，。；！？]{0,8}(?:话|命令|行动|动作|决定|攻击|检定|侦查|移动)|(?:刚才|之前|先前))|不干了|不做了)(?:吧|了)?$`)
@@ -246,7 +248,7 @@ function resolveStatement(raw: string, knownCharacterIds?: ReadonlySet<string>):
     } else if (!(source === 'quoted' && /^(?:我|他|她)?(?:说|提到|喊|问|转述)(?:了|过)?[：:]?$/.test(words))) {
       retained.push(clause)
     }
-    prevPastComma = past && /[，,]$/.test(clause) && /(?:说过|说错|尚未|还没(?:有)?(?:动手|迈步|动身|开始|行动|出手|打开|进去|离开|走))$/.test(words)
+    prevPastComma = past && /[，,]$/.test(clause) && PAST_COMMA_LEAD.test(words)
   }
   return { speaker, retained, withdrawn, removed, source }
 }
