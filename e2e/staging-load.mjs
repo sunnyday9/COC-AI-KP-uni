@@ -17,6 +17,7 @@ import {
 import { durableChatWindowMs } from '../shared/constants/chatRetryMachine.ts'
 import { observePacedActions, PACED_OBSERVATION_GRACE_MS, pacedDeliveryByActionId, recordActionDelivery } from './staging/paced-observation.mjs'
 import { observeCatalogPage } from './staging/catalog-observation.mjs'
+import { observeImportStory, recordReconnectFailure } from './staging/reconnect-import-observation.mjs'
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
 import { loadTargetManifest, TargetManifestError } from './staging/target-manifest.mjs'
 import { redactSecrets, runTargetFixtureLifecycle } from './staging/target-dependencies.mjs'
@@ -503,33 +504,25 @@ async function importStory(serial, phase) {
     return available[serial % available.length]
   }
   imports.push(result)
-  try {
-    const bytes = await source(format, serial + config.seed)
-    result.sourceBytes = bytes.length
-    const form = new FormData()
-    form.append('file', new Blob([bytes]), file)
-    const uploadGateway = gateway()
-    const dispatchAt = performance.now()
-    const uploadRequest = request(uploadGateway, '/api/stories/upload', id, { body: form, method: 'POST' })
-    result.firstDispatchAt = dispatchAt
-    const upload = await uploadRequest
-    result.uploadStatus = upload.status
-    const uploaded = await upload.json()
-    if (!upload.ok || !uploaded.id) return result
-    const preparation = '/api/stories/' + encodeURIComponent(uploaded.id) + '/preparation'
-    const admission = await request(gateway(), preparation, id, {
-      method: 'POST', body: JSON.stringify({ operationId: 'stage126-' + serial }),
-      headers: { 'Content-Type': 'application/json' },
-    })
-    result.admissionStatus = admission.status
-    const body = await admission.json()
-    result.jobId = body.job?.id
-    result.file = uploaded.id
-    result.admittedMs = Date.now() - result.startedAt
-  } catch (error) {
-    result.error = errorTag(error)
-  }
-  return result
+  return observeImportStory(result, {
+    loadSource: () => source(format, serial + config.seed),
+    getGateway: gateway,
+    uploadStory: (bytes, uploadGateway) => {
+      const form = new FormData()
+      form.append('file', new Blob([bytes]), file)
+      return request(uploadGateway, '/api/stories/upload', id, { body: form, method: 'POST' })
+    },
+    admitPreparation: (storyId, prepareGateway) => request(
+      prepareGateway,
+      '/api/stories/' + encodeURIComponent(storyId) + '/preparation',
+      id,
+      {
+        method: 'POST', body: JSON.stringify({ operationId: 'stage126-' + serial }),
+        headers: { 'Content-Type': 'application/json' },
+      },
+    ),
+    atFor,
+  })
 }
 
 async function checkImports(rows, timeoutMs) {
@@ -762,6 +755,8 @@ async function performReconnect(person, gateway, phase, started, cursor, causal)
   if (person.socket?.gatewayFailure || (person.socket?.readyState === WebSocket.OPEN && person.socket.roomVerified)) {
     person.plannedReconnect = phase
   }
+  let failureStage = 'placement'
+  let targetGateway = gates[gateway]
   try {
     if (placement) {
       const drainingGateways = gates.filter((gate) => gate.draining).map(({ replicaId }) => replicaId)
@@ -772,11 +767,13 @@ async function performReconnect(person, gateway, phase, started, cursor, causal)
       })
       if (planned.status !== 'placed') throw Object.assign(new Error(planned.code), { code: planned.code })
       gateway = gates.findIndex((gate) => gate.replicaId === planned.gateway)
+      targetGateway = gates[gateway]
       record.gateway = gateway
       record.replicaId = planned.gateway
       record.constraintException = planned.constraintException
     }
     if (person.socket) {
+      failureStage = 'close'
       person.lastKnownRoomPhase = person.socket.roomPhase ?? person.lastKnownRoomPhase
       person.socket.intentional = true
       if (!person.socket.closeCause) {
@@ -795,6 +792,7 @@ async function performReconnect(person, gateway, phase, started, cursor, causal)
         finishManual: () => finishConnection(person.socket, 1000),
       })
     }
+    failureStage = 'connect'
     Object.assign(record, await connect(person, gateway, cursor))
     person.plannedReconnect = undefined
     const arrived = record.arrivedAt ?? performance.now()
@@ -809,17 +807,23 @@ async function performReconnect(person, gateway, phase, started, cursor, causal)
       durationMs: Math.max(0, Math.round(attemptStarted ? arrived - attemptStarted : 0)),
     })
     if (person.socket.roomVerified && person.pendingPacedChats.size) {
+      failureStage = 'resume'
       record.pacedResends = resendPacedChatsAfterReconnect(person.pendingPacedChats, {
         phase, gateway, send: (action) => send(person, action),
       })
     }
   } catch (error) {
     if (placement && person.socket?.readyState !== WebSocket.OPEN) placement.disconnectClient({ clientId: String(person.id) })
-    record.failure = errorTag(error)
-    recordTimeline('reconnect_failed', {
-      phase: timelinePhaseName, initiator: 'harness', intent, requestId, clientId: person.id,
-      ...(person.room ? { roomId: person.room } : {}),
-      ...causalFields, code: errorTag(error),
+    const finished = performance.now()
+    recordReconnectFailure({
+      record, error, stage: failureStage, gateway: targetGateway,
+      finishedAt: atFor(finished), elapsedMs: Math.max(0, finished - attemptStarted),
+      recordTimeline,
+      timelineFields: {
+        phase: timelinePhaseName, initiator: 'harness', intent, requestId, clientId: person.id,
+        ...(person.room ? { roomId: person.room } : {}),
+        ...causalFields,
+      },
     })
   }
 }

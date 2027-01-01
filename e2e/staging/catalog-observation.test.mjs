@@ -95,3 +95,27 @@ test('catalog evidence preserves unknown failures and discards raw cause details
   assert.equal(record.status, null)
   assert.doesNotMatch(JSON.stringify(record), new RegExp(privateDetail))
 })
+
+test('catalog evidence classifies UND_ERR_ABORTED as cancelled', async () => {
+  const beforeHeaders = {}
+  await observeCatalogPage(beforeHeaders, gateway, async () => {
+    throw new TypeError(privateDetail, { cause: { code: 'UND_ERR_ABORTED', message: privateDetail } })
+  }, atFor)
+  assert.equal(beforeHeaders.failureKind, 'cancelled')
+  assert.equal(beforeHeaders.causeCode, 'UND_ERR_ABORTED')
+  assert.equal(beforeHeaders.status, null)
+  assert.doesNotMatch(JSON.stringify(beforeHeaders), new RegExp(privateDetail))
+
+  const afterHeaders = {}
+  await observeCatalogPage(afterHeaders, gateway, async () => ({
+    ok: true,
+    status: 200,
+    async json() {
+      throw Object.assign(new Error(privateDetail), { code: 'UND_ERR_ABORTED' })
+    },
+  }), atFor)
+  assert.equal(afterHeaders.failureKind, 'cancelled')
+  assert.equal(afterHeaders.causeCode, 'UND_ERR_ABORTED')
+  assert.equal(afterHeaders.status, 200)
+  assert.doesNotMatch(JSON.stringify(afterHeaders), new RegExp(privateDetail))
+})

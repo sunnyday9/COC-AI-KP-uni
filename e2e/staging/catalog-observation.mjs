@@ -7,7 +7,7 @@ const TRANSPORT_CODES = new Set([
   'ERR_STREAM_DESTROYED', 'ERR_SOCKET_CLOSED', 'UND_ERR_SOCKET', 'UND_ERR_CLOSED',
 ])
 
-function catalogFailureKind(error, causeCode, response) {
+export function classifyFailureKind(error, causeCode, response) {
   const kind = classifyErrorKind(error)
   if (kind !== 'error') return kind
   if (response && !response.ok) return 'http'
@@ -37,7 +37,7 @@ export async function observeCatalogPage(record, gateway, fetchPage, atFor) {
   } catch (error) {
     record.failure = errorTag(error)
     record.causeCode = safeCauseCodeFromError(error) ?? safeDiagnosticCode(error?.code, null)
-    record.failureKind = catalogFailureKind(error, record.causeCode, response)
+    record.failureKind = classifyFailureKind(error, record.causeCode, response)
   } finally {
     const finished = performance.now()
     record.finishedAt = atFor(finished)

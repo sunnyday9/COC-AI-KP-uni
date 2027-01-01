@@ -10,6 +10,7 @@ export const SAFE_ERROR_NAMES = Object.freeze([
 
 export const SAFE_STAGES = Object.freeze([
   'preflight', 'config', 'secrets', 'seed', 'fixture_data', 'startup', 'socket_setup', 'traffic',
+  'placement', 'close', 'connect', 'resume', 'source', 'upload', 'upload_response', 'prepare', 'prepare_response',
   'ack', 'effect', 'ready', 'spawn', 'redaction', 'reconcile', 'confirmation', 'probe', 'cleanup',
   'validate', 'beforeSeed', 'runAfterSeed', 'unknown',
 ])
