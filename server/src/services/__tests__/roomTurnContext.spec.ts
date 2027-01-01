@@ -40,7 +40,7 @@ vi.mock('../ragService.js', () => ({
   ]),
 }))
 
-const getAiSetupIssueMock = vi.hoisted(() => vi.fn((): string | null => null))
+const getAiSetupIssueMock = vi.hoisted(() => vi.fn((): string | null | Promise<string> => null))
 vi.mock('../settingsService.js', () => ({
   getAiSetupIssue: getAiSetupIssueMock,
   getAiConfig: vi.fn(() => ({})),
@@ -200,29 +200,48 @@ describe('RoomService 回合上下文收口', () => {
     await updateRoomStart(created.roomId, 'story_x', formerOwner)
     expect((await transferOwnership(formerOwner, created.roomId, successor)).ok).toBe(true)
 
-    getAiSetupIssueMock.mockReturnValue('请在设置中选择或输入 KP 模型。')
+    const missingSetup = '请在设置中选择或输入 KP 模型。'
+    getAiSetupIssueMock.mockReturnValue(missingSetup)
     const paused = await getOrCreateRoom(created.roomId, successor, 'handoff_successor')
     paused.setTurnWindowMs(0)
     await paused.submitPlayerChat(successor, '我检查保留的铜钥匙')
     await vi.waitFor(() => expect(paused.getKpSetupRequired()).toBe(true))
     await vi.waitFor(() => expect(paused.snapshot().pendingTurnMessages).toHaveLength(1))
+    await vi.waitFor(() => expect(paused.isIdle()).toBe(true))
     expect(runKpTurnMock).not.toHaveBeenCalled()
 
     // Simulate process restart: the database snapshot and story-source column
     // are the only durable state carried into the new room instance.
     _clearRoomRegistryForTests()
+    let finishStaleCheck!: (issue: string) => void
+    const staleCheck = new Promise<string>((resolve) => { finishStaleCheck = resolve })
+    getAiSetupIssueMock.mockReturnValueOnce(staleCheck)
     const restored = await getOrCreateRoom(created.roomId, successor, 'handoff_successor')
-    await vi.waitFor(() => expect(restored.snapshot().pendingTurnMessages).toHaveLength(1))
-    expect(restored.getStoryOwnerId()).toBe(formerOwner)
-    expect(runKpTurnMock).not.toHaveBeenCalled()
+    try {
+      await vi.waitFor(() => expect(getAiSetupIssueMock.mock.results.at(-1)?.value).toBe(staleCheck))
+      expect(restored.snapshot().pendingTurnMessages).toHaveLength(1)
+      expect(restored.getStoryOwnerId()).toBe(formerOwner)
+      expect(runKpTurnMock).not.toHaveBeenCalled()
 
-    getAiSetupIssueMock.mockReturnValue(null)
-    expect(await restored.retryKpTurn(successor)).toBe(true)
-    await vi.waitFor(() => expect(runKpTurnMock).toHaveBeenCalledTimes(1))
-    const call = runKpTurnMock.mock.calls[0]!
-    expect(call[0]).toBe(successor)
-    expect((call[1] as { storyContext?: { storyOwnerId?: number } }).storyContext?.storyOwnerId).toBe(formerOwner)
-    expect((call[1].messages as { role: string; content: string }[]).at(-1)?.content).toBe('【handoff_successor】我检查保留的铜钥匙')
+      getAiSetupIssueMock.mockReturnValue(null)
+      expect(await restored.retryKpTurn(successor)).toBe(true)
+      await vi.waitFor(() => expect(runKpTurnMock).toHaveBeenCalledTimes(1))
+      await vi.waitFor(() => expect(restored.isIdle()).toBe(true))
+      expect(restored.getKpSetupRequired()).toBe(false)
+      const call = runKpTurnMock.mock.calls[0]!
+      expect(call[0]).toBe(successor)
+      expect((call[1] as { storyContext?: { storyOwnerId?: number } }).storyContext?.storyOwnerId).toBe(formerOwner)
+      expect((call[1].messages as { role: string; content: string }[]).at(-1)?.content).toBe('【handoff_successor】我检查保留的铜钥匙')
+    } finally {
+      finishStaleCheck(missingSetup)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
+
+    expect.soft(restored.getKpSetupRequired()).toBe(false)
+    expect.soft(restored.snapshot().messages.filter(
+      (message) => message.role === 'system' && message.content.startsWith('KP 已暂停：'),
+    )).toHaveLength(1)
+    expect(runKpTurnMock).toHaveBeenCalledTimes(1)
     expect(restored.snapshot().pendingTurnMessages).toEqual([])
   })
 

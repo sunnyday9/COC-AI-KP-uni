@@ -256,6 +256,8 @@ export class RoomService {
   private storyOwnerId: number | null = null
   private storyRevision: roomStorage.StoryRevisionPin | null = null
   private kpSetupRequired = false
+  private ownerAiSetupCheckSeq = 0
+  private lastAcceptedOwnerAiSetupCheckSeq = 0
   private kpPauseReason: KpPauseReason | null = null
   private kpRetryAt = 0
   private kpPauseOwnerId?: number
@@ -1734,20 +1736,27 @@ export class RoomService {
 
   private async refreshOwnerAiSetupStatus(): Promise<boolean> {
     const ownerId = this.ownerId
+    const ownershipVersion = this.ownershipVersion
+    const checkSeq = ++this.ownerAiSetupCheckSeq
     const issue = await ownerAiSetupIssue(this.roomId, ownerId)
     if (SHARED_ROOMS_ENABLED) {
-      const applied = await withRoomCommand(this.roomId, async () => {
-        if (this.disposed || this.isEnded()) return true
-        if (this.ownerId !== ownerId) return false
+      const outcome = await withRoomCommand(this.roomId, async (): Promise<'applied' | 'ignored' | 'retry'> => {
+        if (this.disposed || this.isEnded()) return 'ignored'
+        if (this.ownerId !== ownerId || this.ownershipVersion !== ownershipVersion) return 'retry'
+        if (checkSeq <= this.lastAcceptedOwnerAiSetupCheckSeq) return 'ignored'
+        this.lastAcceptedOwnerAiSetupCheckSeq = checkSeq
         await this.setKpSetupRequired(issue)
-        return true
+        return 'applied'
       })
-      if (!applied) return this.refreshOwnerAiSetupStatus()
+      if (outcome === 'retry') return this.refreshOwnerAiSetupStatus()
     } else {
-      if (this.ownerId !== ownerId) return this.refreshOwnerAiSetupStatus()
-      await this.setKpSetupRequired(issue)
+      if (this.ownerId !== ownerId || this.ownershipVersion !== ownershipVersion) return this.refreshOwnerAiSetupStatus()
+      if (checkSeq > this.lastAcceptedOwnerAiSetupCheckSeq) {
+        this.lastAcceptedOwnerAiSetupCheckSeq = checkSeq
+        await this.setKpSetupRequired(issue)
+      }
     }
-    return !this.disposed && !this.isEnded() && issue === null
+    return !this.disposed && !this.isEnded() && !this.kpSetupRequired
   }
 
   private async setKpSetupRequired(issue: string | null): Promise<void> {
