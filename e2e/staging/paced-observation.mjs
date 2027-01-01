@@ -27,3 +27,15 @@ export function recordActionDelivery(action, role, replaying, arrivedAt) {
     else action.turn ??= ms
   }
 }
+
+export function pacedDeliveryByActionId(rows) {
+  return Object.fromEntries(rows.map((row) => [row.id, {
+    liveEchoMs: row.echo ?? null,
+    liveTurnMs: row.turn ?? null,
+    completedReceiptMs: row.replies.filter((reply) => reply.status === 'completed').map((reply) => reply.ms),
+    replayEchoMs: row.replayEcho ?? null,
+    replayTurnMs: row.replayTurn ?? null,
+    durableStatus: row.durableStatus ?? null,
+    durableMessageId: row.durableMessageId ?? null,
+  }]))
+}

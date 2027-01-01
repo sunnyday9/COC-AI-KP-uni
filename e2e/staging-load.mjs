@@ -15,7 +15,8 @@ import {
   bindReconnectResumeHook, canResendPacedChat, resendPacedChatsAfterReconnect, runPacedChat, waitForPacedResponse,
 } from './staging/paced-chat.mjs'
 import { durableChatWindowMs } from '../shared/constants/chatRetryMachine.ts'
-import { observePacedActions, PACED_OBSERVATION_GRACE_MS, recordActionDelivery } from './staging/paced-observation.mjs'
+import { observePacedActions, PACED_OBSERVATION_GRACE_MS, pacedDeliveryByActionId, recordActionDelivery } from './staging/paced-observation.mjs'
+import { observeCatalogPage } from './staging/catalog-observation.mjs'
 import { seedAccounts, seedRooms, formats, source } from './staging/fixtures.mjs'
 import { loadTargetManifest, TargetManifestError } from './staging/target-manifest.mjs'
 import { redactSecrets, runTargetFixtureLifecycle } from './staging/target-dependencies.mjs'
@@ -923,19 +924,16 @@ async function browse(index, phase) {
   const cursor = catalogCursors.get(key)
   const available = activeGateways()
   const gate = available[index % available.length]
-  const record = { phase, owner: owner === 1 ? 'large' : 'small', page: cursor ? 'later' : 'first', warm: catalogCursors.has(key) }
-  catalog.push(record)
-  const begun = performance.now()
-  try {
-    const response = await request(gate, '/api/stories?limit=25' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), owner)
-    record.status = response.status
-    const page = await response.json()
-    if (!response.ok || !Array.isArray(page.stories) || page.stories.length > 25) throw new Error('Invalid metadata page')
-    catalogCursors.set(key, page.nextCursor ?? null)
-    record.ms = performance.now() - begun
-  } catch (error) {
-    record.failure = errorTag(error)
+  const record = {
+    phase, requestIndex: index, owner: owner === 1 ? 'large' : 'small',
+    page: cursor ? 'later' : 'first', warm: catalogCursors.has(key),
   }
+  catalog.push(record)
+  const page = await observeCatalogPage(record, gate, () => {
+    const route = '/api/stories?limit=25' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')
+    return request(gate, route, owner)
+  }, atFor)
+  if (page) catalogCursors.set(key, page.nextCursor ?? null)
 }
 
 const catalogCursors = new Map()
@@ -1395,6 +1393,7 @@ function summarizePacedClientDelivery(rows) {
     fromFirstSend: {
       receipt: fromFirstSend('ack'), echo: fromFirstSend('echo'), keeper: fromFirstSend('turn'),
     },
+    byActionId: pacedDeliveryByActionId(rows),
   }
 }
 
