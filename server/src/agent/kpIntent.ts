@@ -222,8 +222,8 @@ function resolveStatement(raw: string, knownCharacterIds?: ReadonlySet<string>):
     }
     if (!clause || /^[，,。；;！!？?]+$/.test(clause)) continue
     const words = clause.replace(/[，,。；;！!？?]+$/, '').trim()
-    const resetPast = /^(?:现在|此刻|如今|重新|改为|改成|改做|改用|换成|而是|但|不过|可是|然而)/.test(words)
-    const past: boolean = PAST.test(words) || (joinedRecipients && prevPastComma && !resetPast)
+    // Only a bare recipient continuation after a speech/unfinished past lead inherits past_report.
+    const past: boolean = PAST.test(words) || (joinedRecipients && prevPastComma && /^(?:对|给|替|为)/.test(words))
     const cancel = isPlayerCancellation(words)
     const negated = isNegated(words)
     const revision = REVISION.test(words)
@@ -246,7 +246,7 @@ function resolveStatement(raw: string, knownCharacterIds?: ReadonlySet<string>):
     } else if (!(source === 'quoted' && /^(?:我|他|她)?(?:说|提到|喊|问|转述)(?:了|过)?[：:]?$/.test(words))) {
       retained.push(clause)
     }
-    prevPastComma = past && /[，,]$/.test(clause)
+    prevPastComma = past && /[，,]$/.test(clause) && /(?:说过|说错|尚未|还没(?:有)?(?:动手|迈步|动身|开始|行动|出手|打开|进去|离开|走))$/.test(words)
   }
   return { speaker, retained, withdrawn, removed, source }
 }

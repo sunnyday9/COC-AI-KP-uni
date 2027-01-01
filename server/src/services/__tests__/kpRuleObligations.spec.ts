@@ -1062,6 +1062,22 @@ describe('rule obligations and tool-free narrative separation', () => {
     expect(pastAfterComma.authorized).toEqual([])
     expect(resolve(pastAfterComma).status).toBe('blocked_ambiguous_target')
 
+    for (const userText of [
+      '我刚才检查了门，我要对 b，做急救。',
+      '我刚才对 a，做急救，我要对 b，做急救。',
+      '我刚才检查了门，我想对 b，做急救。',
+      '我刚才检查了门，我打算对 b，做急救。',
+      '我刚才检查了门，我对 b，做急救。',
+      '我刚才检查了门，先对 b，做急救。',
+      '我刚才检查了门，对 b，做急救。',
+    ]) {
+      const activeAfterPast = build(userText)
+      expect(activeAfterPast.noTools, userText).toBe(false)
+      expect(resolve(activeAfterPast), userText).toMatchObject({
+        status: 'pending', target: { kind: 'character', characterId: 'b' },
+      })
+    }
+
     const cancelled = build('我要对 a，做急救。算了，我只站在原地。')
     expect(cancelled.noTools).toBe(true)
     expect(cancelled.authorized.flatMap((item) => item.expectedTools ?? [])).not.toContain('first_aid')
