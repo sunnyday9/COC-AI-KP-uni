@@ -3,8 +3,8 @@ import { test } from 'node:test'
 import { createOperationRecord } from './lifecycle.mjs'
 import { createTimeline, validateTimeline, validateTimelineRecord } from './timeline.mjs'
 import {
-  attributionGate, classifyClientClosed, classifyErrorKind, collectDiagnosticsReport, sanitizeSetupFailure,
-  summarizeAttribution, validateSetupFailure,
+  attributionGate, classifyClientClosed, classifyErrorKind, collectDiagnosticsReport, inspectGatewayDrainProofs,
+  sanitizeSetupFailure, summarizeAttribution, validateSetupFailure,
 } from './diagnostics.mjs'
 import { isSafeDiagnosticCode, isSafeErrorName } from './safe-diagnostics.mjs'
 import { referenceScorecard } from './workload.mjs'
@@ -2501,4 +2501,116 @@ test('v2 gateway drain rejects foreign bindings and an invalid operation proof',
   const forgedProof = { ...record.evidence.causalProof, exitObservedSeq: 1 }
   const forged = { ...record, evidence: { ...record.evidence, causalProof: forgedProof } }
   assert.throws(() => classify(timeline.list(), forged), { code: 'LIFECYCLE_EVENTS_INVALID' })
+})
+
+test('inspectGatewayDrainProofs pinpoints failing connections while keeping action verdicts fail-closed', () => {
+  const { entries, record } = v2GatewayDrainFixture()
+  const badConnection = { connectionId: 'conn-drain-missing', clientId: 31 }
+  const badClose = {
+    key: 'badClose',
+    atMs: CAUSAL_BASE_MS + 185,
+    input: {
+      phase: 'paced',
+      event: 'client_closed',
+      initiator: 'harness',
+      intent: 'gateway_drain',
+      actionId: record.actionId,
+      replicaId: record.replicaId,
+      instanceId: record.previousInstanceId,
+      revision: SHA,
+      connectionId: badConnection.connectionId,
+      clientId: badConnection.clientId,
+    },
+  }
+  const { timeline, byKey } = causalTimeline([...entries, badClose])
+  const report = collectDiagnosticsReport({
+    timeline,
+    lifecycleEvents: [record],
+    clientClosed: [
+      { connectionId: byKey.close.connectionId, clientId: byKey.close.clientId, roomId: byKey.close.roomId, actionId: record.actionId },
+      { connectionId: badConnection.connectionId, clientId: badConnection.clientId, actionId: record.actionId },
+    ],
+    runId: RUN,
+    deploymentSha: SHA,
+  })
+  assert.equal(report.attribution.status, 'missed')
+  assert.deepEqual(report.diagnostics.clientClosed.rows.map((row) => [row.classification, row.reason]), [
+    ['unclassified', 'causal_time_order_mismatch'],
+    ['unclassified', 'causal_time_order_mismatch'],
+  ])
+
+  const [proof] = inspectGatewayDrainProofs({
+    timeline, lifecycleEvents: [record], runId: RUN, deploymentSha: SHA,
+  })
+  assert.equal(proof.actionId, record.actionId)
+  assert.equal(proof.ok, false)
+  assert.equal(proof.reason, 'causal_time_order_mismatch')
+  assert.deepEqual(proof.actionIssues, [])
+  assert.equal(proof.connections.length, 2)
+  assert.deepEqual(proof.connections[0], {
+    connectionId: 'conn-drain',
+    clientId: 13,
+    timelineId: byKey.close.timelineId,
+    ok: true,
+    noticeCount: 1,
+    closeCode: 1001,
+    closeReasonMatched: true,
+    issues: [],
+  })
+  assert.deepEqual(proof.failingConnections, [{
+    connectionId: 'conn-drain-missing',
+    clientId: 31,
+    timelineId: byKey.badClose.timelineId,
+    ok: false,
+    noticeCount: 0,
+    closeCode: null,
+    closeReasonMatched: false,
+    issues: ['missing_close_code', 'bad_close_reason', 'missing_drain_notice'],
+  }])
+})
+
+test('inspectGatewayDrainProofs reports bad close codes, reasons, duplicate notices, and sequence order mismatches', () => {
+  const { entries, record } = v2GatewayDrainFixture()
+  const [request, notice, close, complete] = entries
+
+  const badCodeTimeline = causalTimeline([
+    request,
+    notice,
+    { ...close, input: { ...close.input, closeCode: 1006, closeReason: undefined } },
+    complete,
+  ]).timeline
+  const [badCode] = inspectGatewayDrainProofs({
+    timeline: badCodeTimeline, lifecycleEvents: [record], runId: RUN, deploymentSha: SHA,
+  })
+  assert.equal(badCode.ok, false)
+  assert.equal(badCode.reason, 'causal_time_order_mismatch')
+  assert.equal(badCode.failingConnections[0].closeCode, 1006)
+  assert.equal(badCode.failingConnections[0].closeReasonMatched, false)
+  assert.deepEqual(badCode.failingConnections[0].issues, ['bad_close_code', 'bad_close_reason'])
+
+  const badSeqTimeline = causalTimeline([
+    request,
+    close,
+    { ...notice, atMs: close.atMs },
+    complete,
+  ]).timeline
+  const [badSeq] = inspectGatewayDrainProofs({
+    timeline: badSeqTimeline, lifecycleEvents: [record], runId: RUN, deploymentSha: SHA,
+  })
+  assert.equal(badSeq.ok, false)
+  assert.deepEqual(badSeq.failingConnections[0].issues, ['seq_order_mismatch'])
+
+  const duplicateNoticeTimeline = causalTimeline([
+    ...entries,
+    { ...notice, key: 'duplicate' },
+  ]).timeline
+  const [dup] = inspectGatewayDrainProofs({
+    timeline: duplicateNoticeTimeline, lifecycleEvents: [record], runId: RUN, deploymentSha: SHA,
+  })
+  assert.equal(dup.ok, false)
+  assert.equal(dup.failingConnections[0].noticeCount, 2)
+  assert.deepEqual(dup.failingConnections[0].issues, ['duplicate_drain_notice'])
+
+  const serialized = JSON.stringify([badCode, badSeq, dup])
+  assert.doesNotMatch(serialized, /"closeReason"/)
 })
