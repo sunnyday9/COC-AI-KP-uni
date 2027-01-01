@@ -1040,6 +1040,8 @@ describe('rule obligations and tool-free narrative separation', () => {
       '我要对 a，做急救，然后我对 b，做急救。',
       '我要对 a，然后对 b，做急救。',
       '我要对 a，对 b，然后做急救。',
+      '我要对 甲，对 b，做急救。',
+      '我要对 b，对 甲，做急救。',
     ]) {
       expect(resolve(build(userText)).status, userText).toBe('blocked_ambiguous_target')
     }
@@ -1049,6 +1051,16 @@ describe('rule obligations and tool-free narrative separation', () => {
     expect(multiple.authorized[0]?.expectedTools).toContain('first_aid')
     expect(multiple.authorized[1]?.expectedTools).toContain('grant_clue')
     expect(resolve(multiple)).toMatchObject({ status: 'pending', target: { kind: 'character', characterId: 'a' } })
+
+    const pastReport = build('我刚才对 a，对 b，做急救。')
+    expect(pastReport.source).toBe('past_report')
+    expect(pastReport.authorized).toEqual([])
+    expect(resolve(pastReport).status).toBe('blocked_ambiguous_target')
+
+    const pastAfterComma = build('我刚才说过，对 a，对 b，做急救。')
+    expect(pastAfterComma.source).toBe('past_report')
+    expect(pastAfterComma.authorized).toEqual([])
+    expect(resolve(pastAfterComma).status).toBe('blocked_ambiguous_target')
 
     const cancelled = build('我要对 a，做急救。算了，我只站在原地。')
     expect(cancelled.noTools).toBe(true)

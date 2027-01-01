@@ -194,8 +194,12 @@ export function buildTurnActionContract(input: BuildTurnActionContractInput): Tu
         isActive: characterId === input.activeCharacterId,
       }))
     : []
-  const knownCharacterIds = new Set(actors.map(({ characterId }) => characterId.toLowerCase()))
-  const details = resolvePlayerActionDetails(input.userText, knownCharacterIds)
+  const knownCharacterTargets = new Set(
+    actors
+      .flatMap(({ characterId, displayName }) => [characterId.toLowerCase(), displayName.trim().toLowerCase()])
+      .filter(Boolean),
+  )
+  const details = resolvePlayerActionDetails(input.userText, knownCharacterTargets)
   const authorized: ContractActionItem[] = details.retainedEntries.map((entry, index) => ({
     id: `auth_${index + 1}`,
     label: entry.text,

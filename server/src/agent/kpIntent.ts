@@ -173,7 +173,7 @@ type Resolution = {
   source: ActionResolutionSource
 }
 
-const FIRST_AID_RECIPIENT_PHRASE = /^(?:(?:然后|接着|随后|再|并|并且|同时|以及|而且|还有)[ \t\u3000]*)?(?:我们?|咱)?[ \t\u3000]*(?:先|要|想|打算|准备)?[ \t\u3000]*(?:对|给|替|为)[ \t\u3000]*([^\r\n]+?)[ \t\u3000]*[，,]$/
+const FIRST_AID_RECIPIENT_PHRASE = /^(?:(?:然后|接着|随后|再|并|并且|同时|以及|而且|还有)[ \t\u3000]*)?(?:我们?|咱)?[ \t\u3000]*(?:刚才|刚刚|之前|此前|先前|原本|原先|本来|本想|原想|曾经|上次|昨天)?[ \t\u3000]*(?:先|要|想|打算|准备)?[ \t\u3000]*(?:对|给|替|为)[ \t\u3000]*([^\r\n]+?)[ \t\u3000]*[，,]$/
 const FIRST_AID_ACTION_START = new RegExp(
   '^[ \\t\\u3000]*(?:(?:先|做|进行)[ \\t\\u3000]*)*' + REOPEN_CARE.source,
 )
@@ -197,8 +197,10 @@ function resolveStatement(raw: string, knownCharacterIds?: ReadonlySet<string>):
   })
   let source: ActionResolutionSource = removed.size ? 'quoted' : 'none'
   const clauses = text.split(/(?<=[，,。；;！!？?\n])|(?=只(?:拿|收|站|做|是|看|想)|而是|转而|现在|改成|改为|改做|改用|换成|然后|接着|随后|但我|我改)/)
+  let prevPastComma = false
   for (let index = 0; index < clauses.length; index++) {
     let clause = clauses[index]!.trim()
+    let joinedRecipients = false
     if (knownCharacterIds) {
       let end = index
       let matched = true
@@ -214,12 +216,14 @@ function resolveStatement(raw: string, knownCharacterIds?: ReadonlySet<string>):
       }
       if (end > index && matched && end < clauses.length && FIRST_AID_ACTION_START.test(clauses[end]!)) {
         clause = clauses.slice(index, end + 1).map((part) => part.trim()).join('')
+        joinedRecipients = true
         index = end
       }
     }
     if (!clause || /^[，,。；;！!？?]+$/.test(clause)) continue
     const words = clause.replace(/[，,。；;！!？?]+$/, '').trim()
-    const past = PAST.test(words)
+    const resetPast = /^(?:现在|此刻|如今|重新|改为|改成|改做|改用|换成|而是|但|不过|可是|然而)/.test(words)
+    const past: boolean = PAST.test(words) || (joinedRecipients && prevPastComma && !resetPast)
     const cancel = isPlayerCancellation(words)
     const negated = isNegated(words)
     const revision = REVISION.test(words)
@@ -242,6 +246,7 @@ function resolveStatement(raw: string, knownCharacterIds?: ReadonlySet<string>):
     } else if (!(source === 'quoted' && /^(?:我|他|她)?(?:说|提到|喊|问|转述)(?:了|过)?[：:]?$/.test(words))) {
       retained.push(clause)
     }
+    prevPastComma = past && /[，,]$/.test(clause)
   }
   return { speaker, retained, withdrawn, removed, source }
 }
