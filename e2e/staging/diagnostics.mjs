@@ -54,7 +54,7 @@ const UNCLASSIFIED_REASONS = new Set([
 ])
 const CANCELLED_CODES = new Set([
   'ABORT_ERR', 'LIFECYCLE_ABORTED', 'ABORTED', 'ERR_CANCELED', 'ERR_ABORTED', 'TARGET_LIFECYCLE_ABORTED',
-  'AbortError',
+  'UND_ERR_ABORTED', 'AbortError',
 ])
 const TIMEOUT_CODES = new Set([
   'TimeoutError', 'join_timeout', 'worker_recovery_timeout', 'replace_timeout', 'gateway_drain_timeout',
