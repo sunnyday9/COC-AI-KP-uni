@@ -246,35 +246,37 @@ export function resolveFirstAidTarget(
     }
     return new RegExp(`(?:对|给|替|为|救|治|急救|包扎|止血|治疗)\\s*${escaped}(?![A-Za-z0-9_])(?!\\s+[A-Za-z])`, 'i').test(careText)
   })
-  if (idMatchedEntries.length === 1) {
-    const chosen = idMatchedEntries[0]!
-    if (!allowed(chosen.id)) {
+  const uniqueNames = [...new Set(entries.map((entry) => entry.displayName).filter(Boolean))]
+    .sort((a, b) => b.length - a.length)
+  const matchedNames = uniqueNames.filter((name) => careText.includes(name))
+  if (idMatchedEntries.length > 0) {
+    const nameMatchedEntries = entries.filter((entry) => matchedNames.includes(entry.displayName))
+    const unionEntries = entries.filter((entry) =>
+      idMatchedEntries.some((m) => m.id === entry.id) || nameMatchedEntries.some((m) => m.id === entry.id))
+    if (unionEntries.length === 1) {
+      const chosen = unionEntries[0]!
+      if (!allowed(chosen.id)) {
+        return {
+          target: { kind: 'unauthorized', characterId: chosen.id, displayName: chosen.displayName },
+          status: 'blocked_unauthorized_target',
+          reason: 'unauthorized_target',
+        }
+      }
       return {
-        target: { kind: 'unauthorized', characterId: chosen.id, displayName: chosen.displayName },
-        status: 'blocked_unauthorized_target',
-        reason: 'unauthorized_target',
+        target: { kind: 'character', characterId: chosen.id, displayName: chosen.displayName },
+        status: 'pending',
       }
     }
     return {
-      target: { kind: 'character', characterId: chosen.id, displayName: chosen.displayName },
-      status: 'pending',
-    }
-  }
-  if (idMatchedEntries.length > 1) {
-    return {
       target: {
         kind: 'ambiguous',
-        candidates: idMatchedEntries.map((entry) => entry.id),
-        rawTarget: idMatchedEntries.map((entry) => entry.id).join('、'),
+        candidates: unionEntries.map((entry) => entry.id),
+        rawTarget: [...new Set([...idMatchedEntries.map((entry) => entry.id), ...matchedNames])].join('、'),
       },
       status: 'blocked_ambiguous_target',
       reason: 'ambiguous_character_id',
     }
   }
-
-  const uniqueNames = [...new Set(entries.map((entry) => entry.displayName).filter(Boolean))]
-    .sort((a, b) => b.length - a.length)
-  const matchedNames = uniqueNames.filter((name) => careText.includes(name))
   if (matchedNames.length > 0) {
     let matchedEntries = entries.filter((entry) => matchedNames.includes(entry.displayName))
     if (matchedNames.length > 1 && speakerId) {

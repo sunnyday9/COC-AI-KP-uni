@@ -66,7 +66,9 @@ const ALL_ACTION_TOOLS = [...new Set([
 
 const ENDGAME = /结束冒险|完结|封存|不玩了|团灭|永久疯狂|成功逃离|真相大白|终止游戏|结局吧|到此为止/
 const QUOTED = /“[^”]*(?:”|$)|「[^」]*(?:」|$)|『[^』]*(?:』|$)|‘[^’]*(?:’|$)|"[^"]*(?:"|$)|'[^']*(?:'|$)/g
-const PAST = /^(?:我们?|他|她|你|对方)?(?:刚才|刚刚|之前|此前|先前|原本|原先|本来|本想|原想|曾经|上次|昨天|说过|说错|还没(?:有)?(?:动手|迈步|动身|开始|行动|出手|打开|进去|离开|走)|尚未(?:动手|迈步|动身|开始|行动|出手|打开|进去|离开|走))/
+const PAST_UNFINISHED_VERB = '(?:动手|迈步|动身|开始|行动|出手|打开|进去|离开|走)'
+const PAST = new RegExp(`^(?:我们?|他|她|你|对方)?(?:刚才|刚刚|之前|此前|先前|原本|原先|本来|本想|原想|曾经|上次|昨天|说过|说错|还没(?:有)?${PAST_UNFINISHED_VERB}|尚未${PAST_UNFINISHED_VERB})`)
+const PAST_COMMA_LEAD = new RegExp(`(?:说过|说错|尚未${PAST_UNFINISHED_VERB}?|还没(?:有)?${PAST_UNFINISHED_VERB})$`)
 const REPORT_CLAUSE = /^(?:上面|下面|里面|外面|背面|这里|那里|纸上|信上|告示上?|通知上?|牌子上?|黑板上?|墙上?|屏幕上?|书上|日志上|记录上|它|他|她|那|这).{0,8}(?:写着|写有|注明|印着|刻着|标着|显示|提到|记录着?|说(?:着)?|发现|停止|取消|放弃)|(?:发现|看到|看见|听到|显示|写着|写有|注明|印着|刻着|标着).{0,8}(?:取消|撤销|撤回|作废|放弃|停止)/
 const CANCEL_LEAD = '(?:我|咱|我们|还是|等等|不过|但|那|就|先|现在|刚才|决定|打算|准备|要|把|将|立刻|立即|马上|赶紧|赶快|赶忙|只好|只能|直接|干脆|彻底|暂且|暂时|重新)*'
 const CANCEL_DIRECT = new RegExp(`^${CANCEL_LEAD}(?:算了(?!算)|停手|收回(?:(?:刚才|之前|先前)?[^，。；！？]{0,8}(?:话|命令|行动|动作|决定|攻击|检定|侦查|移动)|(?:刚才|之前|先前))|不干了|不做了)(?:吧|了)?$`)
@@ -173,8 +175,13 @@ type Resolution = {
   source: ActionResolutionSource
 }
 
+const FIRST_AID_RECIPIENT_PHRASE = /^(?:(?:然后|接着|随后|再|并|并且|同时|以及|而且|还有)[ \t\u3000]*)?(?:我们?|咱)?[ \t\u3000]*(?:刚才|刚刚|之前|此前|先前|原本|原先|本来|本想|原想|曾经|上次|昨天)?[ \t\u3000]*(?:先|要|想|打算|准备)?[ \t\u3000]*(?:对|给|替|为)[ \t\u3000]*([^\r\n]+?)[ \t\u3000]*[，,]$/
+const FIRST_AID_ACTION_START = new RegExp(
+  '^[ \\t\\u3000]*(?:(?:先|做|进行)[ \\t\\u3000]*)*' + REOPEN_CARE.source,
+)
+
 /** Resolve corrections within one speaker's message, never across a merged room turn. */
-function resolveStatement(raw: string): Resolution {
+function resolveStatement(raw: string, knownCharacterIds?: ReadonlySet<string>): Resolution {
   const removed = new Set<string>()
   const retained: string[] = []
   const withdrawn: string[] = []
@@ -192,11 +199,33 @@ function resolveStatement(raw: string): Resolution {
   })
   let source: ActionResolutionSource = removed.size ? 'quoted' : 'none'
   const clauses = text.split(/(?<=[，,。；;！!？?\n])|(?=只(?:拿|收|站|做|是|看|想)|而是|转而|现在|改成|改为|改做|改用|换成|然后|接着|随后|但我|我改)/)
-  for (const part of clauses) {
-    const clause = part.trim()
+  let prevPastComma = false
+  for (let index = 0; index < clauses.length; index++) {
+    let clause = clauses[index]!.trim()
+    let joinedRecipients = false
+    if (knownCharacterIds) {
+      let end = index
+      let matched = true
+      while (end < clauses.length) {
+        const candidate = clauses[end]!.trim()
+        const recipientId = FIRST_AID_RECIPIENT_PHRASE.exec(candidate)?.[1]?.trim().toLowerCase()
+        if (!recipientId || !knownCharacterIds.has(recipientId)) {
+          matched = false
+          break
+        }
+        end += 1
+        if (end < clauses.length && FIRST_AID_ACTION_START.test(clauses[end]!)) break
+      }
+      if (end > index && matched && end < clauses.length && FIRST_AID_ACTION_START.test(clauses[end]!)) {
+        clause = clauses.slice(index, end + 1).map((part) => part.trim()).join('')
+        joinedRecipients = true
+        index = end
+      }
+    }
     if (!clause || /^[，,。；;！!？?]+$/.test(clause)) continue
     const words = clause.replace(/[，,。；;！!？?]+$/, '').trim()
-    const past = PAST.test(words)
+    // Only a bare recipient continuation after a speech/unfinished past lead inherits past_report.
+    const past: boolean = PAST.test(words) || (joinedRecipients && prevPastComma && /^(?:对|给|替|为)/.test(words))
     const cancel = isPlayerCancellation(words)
     const negated = isNegated(words)
     const revision = REVISION.test(words)
@@ -219,13 +248,17 @@ function resolveStatement(raw: string): Resolution {
     } else if (!(source === 'quoted' && /^(?:我|他|她)?(?:说|提到|喊|问|转述)(?:了|过)?[：:]?$/.test(words))) {
       retained.push(clause)
     }
+    prevPastComma = past && /[，,]$/.test(clause) && PAST_COMMA_LEAD.test(words)
   }
   return { speaker, retained, withdrawn, removed, source }
 }
 
-export function resolvePlayerActionDetails(userText: string): PlayerActionResolutionDetails {
+export function resolvePlayerActionDetails(
+  userText: string,
+  knownCharacterIds?: ReadonlySet<string>,
+): PlayerActionResolutionDetails {
   const raw = String(userText ?? '').trim()
-  const statements = raw.split(/\n(?=【[^】]+】)/).map(resolveStatement)
+  const statements = raw.split(/\n(?=【[^】]+】)/).map((statement) => resolveStatement(statement, knownCharacterIds))
   const inactive = new Set(statements.flatMap(s => [...s.removed]))
   const stripClause = (value: string) => value.replace(/^[，,。；;！!？?]+/, '').replace(/[，,。；;！!？?]+$/, '').trim()
   const retainedEntries: StatementClauseEntry[] = statements

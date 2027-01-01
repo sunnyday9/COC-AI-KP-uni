@@ -181,7 +181,6 @@ function resolveSpeakerCharacterId(
 }
 
 export function buildTurnActionContract(input: BuildTurnActionContractInput): TurnActionContract {
-  const details = resolvePlayerActionDetails(input.userText)
   const allowedSet = input.allowedCharacterIds
     ? new Set(input.allowedCharacterIds)
     : input.characters
@@ -195,6 +194,12 @@ export function buildTurnActionContract(input: BuildTurnActionContractInput): Tu
         isActive: characterId === input.activeCharacterId,
       }))
     : []
+  const knownCharacterTargets = new Set(
+    actors
+      .flatMap(({ characterId, displayName }) => [characterId.toLowerCase(), displayName.trim().toLowerCase()])
+      .filter(Boolean),
+  )
+  const details = resolvePlayerActionDetails(input.userText, knownCharacterTargets)
   const authorized: ContractActionItem[] = details.retainedEntries.map((entry, index) => ({
     id: `auth_${index + 1}`,
     label: entry.text,
