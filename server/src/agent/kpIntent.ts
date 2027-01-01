@@ -173,7 +173,7 @@ type Resolution = {
   source: ActionResolutionSource
 }
 
-const FIRST_AID_RECIPIENT_PHRASE = /^(?:我们?|咱)?[ \t\u3000]*(?:先|要|想|打算|准备)?[ \t\u3000]*(?:对|给|替|为)[ \t\u3000]*([^\r\n]+?)[ \t\u3000]*[，,]$/
+const FIRST_AID_RECIPIENT_PHRASE = /^(?:(?:然后|接着|随后|再|并|并且|同时|以及|而且|还有)[ \t\u3000]*)?(?:我们?|咱)?[ \t\u3000]*(?:先|要|想|打算|准备)?[ \t\u3000]*(?:对|给|替|为)[ \t\u3000]*([^\r\n]+?)[ \t\u3000]*[，,]$/
 const FIRST_AID_ACTION_START = new RegExp(
   '^[ \\t\\u3000]*(?:(?:先|做|进行)[ \\t\\u3000]*)*' + REOPEN_CARE.source,
 )
@@ -199,11 +199,23 @@ function resolveStatement(raw: string, knownCharacterIds?: ReadonlySet<string>):
   const clauses = text.split(/(?<=[，,。；;！!？?\n])|(?=只(?:拿|收|站|做|是|看|想)|而是|转而|现在|改成|改为|改做|改用|换成|然后|接着|随后|但我|我改)/)
   for (let index = 0; index < clauses.length; index++) {
     let clause = clauses[index]!.trim()
-    const next = clauses[index + 1]
-    const recipientId = knownCharacterIds && FIRST_AID_RECIPIENT_PHRASE.exec(clause)?.[1]?.trim().toLowerCase()
-    if (recipientId && knownCharacterIds?.has(recipientId) && next && FIRST_AID_ACTION_START.test(next)) {
-      clause += next.trim()
-      index += 1
+    if (knownCharacterIds) {
+      let end = index
+      let matched = true
+      while (end < clauses.length) {
+        const candidate = clauses[end]!.trim()
+        const recipientId = FIRST_AID_RECIPIENT_PHRASE.exec(candidate)?.[1]?.trim().toLowerCase()
+        if (!recipientId || !knownCharacterIds.has(recipientId)) {
+          matched = false
+          break
+        }
+        end += 1
+        if (end < clauses.length && FIRST_AID_ACTION_START.test(clauses[end]!)) break
+      }
+      if (end > index && matched && end < clauses.length && FIRST_AID_ACTION_START.test(clauses[end]!)) {
+        clause = clauses.slice(index, end + 1).map((part) => part.trim()).join('')
+        index = end
+      }
     }
     if (!clause || /^[，,。；;！!？?]+$/.test(clause)) continue
     const words = clause.replace(/[，,。；;！!？?]+$/, '').trim()

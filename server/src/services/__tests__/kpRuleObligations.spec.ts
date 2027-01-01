@@ -1034,6 +1034,15 @@ describe('rule obligations and tool-free narrative separation', () => {
     expect(resolve(build('我要做急救。')).status).toBe('blocked_ambiguous_target')
     expect(resolve(build('我要对 a 做侦查检定，做急救。')).status).toBe('blocked_ambiguous_target')
     expect(resolve(build('我给甲纸条，做急救。')).status).toBe('blocked_ambiguous_target')
+    for (const userText of [
+      '我要对 a，对 b，做急救。',
+      '我要对 a，我要对 b，做急救。',
+      '我要对 a，做急救，然后我对 b，做急救。',
+      '我要对 a，然后对 b，做急救。',
+      '我要对 a，对 b，然后做急救。',
+    ]) {
+      expect(resolve(build(userText)).status, userText).toBe('blocked_ambiguous_target')
+    }
 
     const multiple = build('我要对 a，做急救，然后检查门。')
     expect(multiple.authorized).toHaveLength(2)
