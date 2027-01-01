@@ -1014,4 +1014,59 @@ describe('rule obligations and tool-free narrative separation', () => {
     )
     expect(JSON.stringify(rejRun.requests.at(-1)!.messages)).not.toContain('first_aid')
   })
+
+  it('retains an explicit First Aid recipient across a comma', () => {
+    const characters = { a: makeSheet('甲'), b: makeSheet('乙') }
+    const build = (userText: string, allowedCharacterIds = new Set(['a', 'b'])) => buildTurnActionContract({
+      turnId: 't_care_comma', userText, characters, activeCharacterId: 'b', allowedCharacterIds,
+    })
+    const resolve = (contract: ReturnType<typeof build>) =>
+      resolveFirstAidTarget(contract, characters, new Set(contract.allowedCharacterIds), 'b')
+
+    for (const userText of ['我要对 a，做急救。', '我要对 a, 做急救。']) {
+      expect(resolve(build(userText)), userText).toMatchObject({
+        status: 'pending', target: { kind: 'character', characterId: 'a' },
+      })
+    }
+    expect(resolve(build('我要对 a，做急救。', new Set(['b'])))).toMatchObject({
+      status: 'blocked_unauthorized_target', target: { kind: 'unauthorized', characterId: 'a' },
+    })
+    expect(resolve(build('我要做急救。')).status).toBe('blocked_ambiguous_target')
+    expect(resolve(build('我要对 a 做侦查检定，做急救。')).status).toBe('blocked_ambiguous_target')
+
+    const multiple = build('我要对 a，做急救，然后检查门。')
+    expect(multiple.authorized).toHaveLength(2)
+    expect(multiple.authorized[0]?.expectedTools).toContain('first_aid')
+    expect(multiple.authorized[1]?.expectedTools).toContain('grant_clue')
+    expect(resolve(multiple)).toMatchObject({ status: 'pending', target: { kind: 'character', characterId: 'a' } })
+
+    const cancelled = build('我要对 a，做急救。算了，我只站在原地。')
+    expect(cancelled.noTools).toBe(true)
+    expect(cancelled.authorized.flatMap((item) => item.expectedTools ?? [])).not.toContain('first_aid')
+  })
+
+  it('requires direct evidence for a guess after an exclamation mark', () => {
+    const contract = buildTurnActionContract({
+      turnId: 't_guess_exclamation', userText: '我猜！周三闭馆检修。', characters: null, activeCharacterId: null,
+    })
+    const clue = '公告：周三闭馆检修。'
+    const draft = '确实是周三闭馆检修。'
+    const view = {
+      contract,
+      receipt: {
+        schemaVersion: TURN_OUTCOME_RECEIPT_VERSION, contractVersion: TURN_ACTION_CONTRACT_VERSION,
+        turnId: contract.turnId, actorIds: [], activeCharacterId: null,
+        beforeStateHash: 'a', afterStateHash: 'a', entries: [], successfulChecks: [],
+        worldDeltas: { cluesAdded: [] }, actionContract: contract,
+      },
+      authorizedDisclosable: [], restrictedTexts: [], knownSceneNames: [],
+      currentScene: '前厅', priorContextTexts: [clue], characters: null,
+    }
+    const historyOnly = validateNarrativeDraft(draft, view)
+    expect(historyOnly.accepted).toBe(false)
+    expect(historyOnly.violations).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'ungrounded_fact' })]))
+    expect(validateNarrativeDraft(draft, {
+      ...view, authorizedDisclosable: [clue], priorContextTexts: [],
+    }).accepted).toBe(true)
+  })
 })
