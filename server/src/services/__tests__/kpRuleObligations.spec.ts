@@ -1023,7 +1023,7 @@ describe('rule obligations and tool-free narrative separation', () => {
     const resolve = (contract: ReturnType<typeof build>) =>
       resolveFirstAidTarget(contract, characters, new Set(contract.allowedCharacterIds), 'b')
 
-    for (const userText of ['我要对 a，做急救。', '我要对 a, 做急救。']) {
+    for (const userText of ['我要对 a，做急救。', '我要对 A, 做急救。']) {
       expect(resolve(build(userText)), userText).toMatchObject({
         status: 'pending', target: { kind: 'character', characterId: 'a' },
       })
@@ -1033,6 +1033,7 @@ describe('rule obligations and tool-free narrative separation', () => {
     })
     expect(resolve(build('我要做急救。')).status).toBe('blocked_ambiguous_target')
     expect(resolve(build('我要对 a 做侦查检定，做急救。')).status).toBe('blocked_ambiguous_target')
+    expect(resolve(build('我给甲纸条，做急救。')).status).toBe('blocked_ambiguous_target')
 
     const multiple = build('我要对 a，做急救，然后检查门。')
     expect(multiple.authorized).toHaveLength(2)

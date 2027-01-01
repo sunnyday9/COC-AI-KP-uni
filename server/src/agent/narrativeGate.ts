@@ -558,7 +558,7 @@ export function validateNarrativeDraft(draft: string, view: NarrativeView): Narr
     }
   }
 
-  const guessMatch = /(?:我猜|猜是|是不是|难道是|莫非是)(?:[\s，,。：:；;、]*(?:就是|是))?[\s，,。：:；;、]*([^\n，,。；;！!？?]*)/.exec(view.contract.rawUserText)
+  const guessMatch = /(?:我猜|猜是|是不是|难道是|莫非是)(?:[\s，,。：:；;、！!]*(?:就是|是))?[\s，,。：:；;、！!]*([^\n，,。；;！!？?]*)/.exec(view.contract.rawUserText)
   if (guessMatch) {
     const confirmsGuess = hasUnnegatedMatch(text, /(?:你猜对了|猜得没错|确实是|没错[，,、]?就是)/)
     if (confirmsGuess) {

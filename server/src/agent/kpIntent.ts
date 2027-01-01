@@ -173,8 +173,13 @@ type Resolution = {
   source: ActionResolutionSource
 }
 
+const FIRST_AID_RECIPIENT_PHRASE = /^(?:我们?|咱)?[ \t\u3000]*(?:先|要|想|打算|准备)?[ \t\u3000]*(?:对|给|替|为)[ \t\u3000]*([^\r\n]+?)[ \t\u3000]*[，,]$/
+const FIRST_AID_ACTION_START = new RegExp(
+  '^[ \\t\\u3000]*(?:(?:先|做|进行)[ \\t\\u3000]*)*' + REOPEN_CARE.source,
+)
+
 /** Resolve corrections within one speaker's message, never across a merged room turn. */
-function resolveStatement(raw: string): Resolution {
+function resolveStatement(raw: string, knownCharacterIds?: ReadonlySet<string>): Resolution {
   const removed = new Set<string>()
   const retained: string[] = []
   const withdrawn: string[] = []
@@ -192,8 +197,14 @@ function resolveStatement(raw: string): Resolution {
   })
   let source: ActionResolutionSource = removed.size ? 'quoted' : 'none'
   const clauses = text.split(/(?<=[，,。；;！!？?\n])|(?=只(?:拿|收|站|做|是|看|想)|而是|转而|现在|改成|改为|改做|改用|换成|然后|接着|随后|但我|我改)/)
-  for (const part of clauses) {
-    const clause = part.trim()
+  for (let index = 0; index < clauses.length; index++) {
+    let clause = clauses[index]!.trim()
+    const next = clauses[index + 1]
+    const recipientId = knownCharacterIds && FIRST_AID_RECIPIENT_PHRASE.exec(clause)?.[1]?.trim().toLowerCase()
+    if (recipientId && knownCharacterIds?.has(recipientId) && next && FIRST_AID_ACTION_START.test(next)) {
+      clause += next.trim()
+      index += 1
+    }
     if (!clause || /^[，,。；;！!？?]+$/.test(clause)) continue
     const words = clause.replace(/[，,。；;！!？?]+$/, '').trim()
     const past = PAST.test(words)
@@ -223,9 +234,12 @@ function resolveStatement(raw: string): Resolution {
   return { speaker, retained, withdrawn, removed, source }
 }
 
-export function resolvePlayerActionDetails(userText: string): PlayerActionResolutionDetails {
+export function resolvePlayerActionDetails(
+  userText: string,
+  knownCharacterIds?: ReadonlySet<string>,
+): PlayerActionResolutionDetails {
   const raw = String(userText ?? '').trim()
-  const statements = raw.split(/\n(?=【[^】]+】)/).map(resolveStatement)
+  const statements = raw.split(/\n(?=【[^】]+】)/).map((statement) => resolveStatement(statement, knownCharacterIds))
   const inactive = new Set(statements.flatMap(s => [...s.removed]))
   const stripClause = (value: string) => value.replace(/^[，,。；;！!？?]+/, '').replace(/[，,。；;！!？?]+$/, '').trim()
   const retainedEntries: StatementClauseEntry[] = statements
