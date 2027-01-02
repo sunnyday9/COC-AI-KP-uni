@@ -404,6 +404,62 @@ describe('ending navigation and markdown export (C-4, C-16)', () => {
     }
   })
 
+  it('disables export until the route room is joined, snapshots state before awaiting, and blocks concurrent exports', async () => {
+    state.store!.phase = 'ended'
+    state.store!.roomId = 'other-room'
+    state.store!.connectionState = 'joining'
+    state.store!.storyId = 'fog-archive'
+    state.store!.ending = { outcome: 'victory', title: '原始结局', summary: '完整归档。' }
+    state.store!.clues = [{ id: 'c1', description: '线索甲' }]
+
+    const wrapper = mount(GameEndPage, { global: { stubs } })
+    try {
+      state.onLoad?.({ roomId: 'room-1', storyName: encodeURIComponent('雾中档案') })
+      await nextTick()
+
+      expect(wrapper.find('.export-md-btn').attributes('disabled')).toBeDefined()
+      expect(wrapper.find('.export-json-btn').attributes('disabled')).toBeDefined()
+      await wrapper.find('.export-md-btn').trigger('click')
+      await flushPromises()
+      expect(state.roomHistory).not.toHaveBeenCalled()
+      expect(state.downloadText).not.toHaveBeenCalled()
+
+      let resolvePage!: (value: { messages: unknown[]; nextBefore: string | null }) => void
+      state.roomHistory.mockImplementationOnce(() => new Promise((resolve) => { resolvePage = resolve }))
+      state.store!.roomId = 'room-1'
+      state.store!.connectionState = 'joined'
+      await nextTick()
+
+      expect(wrapper.find('.export-md-btn').attributes('disabled')).toBeUndefined()
+      await wrapper.find('.export-md-btn').trigger('click')
+      await wrapper.find('.export-json-btn').trigger('click')
+      expect(state.roomHistory).toHaveBeenCalledTimes(1)
+      expect(state.roomHistory).toHaveBeenCalledWith('room-1', null, 100)
+
+      state.store!.roomId = 'switched-room'
+      state.store!.storyId = 'wrong-story'
+      state.store!.ending = null
+      state.store!.clues = []
+      resolvePage({
+        messages: [{ id: 'm1', role: 'kp', content: '归档对话', timestamp: 10 }],
+        nextBefore: null,
+      })
+      await flushPromises()
+
+      expect(state.downloadText).toHaveBeenCalledTimes(1)
+      expect(state.downloadText.mock.calls[0]?.[0]).toBe('ending-report-room-1.md')
+      const md = String(state.downloadText.mock.calls[0]?.[1] ?? '')
+      expect(md).toContain('# 结局报告：原始结局')
+      expect(md).toContain('- **故事**: 雾中档案')
+      expect(md).toContain('- **房间**: room-1')
+      expect(md).toContain('- 线索甲')
+      expect(md).toContain('归档对话')
+      expect(md).not.toContain('wrong-story')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('shows read-only ended review bar for both player and observer without calling leaveAndClear', async () => {
     for (const isObserver of [false, true]) {
       state.uniApi.redirectTo.mockReset()

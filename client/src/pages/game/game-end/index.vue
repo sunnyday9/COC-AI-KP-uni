@@ -26,6 +26,10 @@ const roomStore = useRoomStore()
 
 const storyName = ref('')
 const routeRoomId = ref('')
+const activeRoomId = computed(() => routeRoomId.value || roomStore.roomId || '')
+const canExport = computed(() =>
+  Boolean(activeRoomId.value) && roomStore.roomId === activeRoomId.value && roomStore.connectionState === 'joined',
+)
 const endingState = computed(() => (roomStore.ending as EndingView | null) ?? null)
 const storyId = computed(() => roomStore.storyId)
 const playerName = computed(() => roomStore.selfName)
@@ -91,31 +95,44 @@ const outcomeColor = computed(() => {
   }
 })
 
+function cloneEndingSnapshot(ending: EndingView | null): EndingView | null {
+  if (!ending) return null
+  return {
+    ...ending,
+    ...(Array.isArray(ending.keyFacts) ? { keyFacts: [...ending.keyFacts] } : {}),
+    ...(Array.isArray(ending.epilogueOptions) ? { epilogueOptions: [...ending.epilogueOptions] } : {}),
+    ...(Array.isArray(ending.scenesVisited) ? { scenesVisited: [...ending.scenesVisited] } : {}),
+    ...(Array.isArray(ending.cluesObtained) ? { cluesObtained: [...ending.cluesObtained] } : {}),
+    ...(ending.finalSnapshot && typeof ending.finalSnapshot === 'object' ? { finalSnapshot: { ...ending.finalSnapshot } } : {}),
+  }
+}
+
 async function exportReport(format: 'markdown' | 'json') {
   if (exportingFormat.value !== null) return
-  const rid = roomStore.roomId || routeRoomId.value
-  if (!rid) return
+  const rid = activeRoomId.value
+  if (!rid || roomStore.roomId !== rid || roomStore.connectionState !== 'joined') return
   exportingFormat.value = format
   exportError.value = ''
+  const fallbackMessages = roomStore.messages
+    .filter((msg) => !(msg as { pending?: boolean }).pending)
+    .map((msg) => roomStore.toMessage(msg))
+  const reportBase = buildInvestigationReportData({
+    roomId: rid,
+    storyId: roomStore.storyId,
+    storyName: storyName.value,
+    ending: cloneEndingSnapshot(endingState.value),
+    scene: roomStore.scene,
+    clues: roomStore.clues,
+    members: roomStore.members,
+    characters: roomStore.characters,
+    transcript: [],
+  })
   try {
-    const fallbackMessages = roomStore.messages
-      .filter((msg) => !(msg as { pending?: boolean }).pending)
-      .map((msg) => roomStore.toMessage(msg))
     const transcript = await fetchFullRoomTranscript(
       (before, limit) => getBridge().roomHistory(rid, before, limit),
       fallbackMessages,
     )
-    const report = buildInvestigationReportData({
-      roomId: rid,
-      storyId: roomStore.storyId,
-      storyName: storyName.value,
-      ending: endingState.value,
-      scene: roomStore.scene,
-      clues: roomStore.clues,
-      members: roomStore.members,
-      characters: roomStore.characters,
-      transcript,
-    })
+    const report = { ...reportBase, transcript }
     if (format === 'markdown') {
       downloadText(
         buildReportFilename('ending-report', rid, 'md'),
@@ -144,7 +161,7 @@ function startNew() {
 }
 
 function goGame(review = false) {
-  const rid = roomStore.roomId || routeRoomId.value
+  const rid = activeRoomId.value
   if (rid) {
     const query = `roomId=${encodeURIComponent(rid)}&storyName=${encodeURIComponent(storyName.value)}${review ? '&review=1' : ''}`
     uni.redirectTo({ url: `/pages/game/index?${query}` })
@@ -205,16 +222,16 @@ watch(
             <button class="gothic-btn-secondary head-btn" @click="goGame(true)">回看对话</button>
             <button
               class="gothic-btn head-btn export-md-btn"
-              :disabled="exportingFormat !== null"
-              :class="{ 'is-disabled': exportingFormat !== null }"
+              :disabled="exportingFormat !== null || !canExport"
+              :class="{ 'is-disabled': exportingFormat !== null || !canExport }"
               @click="exportReport('markdown')"
             >
               {{ exportingFormat === 'markdown' ? '导出中...' : '导出完整战报（Markdown）' }}
             </button>
             <button
               class="gothic-btn-secondary head-btn export-json-btn"
-              :disabled="exportingFormat !== null"
-              :class="{ 'is-disabled': exportingFormat !== null }"
+              :disabled="exportingFormat !== null || !canExport"
+              :class="{ 'is-disabled': exportingFormat !== null || !canExport }"
               @click="exportReport('json')"
             >
               {{ exportingFormat === 'json' ? '导出中...' : '导出原始数据（JSON）' }}

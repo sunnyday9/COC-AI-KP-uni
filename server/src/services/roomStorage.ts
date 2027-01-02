@@ -493,7 +493,7 @@ function extractEndingFromState(parsed: { ending?: unknown } | null): { summary?
   }
 }
 
-export function extractEndingSummary(stateJson: string | null | undefined): RoomEndingSummary | undefined {
+function extractEndingSummary(stateJson: string | null | undefined): RoomEndingSummary | undefined {
   return extractEndingFromState(parseRoomState<{ ending?: unknown }>(stateJson)).summary
 }
 

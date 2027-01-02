@@ -70,7 +70,7 @@ const OUTCOME_LABELS: Record<string, string> = {
 
 export function formatOutcomeLabel(outcome?: string | null, fallback = '未知'): string {
   if (!outcome) return fallback
-  return OUTCOME_LABELS[outcome] ?? fallback
+  return Object.hasOwn(OUTCOME_LABELS, outcome) ? OUTCOME_LABELS[outcome]! : fallback
 }
 
 export function formatTimestamp(ts?: number | null): string {
@@ -118,15 +118,22 @@ export async function fetchFullRoomTranscript(
   const seenCursors = new Set<string>()
   let before: string | null = null
 
+  let completed = false
   for (let i = 0; i < maxPages; i++) {
     const page = await fetchPage(before, pageSize)
     if (Array.isArray(page.messages) && page.messages.length > 0) {
       pages.push(page.messages)
     }
     const nextBefore = page.nextBefore
-    if (!nextBefore || seenCursors.has(nextBefore)) break
+    if (!nextBefore || seenCursors.has(nextBefore)) {
+      completed = true
+      break
+    }
     seenCursors.add(nextBefore)
     before = nextBefore
+  }
+  if (!completed) {
+    throw new Error(`对话记录超过单次导出上限（${maxPages * pageSize} 条），未生成截断文件`)
   }
 
   const ordered = [...pages.reverse().flat(), ...fallbackMessages]

@@ -18,6 +18,8 @@ describe('investigationReport', () => {
     expect(formatOutcomeLabel('survival')).toBe('幸存')
     expect(formatOutcomeLabel('closed')).toBe('房主结束')
     expect(formatOutcomeLabel('other', '已完结')).toBe('已完结')
+    expect(formatOutcomeLabel('toString', '已完结')).toBe('已完结')
+    expect(formatOutcomeLabel('constructor', '已完结')).toBe('已完结')
     expect(formatOutcomeLabel(undefined)).toBe('未知')
 
     expect(formatTimestamp(undefined)).toBe('未知')
@@ -73,6 +75,14 @@ describe('investigationReport', () => {
       .mockResolvedValueOnce({ messages: [{ id: 'm2', role: 'kp', content: 'ok', timestamp: 2 }], nextBefore: 'm2' })
       .mockRejectedValueOnce(new Error('network boom'))
     await expect(fetchFullRoomTranscript(failingFetch, [])).rejects.toThrow('network boom')
+
+    let seq = 0
+    const overflowingFetch = vi.fn(async () => ({
+      messages: [{ id: `m${++seq}`, role: 'kp' as const, content: 'msg', timestamp: seq }],
+      nextBefore: `cursor-${seq}`,
+    }))
+    await expect(fetchFullRoomTranscript(overflowingFetch, [], { pageSize: 1, maxPages: 2 }))
+      .rejects.toThrow('超过单次导出上限')
   })
 
   it('merges scenes, clues, investigators (plus remaining sheets) and formats MD & JSON', () => {

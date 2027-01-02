@@ -68,6 +68,7 @@ const hasArchivedRooms = computed(() => archivedRooms.value.length > 0)
 async function loadRooms() {
   isLoading.value = true
   errorMsg.value = ''
+  actionError.value = ''
 
   const bridge = getBridge()
   const [soloResult, multiResult] = await Promise.allSettled([
