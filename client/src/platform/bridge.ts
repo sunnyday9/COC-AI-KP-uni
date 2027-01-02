@@ -18,7 +18,8 @@
  *   shared/ — no runtime import, so no bundling concerns).
  */
 import type { AppSettings } from '../../../shared/types/settings'
-import type { RoomServerFrame, RoomSnapshot, RoomAction, RoomListItem, RoomDetail, RoomHistoryPage, CharacterListItem, SoloRoomListItem } from '../../../shared/types/room'
+import type { RoomServerFrame, RoomSnapshot, RoomAction, RoomListItem, RoomDetail, RoomHistoryPage, CharacterListItem, SoloRoomListItem, RoomMemberRole, RoomPhase } from '../../../shared/types/room'
+import type { JoinRoomRole } from '../../../shared/constants/roomRoles'
 import type {
   AuthResult,
   BridgeUser,
@@ -248,8 +249,8 @@ export class PlatformBridge {
   roomList(): Promise<RoomListItem[]> {
     return request<RoomListItem[]>('GET', '/api/rooms')
   }
-  roomJoin(inviteCode: string): Promise<{ ok: boolean; roomId: string }> {
-    return request('POST', '/api/rooms/join', { inviteCode })
+  roomJoin(inviteCode: string, options?: { role?: JoinRoomRole }): Promise<{ ok: boolean; roomId: string; role?: RoomMemberRole; phase?: RoomPhase }> {
+    return request('POST', '/api/rooms/join', { inviteCode, ...(options?.role ? { role: options.role } : {}) })
   }
   roomDetail(roomId: string): Promise<RoomDetail> {
     return request<RoomDetail>('GET', `/api/rooms/${encodeURIComponent(roomId)}`)

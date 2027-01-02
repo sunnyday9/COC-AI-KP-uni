@@ -25,6 +25,7 @@ import {
 } from '../services/roomService.js'
 
 import { routeRoomInvite, routeRoomMutation } from '../services/roomCommands.js'
+import { parseJoinRoomRole } from '../../../shared/constants/roomRoles.js'
 import { roomRequestSignal } from './roomRequestSignal.js'
 
 const router = Router()
@@ -75,20 +76,26 @@ router.get('/solo', async (req: AuthRequest, res) => {
   res.json(await listSoloRoomsForUser(req.userId as number))
 })
 
-/** POST /api/rooms/join — 邀请码加入。 */
+/** POST /api/rooms/join — 邀请码加入（可选 role: 'member' | 'observer'）。 */
 router.post('/join', async (req: AuthRequest, res) => {
   const userId = req.userId as number
-  const inviteCode = String((req.body as { inviteCode?: unknown } | undefined)?.inviteCode ?? '').trim().toUpperCase()
+  const body = (req.body ?? {}) as { inviteCode?: unknown; role?: unknown }
+  const inviteCode = String(body.inviteCode ?? '').trim().toUpperCase()
   if (!/^[A-Z0-9]{6}$/.test(inviteCode)) {
     sendError(res, new BadRequestError('invalid invite code'))
     return
   }
-  const result = await routeRoomInvite(userId, inviteCode, roomRequestSignal(res))
+  const role = parseJoinRoomRole(body.role)
+  if (!role) {
+    sendError(res, new BadRequestError('invalid join role'))
+    return
+  }
+  const result = await routeRoomInvite(userId, inviteCode, role, roomRequestSignal(res))
   if (!result.ok) {
     sendDomainError(res, result)
     return
   }
-  res.json({ ok: true, roomId: result.roomId })
+  res.json({ ok: true, roomId: result.roomId, role: result.role, phase: result.phase })
 })
 
 /** GET /api/rooms/:id — 房间详情（成员/阶段/剧本）。 */

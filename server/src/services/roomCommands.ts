@@ -1,11 +1,12 @@
 import { ROOM_RUNTIME, ROOM_WORKER_FAILOVER_ENABLED } from '../config.js'
+import { parseJoinRoomRole, roleCapabilities, type JoinRoomRole } from '../../../shared/constants/roomRoles.js'
 import type { RoomActionResult } from '../../../shared/types/room.js'
 import {
   enqueueDurableRoomChat, RoomRelayUnavailable, ROOM_RELAY_WAIT_MS, sendRoomCommand,
   type PendingRoomCommand, type RoomCommandReply, withRoomRelayDeadline,
 } from './roomMailbox.js'
 import {
-  bindRoomCharacter, deleteRoomAsOwner, endRoom, handleOwnerWsDisconnect, hasRoomCapacity, isRoomMember,
+  bindRoomCharacter, deleteRoomAsOwner, endRoom, getRoomMemberRole, handleOwnerWsDisconnect, hasRoomCapacity, isRoomMember,
   isWorkerShutdownDraining, joinRoom, joinRoomByInviteCode, kickRoomMember, leaveRoomAsMember, resolveRoomInvite,
   type RoomSnapshot, RoomWorkerBusyError, setMemberReady, setRoomTurnWindow, startRoom, transferOwnership,
 } from './roomService.js'
@@ -32,8 +33,8 @@ export function isKpTurnPending(snapshot: RoomSnapshot): boolean {
 }
 
 const commandHandlers = {
-  async invite(userId: number, _roomId: string, code: string) {
-    return joinRoomByInviteCode(userId, code)
+  async invite(userId: number, _roomId: string, code: string, role: JoinRoomRole = 'member') {
+    return joinRoomByInviteCode(userId, code, role)
   },
   start: startRoom,
   end: endRoom,
@@ -141,14 +142,21 @@ export async function routeRoomMutation<K extends RestCommand>(
   })
 }
 
-export async function routeRoomInvite(userId: number, code: string, signal?: AbortSignal) {
-  if (ROOM_RUNTIME !== 'gateway') return joinRoomByInviteCode(userId, code)
+const invalidJoinRole = { ok: false, reason: 'bad-request', message: 'invalid join role' } as const
+
+export async function routeRoomInvite(
+  userId: number,
+  code: string,
+  role: JoinRoomRole = 'member',
+  signal?: AbortSignal,
+): Promise<CommandResult<'invite'> | typeof missing | typeof invalidJoinRole> {
+  if (ROOM_RUNTIME !== 'gateway') return joinRoomByInviteCode(userId, code, role)
   return withRoomRelayDeadline(signal, async (pending, expiresAt) => {
     const roomId = await resolveRoomInvite(code)
     if (!roomId) return missing
-    const reply = await relay('invite', userId, roomId, [code], pending, expiresAt)
+    const reply = await relay('invite', userId, roomId, [code, role], pending, expiresAt)
     if (reply.pending) throw new RoomRelayUnavailable()
-    return reply.value as CommandResult<'invite'>
+    return reply.value as CommandResult<'invite'> | typeof invalidJoinRole
   })
 }
 
@@ -162,7 +170,14 @@ export async function routeSocketCommand<K extends SocketCommand>(
 ): Promise<CommandResult<K> | PendingRoomCommand | null> {
   const durable = durableActionId !== undefined
   return withRoomRelayDeadline<CommandResult<K> | PendingRoomCommand | null>(signal, async (pending, expiresAt, disarm) => {
-    if (!await isRoomMember(roomId, userId)) return null
+    const role = await getRoomMemberRole(roomId, userId)
+    if (!role) return null
+    if (name === 'chat' && !roleCapabilities(role).canChat) {
+      return { status: 'rejected', code: 'observer_read_only', error: '观战者仅可旁观，无法发言。' } as CommandResult<K>
+    }
+    if (name === 'retry' && role === 'observer') {
+      return false as CommandResult<K>
+    }
     const reply = await relay(name, userId, roomId, args, pending, expiresAt, onEnqueued, durableActionId, durable ? disarm : undefined)
     return settled<CommandResult<K>>(reply)
   }, ROOM_RELAY_WAIT_MS)
@@ -173,8 +188,11 @@ export async function executeRoomCommand(roomId: string, userId: number, raw: un
   if (!Object.hasOwn(commandHandlers, command.name) || !Array.isArray(command.args)) throw new RoomRelayUnavailable()
   if (command.name !== 'snapshot' && command.name !== 'chat' && command.name !== 'retry' && command.name !== 'disconnected') {
     if (command.name === 'invite') {
-      const [invite] = command.args
+      const [invite, rawRole] = command.args
+      const parsedRole = parseJoinRoomRole(rawRole)
+      if (!parsedRole) return invalidJoinRole
       if (typeof invite !== 'string' || await resolveRoomInvite(invite) !== roomId) return missing
+      return call('invite', userId, roomId, [invite, parsedRole])
     } else if (!await isRoomMember(roomId, userId)) {
       return missing
     }

@@ -19,6 +19,8 @@
  * 零依赖纯函数 codec roomStateCodec（#61 rooms.state 读点收口），不引 fs/db 重量。
  */
 import { SHARED_ROOM_CATALOG_ENABLED } from '../config.js'
+import { roleCapabilities } from '../../../shared/constants/roomRoles.js'
+import type { RoomMemberRole } from '../../../shared/types/room.js'
 import type { StoryRevisionPin } from './roomStorage.js'
 import type { StoryWorkflow } from './kpPromptService.js'
 import type { DossierListItem } from '../rag/dossier/dossierCore.js'
@@ -31,6 +33,7 @@ export type StartGateFor = 'lobby-start' | 'solo-create'
 export interface StartGateMemberSummary {
   characterId: string | null
   username: string
+  role?: RoomMemberRole
 }
 
 /** 房间行摘要（lobby-start 由调用方从 rooms 行投影；solo-create 无房间行不传）。
@@ -211,7 +214,9 @@ export async function checkStartGate(input: StartGateInput): Promise<StartGateRe
   }
   // 门闩 3（lobby-start 数据驱动）：每名成员已绑定角色卡（不等待就绪——软信号）。
   // solo-create 不传 members（一体动作在同一事务里自己绑卡）→ 空集放行。
-  const unbound = (input.members ?? []).filter((m) => !m.characterId)
+  const unbound = (input.members ?? []).filter(
+    (m) => roleCapabilities(m.role ?? 'member').requiresCharacterToStart && !m.characterId,
+  )
   if (unbound.length > 0) {
     // 到此处必有未绑成员 → 括注名单恒在（原文案的 length>0 三元为恒真分支，输出逐字节一致）。
     return gateConflict(`${unbound.length} 名成员未绑定角色卡（${unbound.map((m) => m.username).join('、')}）`)

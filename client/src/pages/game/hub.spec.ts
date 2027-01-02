@@ -68,4 +68,29 @@ describe('game hub page lifecycle', () => {
     wrapper.unmount()
     vi.unstubAllGlobals()
   })
+
+  it('shows an observer badge on multiplayer rooms joined as observer', async () => {
+    pageLifecycle.roomList.mockResolvedValue([{
+      roomId: 'room-obs',
+      inviteCode: 'OBS123',
+      storyId: 'story-1',
+      phase: 'playing',
+      updatedAt: 2,
+      role: 'observer',
+    }])
+    const wrapper = mount(HubPage, {
+      global: {
+        stubs: {
+          AppLayout: { template: '<div><slot /></div>' },
+          AppIcon: true,
+          Button: true,
+          EmptyState: true,
+        },
+      },
+    })
+    await pageLifecycle.onShow?.()
+    await flushPromises()
+    expect(wrapper.find('.room-role-badge').text()).toBe('观战')
+    wrapper.unmount()
+  })
 })

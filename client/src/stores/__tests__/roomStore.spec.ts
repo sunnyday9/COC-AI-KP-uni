@@ -528,6 +528,37 @@ describe('roomStore', () => {
     expect(store.removedReason).toBe('kicked')
   })
 
+  it('tracks observer role, blocks sendChat, and surfaces removedReason=dissolved on room:error', async () => {
+    await joinAndSyncAsMember()
+    emitFrame({
+      type: 'room:event',
+      roomId: 'room_x',
+      seq: 1,
+      eventType: 'room_meta',
+      payload: {
+        phase: 'playing',
+        turnWindowMs: 5000,
+        members: [
+          { userId: 1, username: 'alice', role: 'observer', characterId: null, ready: false },
+          { userId: 2, username: 'bob', role: 'owner', characterId: 'c1', ready: false },
+        ],
+      },
+    })
+    expect(store.selfRole).toBe('observer')
+    expect(store.isObserver).toBe(true)
+    expect(store.isOwner).toBe(false)
+    expect(store.selfReady).toBe(false)
+
+    store.sendChat('试图发言')
+    expect(store.messages).toHaveLength(0)
+    expect(store.chatError).toBe('观战者仅可旁观，无法发言。')
+    expect(sentFrames().filter((frame) => frame.type === 'room:action')).toHaveLength(0)
+
+    emitFrame({ type: 'room:error', roomId: 'room_x', error: '房间已解散', removedReason: 'dissolved' })
+    expect(store.removedReason).toBe('dissolved')
+    expect(store.connectionState).toBe('error')
+  })
+
   it('retains the original chat ID when the player retries the same room after an error', async () => {
     await joinAndSync()
     emitFrame({ type: 'room:state', roomId: 'room_x', seq: 0, snapshot: SNAP0, actionReceipts: true })
@@ -974,5 +1005,30 @@ describe('roomStore', () => {
 
     expect(sentActions()).toHaveLength(1)
     expect(store.messages.find((message) => message.role === 'player')?.sendError ?? '').toContain('暂未确认送达')
+  })
+
+  it('does not set removedReason when room_meta or room:error arrives during voluntary leaveAndClear', async () => {
+    await joinAndSyncAsMember()
+    const observedReasons: (string | null)[] = []
+    state.requestResponder = ({ url }) => {
+      if (url.includes('/api/rooms/room_x/leave')) {
+        emitFrame({
+          type: 'room:event',
+          roomId: 'room_x',
+          seq: 1,
+          eventType: 'room_meta',
+          payload: { phase: 'lobby', turnWindowMs: 5000, members: [{ userId: 2, username: 'bob', role: 'owner', characterId: null, ready: false }] },
+        })
+        observedReasons.push(store.removedReason)
+        emitFrame({ type: 'room:error', roomId: 'room_x', error: 'not a room member', removedReason: 'kicked' })
+        observedReasons.push(store.removedReason)
+        return { statusCode: 200, data: { ok: true } }
+      }
+      return { statusCode: 200, data: { ok: true } }
+    }
+    await store.leaveAndClear()
+    expect(observedReasons).toEqual([null, null])
+    expect(store.removedReason).toBeNull()
+    expect(store.connectionState).toBe('idle')
   })
 })

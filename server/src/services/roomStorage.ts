@@ -6,8 +6,9 @@ import { getPostgresPool, inPostgresTransaction, postgresError, queryPostgresWit
 import { ROOM_WORKER_FAILOVER_ENABLED, ROOM_WORKER_LEASE_MS, SHARED_ROOMS_ENABLED } from '../config.js'
 import { CapacityError } from '../utils/errors.js'
 import { parseRoomState } from './roomStateCodec.js'
+import { parseRoomMemberRole, type JoinRoomRole } from '../../../shared/constants/roomRoles.js'
 import type { Message } from '../../../shared/types/game.js'
-import type { RoomActionReceiptStatus, RoomPhase } from '../../../shared/types/room.js'
+import type { RoomActionReceiptStatus, RoomMemberRole, RoomPhase } from '../../../shared/types/room.js'
 
 // The room backend is selected once per process. All room/member/character
 // transactions keep the same connection and never cross account stores.
@@ -370,6 +371,7 @@ export interface RoomListItemRow {
   storyId: string | null
   phase: string
   updatedAt: number
+  role?: RoomMemberRole
 }
 
 export interface SoloRoomListItemRow {
@@ -457,15 +459,23 @@ interface ListedRoom extends Row {
   phase: string
   updated_at: number
   state: string
+  role?: string
 }
 
 export async function listRoomsForUser(userId: number): Promise<RoomListItemRow[]> {
   const rows = await readAll<ListedRoom>(
-    `SELECT r.room_id, r.invite_code, r.story_id, r.phase, r.updated_at
+    `SELECT r.room_id, r.invite_code, r.story_id, r.phase, r.updated_at, m.role
      FROM rooms r JOIN room_members m ON r.room_id = m.room_id
      WHERE m.user_id = ? AND r.kind != 'solo' ORDER BY r.updated_at DESC`, userId,
   )
-  return rows.map((r) => ({ roomId: r.room_id, inviteCode: r.invite_code, storyId: r.story_id, phase: r.phase, updatedAt: r.updated_at }))
+  return rows.map((r) => ({
+    roomId: r.room_id,
+    inviteCode: r.invite_code,
+    storyId: r.story_id,
+    phase: r.phase,
+    updatedAt: r.updated_at,
+    role: parseRoomMemberRole(r.role) ?? 'member',
+  }))
 }
 
 export async function listSoloRoomsForUser(userId: number): Promise<SoloRoomListItemRow[]> {
@@ -678,7 +688,7 @@ export const ROOM_EVENT_WINDOW = 200
 export type RoomCheckpointWrite =
   | { type: 'settings' }
   | { type: 'start'; storyId: string; storyOwnerId: number; pin?: StoryRevisionPin }
-  | { type: 'add-member'; userId: number }
+  | { type: 'add-member'; userId: number; role?: JoinRoomRole }
   | { type: 'set-ready'; userId: number; ready: boolean }
   | { type: 'bind-character'; userId: number; characterId: string }
   | { type: 'remove-member'; userId: number }
@@ -688,7 +698,7 @@ function roomMutationStatements(roomId: string, write: RoomCheckpointWrite): Sta
   switch (write.type) {
     case 'settings': return []
     case 'start': return startRoomStatements(roomId, write.storyId, write.storyOwnerId, write.pin)
-    case 'add-member': return [insertMemberStatement(roomId, write.userId)]
+    case 'add-member': return [insertMemberStatement(roomId, write.userId, write.role)]
     case 'set-ready': return [setMemberReadyStatement(roomId, write.userId, write.ready)]
     case 'bind-character': return [bindMemberCharacterStatement(roomId, write.userId, write.characterId)]
     case 'remove-member': return [deleteMemberStatement(roomId, write.userId)]
@@ -829,14 +839,14 @@ export function deleteRoomRows(roomId: string, lease?: RoomWorkerLease, disconne
   ], lease, disconnect)
 }
 
-export function insertMember(roomId: string, userId: number, role: 'owner' | 'member', lease?: RoomWorkerLease): Promise<void> {
-  return writeRoom(roomId, [role === 'owner' ? ownerMember(roomId, userId, null) : insertMemberStatement(roomId, userId)], lease)
+export function insertMember(roomId: string, userId: number, role: RoomMemberRole, lease?: RoomWorkerLease): Promise<void> {
+  return writeRoom(roomId, [role === 'owner' ? ownerMember(roomId, userId, null) : insertMemberStatement(roomId, userId, role)], lease)
 }
 
-function insertMemberStatement(roomId: string, userId: number): Statement {
+function insertMemberStatement(roomId: string, userId: number, role: JoinRoomRole = 'member'): Statement {
   return statement(
-    `INSERT INTO room_members (room_id, user_id, role, character_id) VALUES (?, ?, 'member', NULL)
-     ON CONFLICT (room_id, user_id) DO NOTHING`, roomId, userId,
+    `INSERT INTO room_members (room_id, user_id, role, character_id) VALUES (?, ?, ?, NULL)
+     ON CONFLICT (room_id, user_id) DO NOTHING`, roomId, userId, role,
   )
 }
 

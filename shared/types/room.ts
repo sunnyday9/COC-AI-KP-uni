@@ -155,6 +155,7 @@ export interface RoomListItem {
   storyId: string | null
   phase: RoomPhase
   updatedAt: number
+  role?: RoomMemberRole
 }
 
 /** REST /api/rooms/solo 响应——未结束单人局（游戏 hub 的 solo 续玩入口，ADR-0002；solo 无邀请码）。 */

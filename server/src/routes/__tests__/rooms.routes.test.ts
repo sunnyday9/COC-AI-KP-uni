@@ -475,8 +475,16 @@ describe('rooms routes', { timeout: ROOM_ROUTE_TIMEOUT_MS }, () => {
     const detail = await request(app).get(`/api/rooms/${roomId}`).set(...auth(tokenA))
     expect((detail.body as { phase: string }).phase).toBe('playing')
 
-    // playing 后锁房：新用户不能加入
-    const lateJoin = await request(app).post('/api/rooms/join').set(...auth(tokenB)).send({ inviteCode })
+    // 已有成员重入幂等，新用户不能以 member 身份加入 playing 房间
+    const rejoinB = await request(app).post('/api/rooms/join').set(...auth(tokenB)).send({ inviteCode })
+    expect(rejoinB.status).toBe(200)
+    expect(rejoinB.body).toMatchObject({ ok: true, roomId, role: 'member', phase: 'playing' })
+
+    const tokenC = await registerToken(`room_c_${Date.now()}`)
+    const lateJoin = await request(app).post('/api/rooms/join').set(...auth(tokenC)).send({ inviteCode })
     expect(lateJoin.status).toBe(409)
+
+    const badRole = await request(app).post('/api/rooms/join').set(...auth(tokenC)).send({ inviteCode, role: 'owner' })
+    expect(badRole.status).toBe(400)
   })
 })

@@ -78,12 +78,43 @@ export async function installPostgresRoomSchema(client: PoolClient, failover: bo
     CREATE TABLE IF NOT EXISTS room_members (
       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
       user_id BIGINT NOT NULL REFERENCES users(id),
-      role TEXT NOT NULL CHECK (role IN ('owner', 'member')),
+      role TEXT NOT NULL CHECK (role IN ('owner', 'member', 'observer')),
       character_id TEXT REFERENCES characters(id),
       ready INTEGER NOT NULL DEFAULT 0 CHECK (ready IN (0, 1)),
       join_order BIGINT GENERATED ALWAYS AS IDENTITY UNIQUE,
       PRIMARY KEY (room_id, user_id)
     );
+    DO $$
+    DECLARE
+      c RECORD;
+    BEGIN
+      FOR c IN
+        SELECT con.conname
+        FROM pg_constraint con
+        WHERE con.conrelid = 'room_members'::regclass
+          AND con.contype = 'c'
+          AND cardinality(con.conkey) = 1
+          AND EXISTS (
+            SELECT 1
+            FROM unnest(con.conkey) AS k(attnum)
+            JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
+            WHERE a.attname = 'role'
+          )
+          AND pg_get_constraintdef(con.oid) NOT LIKE '%''observer''%'
+      LOOP
+        EXECUTE format('ALTER TABLE room_members DROP CONSTRAINT %I', c.conname);
+      END LOOP;
+      IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint con
+        WHERE con.conrelid = 'room_members'::regclass
+          AND con.conname = 'room_members_role_check'
+          AND pg_get_constraintdef(con.oid) LIKE '%''observer''%'
+      ) THEN
+        ALTER TABLE room_members
+          ADD CONSTRAINT room_members_role_check CHECK (role IN ('owner', 'member', 'observer'));
+      END IF;
+    END $$;
     CREATE INDEX IF NOT EXISTS room_members_user_room ON room_members (user_id, room_id);
     CREATE INDEX IF NOT EXISTS room_members_room_join ON room_members (room_id, join_order);
     ${ROOM_ACTIONS_SCHEMA}

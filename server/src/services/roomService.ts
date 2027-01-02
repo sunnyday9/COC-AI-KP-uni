@@ -27,6 +27,7 @@ import { acquireKpTurn, createKeeperExecution, keeperLane, KeeperPressureError, 
 // （dossierCore/ragService 知识层走其内部动态 import，唯一静态运行时依赖是零依赖
 // 纯函数 codec roomStateCodec），静态引入不加重量。
 import { checkStartGate, sanitizeWorkflow } from './startGate.js'
+import { MAX_ROOM_OBSERVERS, parseRoomMemberRole, roleCapabilities, type JoinRoomRole } from '../../../shared/constants/roomRoles.js'
 // rooms.state JSON 文档 codec（#61）：读点容错解析 / 写点序列化单点收口。
 import { parseRoomState, parseRoomStateOr, serializeRoomState } from './roomStateCodec.js'
 import { boundTranscript, buildSummaryChunks, isNarrative } from './roomTranscript.js'
@@ -293,6 +294,7 @@ export class RoomService {
   private queuedClientActions = 0
   private readonly listeners = new Set<(event: RoomEvent, seq: number) => void>()
   private workerRetirementListeners?: Set<() => void>
+  private dissolvedListeners?: Set<() => void>
   /** 事件日志（Phase C1）：带 seq 的增量事件，环形保留最近 MAX_EVENT_LOG 条。 */
   private eventLog: { seq: number; event: RoomEvent }[] = []
 
@@ -411,6 +413,20 @@ export class RoomService {
 
   onWorkerRetired(listener: () => void): void {
     (this.workerRetirementListeners ??= new Set()).add(listener)
+  }
+
+  onDissolved(listener: () => void): void {
+    (this.dissolvedListeners ??= new Set()).add(listener)
+  }
+
+  notifyDissolved(): void {
+    const listeners = this.dissolvedListeners
+    this.dissolvedListeners = undefined
+    for (const listener of listeners ?? []) {
+      try { listener() } catch (error) {
+        logger.warn('room dissolved listener failed', { roomId: this.roomId, error: String(error) })
+      }
+    }
   }
 
   /* ═══════════════ 查询（只读，无需入队） ═══════════════ */
@@ -836,9 +852,11 @@ export class RoomService {
       const result = await this.queuePlayerChat(userId, content)
       return result !== null && 'messageId' in result
     }
+    const member = await roomStorage.getRoomMember(this.roomId, userId)
+    if (member && !roleCapabilities(parseRoomMemberRole(member.role) ?? 'member').canChat) return false
     const [username, characterId] = await Promise.all([
-      roomStorage.usernameOf(userId).then((name) => name ?? `user_${userId}`),
-      roomStorage.memberCharacterId(this.roomId, userId),
+      member ? Promise.resolve(member.username) : roomStorage.usernameOf(userId).then((name) => name ?? `user_${userId}`),
+      member ? Promise.resolve(member.character_id) : roomStorage.memberCharacterId(this.roomId, userId),
     ])
     if (this.disposed) return false
     if (this.phase === 'playing' && this.turnBuffer.length >= MAX_PENDING_PLAYER_ACTIONS) return false
@@ -879,6 +897,9 @@ export class RoomService {
         }
         const member = await roomStorage.getRoomMember(this.roomId, userId)
         if (!member) return { status: 'rejected', code: 'not_member', error: '你已不在该房间内。' }
+        if (!roleCapabilities(parseRoomMemberRole(member.role) ?? 'member').canChat) {
+          return { status: 'rejected', code: 'observer_read_only', error: '观战者仅可旁观，无法发言。' }
+        }
         const payloadHash = crypto.createHash('sha256').update(JSON.stringify(['chat', content])).digest('hex')
         const existing = await roomStorage.getRoomAction(this.roomId, userId, actionId)
         if (existing) {
@@ -2040,6 +2061,7 @@ export class RoomService {
     this.clearTurnWindow()
     this.listeners.clear()
     this.workerRetirementListeners = undefined
+    this.dissolvedListeners = undefined
   }
 }
 
@@ -2252,8 +2274,9 @@ export function getRoom(roomId: string): RoomService | null {
 function disposeDeletedRoom(roomId: string): void {
   const room = roomRegistry.get(roomId)
   if (!room) return
-  room.dispose()
   roomRegistry.delete(roomId)
+  room.notifyDissolved()
+  room.dispose()
 }
 
 /* ═══════════════ 领域入口（ADR-0001：REST/ws 的唯一通道，房间 SQL 不出 roomStorage） ═══════════════ */
@@ -2299,7 +2322,7 @@ function memberRowToInfo(m: roomStorage.RoomMemberRow): RoomMember {
   return {
     userId: m.user_id,
     username: m.username,
-    role: m.role as MemberRole,
+    role: parseRoomMemberRole(m.role) ?? 'member',
     characterId: m.character_id,
     ready: !!m.ready,
   }
@@ -2429,32 +2452,45 @@ export function resolveRoomInvite(inviteCode: string): Promise<string | null> {
 }
 
 
-/** POST /api/rooms/join —— 邀请码加入（幂等：INSERT OR IGNORE）。
- *  ADR-0005：playing 后锁房——开局后邀请码不可再加入（observer 旁观留后续）。 */
+export async function getRoomMemberRole(roomId: string, userId: number): Promise<RoomMemberRole | null> {
+  return parseRoomMemberRole(await roomStorage.memberRole(roomId, userId))
+}
+
+/** POST /api/rooms/join —— 邀请码加入（幂等：已有成员返回当前角色，不改角色）。
+ *  member 仅限 lobby 加入；observer 可在 lobby/playing 加入（ended 拒绝，上限 MAX_ROOM_OBSERVERS）。 */
 export async function joinRoomByInviteCode(
   userId: number,
   inviteCode: string,
-): Promise<{ ok: true; roomId: string } | { ok: false; reason: 'not-found' | 'conflict'; message: string }> {
+  role: JoinRoomRole = 'member',
+): Promise<{ ok: true; roomId: string; role: RoomMemberRole; phase: RoomPhase } | { ok: false; reason: 'not-found' | 'conflict'; message: string }> {
   const roomId = await roomStorage.findRoomIdByInviteCode(inviteCode)
   if (!roomId) return { ok: false, reason: 'not-found', message: 'room not found' }
   return withRoomMutation(roomId, async (workerLease) => {
     const room = await roomStorage.getRoomRow(roomId)
-    if (!room) return { ok: false, reason: 'not-found', message: 'room not found' }
-    if (room.phase !== 'lobby') {
+    if (!room || room.kind !== 'multi') return { ok: false, reason: 'not-found', message: 'room not found' }
+    const members = (await roomStorage.listMembers(roomId)).map(memberRowToInfo)
+    const existing = members.find((member) => member.userId === userId)
+    const phase: RoomPhase = room.phase === 'playing' || room.phase === 'ended' ? room.phase : 'lobby'
+    if (existing) return { ok: true, roomId, role: existing.role, phase }
+    if (role === 'member' && phase !== 'lobby') {
       return { ok: false, reason: 'conflict', message: 'room already started' }
     }
+    if (role === 'observer' && phase === 'ended') {
+      return { ok: false, reason: 'conflict', message: 'room already ended' }
+    }
+    if (role === 'observer' && members.filter((member) => member.role === 'observer').length >= MAX_ROOM_OBSERVERS) {
+      return { ok: false, reason: 'conflict', message: 'room observer limit reached' }
+    }
     if (workerLease) {
-      const members = (await roomStorage.listMembers(roomId)).map(memberRowToInfo)
-      if (members.some((member) => member.userId === userId)) return { ok: true, roomId }
       members.push({
-        userId, username: await roomStorage.usernameOf(userId) ?? `user_${userId}`, role: 'member', characterId: null, ready: false,
+        userId, username: await roomStorage.usernameOf(userId) ?? `user_${userId}`, role, characterId: null, ready: false,
       })
-      await checkpointRoomMutation(room, workerLease, { type: 'add-member', userId }, members)
+      await checkpointRoomMutation(room, workerLease, { type: 'add-member', userId, role }, members)
     } else {
-      await roomStorage.insertMember(roomId, userId, 'member')
+      await roomStorage.insertMember(roomId, userId, role)
       await broadcastMemberMeta(roomId)
     }
-    return { ok: true, roomId }
+    return { ok: true, roomId, role, phase }
   })
 }
 
@@ -2536,7 +2572,11 @@ export async function startRoom(
       storyId,
       ownerId: storyOwnerId,
       room: { phase: g.room.phase, state: g.room.state },
-      members: members.map((m) => ({ characterId: m.character_id, username: m.username })),
+      members: members.map((m) => ({
+        characterId: m.character_id,
+        username: m.username,
+        role: parseRoomMemberRole(m.role) ?? 'member',
+      })),
     })
     if (!gate.ok) return gate
     if (getRoom(roomId)?.isEnded()) return { ok: false, reason: 'conflict', message: '\u5bf9\u5c40\u5df2\u7ed3\u675f\uff0c\u65e0\u6cd5\u91cd\u65b0\u5f00\u59cb' }
@@ -2585,6 +2625,9 @@ export async function bindRoomCharacter(
   return withRoomMutation(roomId, async (workerLease) => {
     const current = await roomStorage.getRoomMember(roomId, userId)
     if (!current) return { ok: false, reason: 'not-found', message: 'room not found' }
+    if (!roleCapabilities(parseRoomMemberRole(current.role) ?? 'member').canBindCharacter) {
+      return { ok: false, reason: 'conflict', message: 'observers cannot bind a character' }
+    }
     const character = await roomStorage.getOwnedCharacterSheet(characterId, userId)
     if (!character) {
       return { ok: false, reason: 'not-found', message: 'character not found' }
@@ -2773,6 +2816,9 @@ export async function setMemberReady(
     const g = await governanceGate(userId, roomId)
     if (!g.ok) return g
     if (g.callerRole === 'owner') return { ok: false, reason: 'not-owner', message: 'only members can toggle ready' }
+    if (!roleCapabilities(parseRoomMemberRole(g.callerRole) ?? 'member').canToggleReady) {
+      return { ok: false, reason: 'conflict', message: 'observers cannot toggle ready' }
+    }
     if (g.room.phase !== 'lobby') return { ok: true } // playing 后就绪无意义：幂等成功
     if (workerLease) {
       const members = (await roomStorage.listMembers(roomId)).map(memberRowToInfo)
@@ -2859,7 +2905,9 @@ async function transferToSuccessorOrDissolve(
 ): Promise<void> {
   const roomId = room.room_id
   const members = await roomStorage.listMembersOrdered(roomId)
-  const successor = members.find((m) => m.user_id !== room.owner_id)
+  const successor = members.find(
+    (m) => m.user_id !== room.owner_id && roleCapabilities(parseRoomMemberRole(m.role) ?? 'member').canInheritOwnership,
+  )
   if (!successor) {
     await roomStorage.deleteRoomRows(roomId, workerLease, disconnect)
     disposeDeletedRoom(roomId)
@@ -2907,6 +2955,10 @@ export async function transferOwnership(
     if (!g.ok) return g
     if (g.callerRole !== 'owner') return { ok: false, reason: 'not-owner', message: 'only the owner can transfer ownership' }
     if (callerUserId === targetUserId) return { ok: false, reason: 'bad-request', message: 'target is already the owner' }
+    const targetRole = parseRoomMemberRole(await roomStorage.memberRole(roomId, targetUserId))
+    if (!targetRole || !roleCapabilities(targetRole).canInheritOwnership) {
+      return { ok: false, reason: 'conflict', message: 'cannot transfer ownership to an observer' }
+    }
     await transferOwnerRow(g.room, targetUserId, workerLease)
     return { ok: true }
   })
