@@ -152,17 +152,68 @@ describe('solo 房间列表可见性', () => {
                      VALUES (?, ?, 'MULTE1', null, 'multi', 'lobby', '{}', 0, ?, ?)`).run(`${suite}_m1`, userId, Date.now(), Date.now())
     getDb().prepare(`INSERT INTO room_members (room_id, user_id, role) VALUES (?, ?, 'owner')`).run(`${suite}_m1`, userId)
     const endedSolo = await createSoloRoom(userId, { storyId: 'story_c2', name: '卡罗尔二', sheet: validSheet })
+    const endedAt = Date.now()
     if (endedSolo.ok) {
-      getDb().prepare(`UPDATE rooms SET phase = 'ended' WHERE room_id = ?`).run(endedSolo.roomId)
+      getDb().prepare(`UPDATE rooms SET phase = 'ended', state = ? WHERE room_id = ?`).run(
+        JSON.stringify({
+          ending: { title: '失落档案馆', outcome: 'survival', summary: '成功带着手稿撤离。', endedAt },
+          messages: [],
+        }),
+        endedSolo.roomId,
+      )
     }
 
     const multiIds = (await listRoomsForUser(userId)).map((r) => r.roomId)
     expect(multiIds).toContain(`${suite}_m1`)
     expect(multiIds).not.toContain(solo.ok ? solo.roomId : '')
 
-    const soloIds = (await listSoloRoomsForUser(userId)).map((r) => r.roomId)
-    expect(soloIds).toEqual(solo.ok ? [solo.roomId] : []) // ended 被排除
-    expect(await listSoloRoomsForUser(otherId)).toEqual([]) // 他人不可见
+    const activeSolo = await listSoloRoomsForUser(userId)
+    expect(activeSolo.map((r) => r.roomId)).toEqual(solo.ok ? [solo.roomId] : []) // ended 被排除
+    expect(activeSolo[0]).not.toHaveProperty('ending')
+
+    const allSolo = await listSoloRoomsForUser(userId, { includeEnded: true })
+    expect(allSolo.map((r) => r.roomId).sort()).toEqual(
+      solo.ok && endedSolo.ok ? [solo.roomId, endedSolo.roomId].sort() : [],
+    )
+    const archived = allSolo.find((r) => endedSolo.ok && r.roomId === endedSolo.roomId)
+    expect(archived?.phase).toBe('ended')
+    expect(archived?.preview).toBe('成功带着手稿撤离。')
+    expect(archived?.ending).toEqual({ title: '失落档案馆', outcome: 'survival', endedAt })
+
+    const activeEntry = allSolo.find((r) => solo.ok && r.roomId === solo.roomId)
+    expect(activeEntry).not.toHaveProperty('ending')
+    expect(await listSoloRoomsForUser(otherId, { includeEnded: true })).toEqual([]) // 他人不可见
+  })
+
+  it('已完结 solo room preview：有消息保留末尾内容，无消息回退 ending.title', async () => {
+    const userId = seedUser('solo_preview_fallback')
+    const withMsg = await createSoloRoom(userId, { storyId: 'story_c', name: '甲', sheet: validSheet })
+    const titleOnly = await createSoloRoom(userId, { storyId: 'story_c2', name: '乙', sheet: validSheet })
+    expect(withMsg.ok && titleOnly.ok).toBe(true)
+    if (!withMsg.ok || !titleOnly.ok) return
+
+    getDb().prepare(`UPDATE rooms SET phase = 'ended', state = ? WHERE room_id = ?`).run(
+      JSON.stringify({
+        ending: { title: '余烬之后', outcome: 'partial', summary: '不该覆盖消息摘要', endedAt: 1000 },
+        messages: [{ id: 'm1', role: 'kp', content: '最后一段叙述文本', timestamp: 900 }],
+      }),
+      withMsg.roomId,
+    )
+    getDb().prepare(`UPDATE rooms SET phase = 'ended', state = ? WHERE room_id = ?`).run(
+      JSON.stringify({
+        ending: { title: '只剩标题', outcome: '   ', endedAt: -1 },
+        messages: [],
+      }),
+      titleOnly.roomId,
+    )
+
+    const items = await listSoloRoomsForUser(userId, { includeEnded: true })
+    const first = items.find((r) => r.roomId === withMsg.roomId)
+    const second = items.find((r) => r.roomId === titleOnly.roomId)
+    expect(first?.preview).toBe('最后一段叙述文本')
+    expect(first?.ending).toEqual({ title: '余烬之后', outcome: 'partial', endedAt: 1000 })
+    expect(second?.preview).toBe('只剩标题')
+    expect(second?.ending).toEqual({ title: '只剩标题' })
   })
 })
 

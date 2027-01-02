@@ -174,6 +174,10 @@ async function leaveObserver() {
   }
 }
 
+function returnToEnding() {
+  uni.redirectTo({ url: gameEndUrl() })
+}
+
 function handleSend() {
   const text = inputText.value.trim()
   if (!text || isEnded.value || !isJoined.value || roomStore.isObserver) return
@@ -361,8 +365,12 @@ function confirmExit() {
           <player-stats-bar />
         </view>
 
-        <!-- 输入区 / 观战只读栏 -->
-        <view v-if="roomStore.isObserver" class="observer-bar">
+        <!-- 输入区 / 已结束只读回看栏 / 观战只读栏 -->
+        <view v-if="isEnded" class="ended-review-bar">
+          <text class="ended-review-text">本局调查已结束（只读回看）</text>
+          <button class="ended-review-btn" @click="returnToEnding">返回结局页</button>
+        </view>
+        <view v-else-if="roomStore.isObserver" class="observer-bar">
           <text class="observer-bar-text">观战中（只读）</text>
           <button class="observer-exit-btn" :disabled="leavingObserver" @click="leaveObserver">退出观战</button>
         </view>
@@ -683,8 +691,9 @@ function confirmExit() {
   flex-shrink: 0;
 }
 
-/* ── 观战只读栏 & 被移出遮罩 ── */
-.observer-bar {
+/* ── 观战只读栏 / 已结束回看栏 & 被移出遮罩 ── */
+.observer-bar,
+.ended-review-bar {
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -694,11 +703,13 @@ function confirmExit() {
   border-top: 1px solid color-mix(in srgb, var(--c-slate) 50%, transparent);
   background: var(--c-abyss);
 }
-.observer-bar-text {
+.observer-bar-text,
+.ended-review-text {
   color: var(--c-paper-300);
   font-size: 0.875rem;
 }
-.observer-exit-btn {
+.observer-exit-btn,
+.ended-review-btn {
   margin: 0;
   padding: 6px 14px;
   border-radius: 6px;

@@ -390,8 +390,9 @@ async function main() {
       assert(aSeen && bSeen, `both player msgs should be broadcast (A=${aSeen} B=${bSeen})`)
     })
 
+    let userC
     await step('观战者加入 playing 房间：收到实时事件且发言被 observer_read_only 拒绝', async () => {
-      const userC = await registerUser('obs')
+      userC = await registerUser('obs')
       const obsJoin = await api('POST', '/api/rooms/join', { inviteCode, role: 'observer' }, userC.token)
       assert(obsJoin.status === 200 && obsJoin.data.roomId === roomId, `observer join failed: ${obsJoin.status} ${JSON.stringify(obsJoin.data)}`)
       assert(obsJoin.data.role === 'observer' && obsJoin.data.phase === 'playing', `unexpected observer join payload: ${JSON.stringify(obsJoin.data)}`)
@@ -441,6 +442,81 @@ async function main() {
         wsC.socket.send(JSON.stringify({ type: 'room:leave', roomId }))
         wsC.socket.close()
       }
+    })
+
+    await step('已完结存档生命周期：ending 摘要、分页历史导出、成员/观战 leave 与房主 delete', async () => {
+      const endRes = await api('POST', `/api/rooms/${roomId}/end`, {}, userA.token)
+      assert(endRes.status === 200 && endRes.data.ok, `end room failed: ${endRes.status} ${JSON.stringify(endRes.data)}`)
+
+      await Promise.all([
+        wsA.waitFor((f) => f.type === 'room:event' && f.eventType === 'room_meta' && f.payload?.phase === 'ended', 10_000, 'A room_meta ended'),
+        wsB.waitFor((f) => f.type === 'room:event' && f.eventType === 'room_meta' && f.payload?.phase === 'ended', 10_000, 'B room_meta ended'),
+      ])
+
+      for (const [label, user, role] of [['owner', userA, 'owner'], ['member', userB, 'member'], ['observer', userC, 'observer']]) {
+        const list = await api('GET', '/api/rooms', undefined, user.token)
+        assert(list.status === 200 && Array.isArray(list.data), `${label} room list failed: ${list.status}`)
+        const entry = list.data.find((r) => r.roomId === roomId)
+        assert(entry && entry.phase === 'ended' && entry.role === role, `${label} missing ended room entry: ${JSON.stringify(entry)}`)
+        assert(
+          entry.ending && entry.ending.outcome === 'closed' && typeof entry.ending.title === 'string' && entry.ending.title.length > 0 && Number.isFinite(entry.ending.endedAt) && entry.ending.endedAt > 0,
+          `${label} missing ending summary: ${JSON.stringify(entry?.ending)}`,
+        )
+      }
+
+      const fetchAllHistory = async (token, label) => {
+        const pages = []
+        const seen = new Set()
+        let before = null
+        for (let i = 0; i < 50; i++) {
+          const query = before === null ? '?limit=2' : `?before=${encodeURIComponent(before)}&limit=2`
+          const res = await api('GET', `/api/rooms/${roomId}/history${query}`, undefined, token)
+          assert(res.status === 200 && Array.isArray(res.data?.messages), `${label} history page ${i} failed: ${res.status}`)
+          pages.push(res.data.messages)
+          if (!res.data.nextBefore) break
+          assert(!seen.has(res.data.nextBefore), `${label} history cursor cycle: ${res.data.nextBefore}`)
+          seen.add(res.data.nextBefore)
+          before = res.data.nextBefore
+        }
+        assert(pages.length >= 2, `${label} expected >=2 history pages, got ${pages.length}`)
+        return pages.reverse().flat()
+      }
+
+      const ownerHistory = await fetchAllHistory(userA.token, 'owner')
+      const observerHistory = await fetchAllHistory(userC.token, 'observer')
+      assert(
+        JSON.stringify(ownerHistory.map((m) => m.id)) === JSON.stringify(observerHistory.map((m) => m.id)),
+        'owner and observer paginated history mismatch',
+      )
+      const playerIdx = ownerHistory.findIndex((m) => m.role === 'player' && m.content === '我侦查一下书架。')
+      const diceIdx = ownerHistory.findIndex((m) => m.role === 'system' && typeof m.content === 'string' && m.content.includes('侦查检定'))
+      const kpIdx = ownerHistory.findIndex((m, idx) => idx > diceIdx && m.role === 'kp')
+      assert(playerIdx >= 0 && diceIdx > playerIdx && kpIdx > diceIdx, `unexpected chronological transcript order: player=${playerIdx} dice=${diceIdx} kp=${kpIdx}`)
+
+      const obsDel = await api('DELETE', `/api/rooms/${roomId}`, undefined, userC.token)
+      assert(obsDel.status === 409, `observer delete should 409, got ${obsDel.status}`)
+      const obsLeave = await api('POST', `/api/rooms/${roomId}/leave`, {}, userC.token)
+      assert(obsLeave.status === 200, `observer leave failed: ${obsLeave.status}`)
+      const obsListAfter = await api('GET', '/api/rooms', undefined, userC.token)
+      assert(!obsListAfter.data.some((r) => r.roomId === roomId), 'observer still sees room after leave')
+      assert((await api('GET', `/api/rooms/${roomId}/history`, undefined, userC.token)).status === 404, 'observer still reads history after leave')
+      assert((await api('GET', `/api/rooms/${roomId}`, undefined, userA.token)).status === 200, 'owner lost room after observer leave')
+      assert((await api('GET', `/api/rooms/${roomId}`, undefined, userB.token)).status === 200, 'member lost room after observer leave')
+
+      const memberDel = await api('DELETE', `/api/rooms/${roomId}`, undefined, userB.token)
+      assert(memberDel.status === 409, `member delete should 409, got ${memberDel.status}`)
+      const memberLeave = await api('POST', `/api/rooms/${roomId}/leave`, {}, userB.token)
+      assert(memberLeave.status === 200, `member leave failed: ${memberLeave.status}`)
+      const memberListAfter = await api('GET', '/api/rooms', undefined, userB.token)
+      assert(!memberListAfter.data.some((r) => r.roomId === roomId), 'member still sees room after leave')
+      assert((await api('GET', `/api/rooms/${roomId}`, undefined, userA.token)).status === 200, 'owner lost room after member leave')
+
+      const ownerDel = await api('DELETE', `/api/rooms/${roomId}`, undefined, userA.token)
+      assert(ownerDel.status === 200, `owner delete failed: ${ownerDel.status}`)
+      const ownerListAfter = await api('GET', '/api/rooms', undefined, userA.token)
+      assert(!ownerListAfter.data.some((r) => r.roomId === roomId), 'owner still sees room after delete')
+      assert((await api('GET', `/api/rooms/${roomId}`, undefined, userA.token)).status === 404, 'deleted room detail should 404')
+      assert((await api('GET', `/api/rooms/${roomId}/history`, undefined, userA.token)).status === 404, 'deleted room history should 404')
     })
 
     await step('A/B room:leave 清理', async () => {

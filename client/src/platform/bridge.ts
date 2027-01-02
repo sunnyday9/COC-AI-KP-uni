@@ -256,8 +256,11 @@ export class PlatformBridge {
     return request<RoomDetail>('GET', `/api/rooms/${encodeURIComponent(roomId)}`)
   }
 
-  roomHistory(roomId: string, before: string | null): Promise<RoomHistoryPage> {
-    const query = before === null ? '' : `?before=${encodeURIComponent(before)}`
+  roomHistory(roomId: string, before: string | null, limit?: number): Promise<RoomHistoryPage> {
+    const params: string[] = []
+    if (before !== null) params.push(`before=${encodeURIComponent(before)}`)
+    if (limit !== undefined) params.push(`limit=${encodeURIComponent(String(limit))}`)
+    const query = params.length > 0 ? `?${params.join('&')}` : ''
     return request('GET', `/api/rooms/${encodeURIComponent(roomId)}/history${query}`)
   }
   roomStart(roomId: string, storyId: string): Promise<{ ok: boolean }> {
@@ -318,9 +321,10 @@ export class PlatformBridge {
   roomCreateSolo(params: { storyId: string; name: string; sheet: unknown }): Promise<{ ok: boolean; roomId: string; inviteCode: string; characterId: string }> {
     return request('POST', '/api/rooms/solo', params)
   }
-  /** 未结束单人局列表（游戏 hub 的 solo 续玩入口）。 */
-  roomListSolo(): Promise<SoloRoomListItem[]> {
-    return request<SoloRoomListItem[]>('GET', '/api/rooms/solo')
+  /** 单人局列表（默认未结束；includeEnded=true 时含已完结存档）。 */
+  roomListSolo(options?: { includeEnded?: boolean }): Promise<SoloRoomListItem[]> {
+    const query = options?.includeEnded ? '?includeEnded=1' : ''
+    return request<SoloRoomListItem[]>('GET', `/api/rooms/solo${query}`)
   }
   /** 房间 WS 帧：订阅（返回取消函数）。 */
   onRoomFrame(handler: (frame: RoomServerFrame) => void): () => void {

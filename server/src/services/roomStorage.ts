@@ -8,7 +8,7 @@ import { CapacityError } from '../utils/errors.js'
 import { parseRoomState } from './roomStateCodec.js'
 import { parseRoomMemberRole, type JoinRoomRole } from '../../../shared/constants/roomRoles.js'
 import type { Message } from '../../../shared/types/game.js'
-import type { RoomActionReceiptStatus, RoomMemberRole, RoomPhase } from '../../../shared/types/room.js'
+import type { RoomActionReceiptStatus, RoomEndingSummary, RoomMemberRole, RoomPhase } from '../../../shared/types/room.js'
 
 // The room backend is selected once per process. All room/member/character
 // transactions keep the same connection and never cross account stores.
@@ -372,6 +372,7 @@ export interface RoomListItemRow {
   phase: string
   updatedAt: number
   role?: RoomMemberRole
+  ending?: RoomEndingSummary
 }
 
 export interface SoloRoomListItemRow {
@@ -380,6 +381,7 @@ export interface SoloRoomListItemRow {
   phase: string
   updatedAt: number
   preview: string
+  ending?: RoomEndingSummary
 }
 
 function insertRoomSql(
@@ -458,37 +460,88 @@ interface ListedRoom extends Row {
   story_id: string | null
   phase: string
   updated_at: number
-  state: string
+  state?: string
+  ended_state?: string | null
   role?: string
+}
+
+function nonEmptyTrimmed(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed ? trimmed : undefined
+}
+
+function extractEndingFromState(parsed: { ending?: unknown } | null): { summary?: RoomEndingSummary; previewFallback: string } {
+  if (!parsed || typeof parsed.ending !== 'object' || parsed.ending === null) {
+    return { previewFallback: '' }
+  }
+  const raw = parsed.ending as Record<string, unknown>
+  const title = nonEmptyTrimmed(raw.title)
+  const outcome = nonEmptyTrimmed(raw.outcome)
+  const endedAt = typeof raw.endedAt === 'number' && Number.isFinite(raw.endedAt) && raw.endedAt > 0
+    ? raw.endedAt
+    : undefined
+  const summaryText = nonEmptyTrimmed(raw.summary)
+  const summary: RoomEndingSummary = {
+    ...(title ? { title } : {}),
+    ...(outcome ? { outcome } : {}),
+    ...(endedAt !== undefined ? { endedAt } : {}),
+  }
+  return {
+    ...(Object.keys(summary).length > 0 ? { summary } : {}),
+    previewFallback: (summaryText ?? title ?? '').slice(0, 50),
+  }
+}
+
+function extractEndingSummary(stateJson: string | null | undefined): RoomEndingSummary | undefined {
+  return extractEndingFromState(parseRoomState<{ ending?: unknown }>(stateJson)).summary
 }
 
 export async function listRoomsForUser(userId: number): Promise<RoomListItemRow[]> {
   const rows = await readAll<ListedRoom>(
-    `SELECT r.room_id, r.invite_code, r.story_id, r.phase, r.updated_at, m.role
+    `SELECT r.room_id, r.invite_code, r.story_id, r.phase, r.updated_at, m.role,
+            CASE WHEN r.phase = 'ended' THEN r.state ELSE NULL END AS ended_state
      FROM rooms r JOIN room_members m ON r.room_id = m.room_id
      WHERE m.user_id = ? AND r.kind != 'solo' ORDER BY r.updated_at DESC`, userId,
   )
-  return rows.map((r) => ({
-    roomId: r.room_id,
-    inviteCode: r.invite_code,
-    storyId: r.story_id,
-    phase: r.phase,
-    updatedAt: r.updated_at,
-    role: parseRoomMemberRole(r.role) ?? 'member',
-  }))
+  return rows.map((r) => {
+    const ending = r.phase === 'ended' ? extractEndingSummary(r.ended_state) : undefined
+    return {
+      roomId: r.room_id,
+      inviteCode: r.invite_code,
+      storyId: r.story_id,
+      phase: r.phase,
+      updatedAt: r.updated_at,
+      role: parseRoomMemberRole(r.role) ?? 'member',
+      ...(ending ? { ending } : {}),
+    }
+  })
 }
 
-export async function listSoloRoomsForUser(userId: number): Promise<SoloRoomListItemRow[]> {
+export async function listSoloRoomsForUser(
+  userId: number,
+  options: { includeEnded?: boolean } = {},
+): Promise<SoloRoomListItemRow[]> {
+  const phaseFilter = options.includeEnded ? '' : " AND r.phase != 'ended'"
   const rows = await readAll<ListedRoom>(
     `SELECT r.room_id, r.story_id, r.phase, r.updated_at, r.state
      FROM rooms r JOIN room_members m ON r.room_id = m.room_id
-     WHERE m.user_id = ? AND r.kind = 'solo' AND r.phase != 'ended' ORDER BY r.updated_at DESC`, userId,
+     WHERE m.user_id = ? AND r.kind = 'solo'${phaseFilter} ORDER BY r.updated_at DESC`, userId,
   )
   return rows.map((r) => {
-    const msgs = parseRoomState<{ messages?: { role: string; content?: unknown }[] }>(r.state)?.messages
-    const last = Array.isArray(msgs) ? msgs.at(-1) : undefined
-    const preview = typeof last?.content === 'string' ? last.content.slice(0, 50) : ''
-    return { roomId: r.room_id, storyId: r.story_id, phase: r.phase, updatedAt: r.updated_at, preview }
+    const parsed = parseRoomState<{ messages?: { role: string; content?: unknown }[]; ending?: unknown }>(r.state)
+    const last = Array.isArray(parsed?.messages) ? parsed.messages.at(-1) : undefined
+    const msgPreview = typeof last?.content === 'string' ? last.content.slice(0, 50) : ''
+    const endingInfo = r.phase === 'ended' ? extractEndingFromState(parsed) : undefined
+    const preview = msgPreview.trim() ? msgPreview : (endingInfo?.previewFallback ?? '')
+    return {
+      roomId: r.room_id,
+      storyId: r.story_id,
+      phase: r.phase,
+      updatedAt: r.updated_at,
+      preview,
+      ...(endingInfo?.summary ? { ending: endingInfo.summary } : {}),
+    }
   })
 }
 

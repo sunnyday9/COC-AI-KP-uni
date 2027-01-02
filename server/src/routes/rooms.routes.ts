@@ -71,9 +71,19 @@ router.post('/solo', async (req: AuthRequest, res) => {
   res.json({ ok: true, roomId: result.roomId, inviteCode: result.inviteCode, characterId: result.characterId })
 })
 
-/** GET /api/rooms/solo — 未结束单人局列表（游戏 hub 的 solo 续玩）。 */
+/** GET /api/rooms/solo — 单人局列表（默认未结束，?includeEnded=1 包含已完结存档）。 */
 router.get('/solo', async (req: AuthRequest, res) => {
-  res.json(await listSoloRoomsForUser(req.userId as number))
+  const raw = req.query.includeEnded
+  let includeEnded = false
+  if (raw === undefined || raw === '0' || raw === 'false') {
+    includeEnded = false
+  } else if (raw === '1' || raw === 'true') {
+    includeEnded = true
+  } else {
+    sendError(res, new BadRequestError('invalid includeEnded query parameter'))
+    return
+  }
+  res.json(await listSoloRoomsForUser(req.userId as number, { includeEnded }))
 })
 
 /** POST /api/rooms/join — 邀请码加入（可选 role: 'member' | 'observer'）。 */

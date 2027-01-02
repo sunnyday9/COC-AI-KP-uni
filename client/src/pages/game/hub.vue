@@ -2,27 +2,79 @@
 import { computed, ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { getBridge } from '../../platform'
-import type { RoomListItem, RoomPhase, SoloRoomListItem } from '../../../../shared/types/room'
+import { useRoomStore } from '../../stores/roomStore'
+import { formatOutcomeLabel, formatTimestamp } from '../../utils/investigationReport'
+import type { RoomEndingSummary, RoomListItem, RoomMemberRole, RoomPhase, SoloRoomListItem } from '../../../../shared/types/room'
 import AppLayout from '../../components/layout/AppLayout.vue'
 import AppIcon from '../../components/ui/AppIcon.vue'
 import Button from '../../components/ui/Button.vue'
+import ConfirmModal from '../../components/ui/ConfirmModal.vue'
 import EmptyState from '../../components/ui/EmptyState.vue'
 
+interface ArchivedRoomItem {
+  roomId: string
+  storyId: string | null
+  kind: 'solo' | 'multi'
+  role: RoomMemberRole
+  updatedAt: number
+  preview: string
+  ending?: RoomEndingSummary
+}
+
+const roomStore = useRoomStore()
 const soloRooms = ref<SoloRoomListItem[]>([])
 const multiRooms = ref<RoomListItem[]>([])
 const isLoading = ref(false)
 const errorMsg = ref('')
+const actionError = ref('')
+const pendingAction = ref<{ room: ArchivedRoomItem; mode: 'delete' | 'leave' } | null>(null)
+const actionBusy = ref(false)
 
 const activeSoloRooms = computed(() => soloRooms.value.filter((room) => room.phase !== 'ended'))
 const activeMultiRooms = computed(() => multiRooms.value.filter((room) => room.phase !== 'ended'))
 const hasActiveRooms = computed(() => activeSoloRooms.value.length > 0 || activeMultiRooms.value.length > 0)
 
+const archivedRooms = computed<ArchivedRoomItem[]>(() => {
+  const solo: ArchivedRoomItem[] = soloRooms.value
+    .filter((room) => room.phase === 'ended')
+    .map((room) => ({
+      roomId: room.roomId,
+      storyId: room.storyId,
+      kind: 'solo',
+      role: 'owner',
+      updatedAt: room.updatedAt,
+      preview: room.preview,
+      ending: room.ending,
+    }))
+  const multi: ArchivedRoomItem[] = multiRooms.value
+    .filter((room) => room.phase === 'ended')
+    .map((room) => ({
+      roomId: room.roomId,
+      storyId: room.storyId,
+      kind: 'multi',
+      role: room.role ?? 'member',
+      updatedAt: room.updatedAt,
+      preview: '',
+      ending: room.ending,
+    }))
+  return [...solo, ...multi].sort((a, b) => {
+    const timeDiff = (b.ending?.endedAt ?? b.updatedAt) - (a.ending?.endedAt ?? a.updatedAt)
+    return timeDiff !== 0 ? timeDiff : a.roomId.localeCompare(b.roomId)
+  })
+})
+
+const hasArchivedRooms = computed(() => archivedRooms.value.length > 0)
+
 async function loadRooms() {
   isLoading.value = true
   errorMsg.value = ''
+  actionError.value = ''
 
   const bridge = getBridge()
-  const [soloResult, multiResult] = await Promise.allSettled([bridge.roomListSolo(), bridge.roomList()])
+  const [soloResult, multiResult] = await Promise.allSettled([
+    bridge.roomListSolo({ includeEnded: true }),
+    bridge.roomList(),
+  ])
 
   if (soloResult.status === 'fulfilled') {
     soloRooms.value = soloResult.value
@@ -41,6 +93,15 @@ function phaseLabel(phase: RoomPhase): string {
   return phase === 'playing' ? '调查中' : '等待开局'
 }
 
+function archiveKindLabel(room: ArchivedRoomItem): string {
+  if (room.kind === 'solo') return '单人'
+  return room.role === 'observer' ? '观战' : '多人'
+}
+
+function isArchiveOwner(room: ArchivedRoomItem): boolean {
+  return room.kind === 'solo' || room.role === 'owner'
+}
+
 function openSolo(room: SoloRoomListItem) {
   uni.navigateTo({ url: `/pages/game/index?roomId=${encodeURIComponent(room.roomId)}` })
 }
@@ -51,6 +112,51 @@ function openMulti(room: RoomListItem) {
     return
   }
   uni.navigateTo({ url: `/pages/game/rooms/room?roomId=${encodeURIComponent(room.roomId)}` })
+}
+
+function openArchived(room: ArchivedRoomItem) {
+  uni.navigateTo({ url: `/pages/game/game-end/index?roomId=${encodeURIComponent(room.roomId)}` })
+}
+
+function requestArchiveAction(room: ArchivedRoomItem) {
+  actionError.value = ''
+  pendingAction.value = { room, mode: isArchiveOwner(room) ? 'delete' : 'leave' }
+}
+
+function cancelArchiveAction() {
+  if (actionBusy.value) return
+  pendingAction.value = null
+}
+
+async function confirmArchiveAction() {
+  const target = pendingAction.value
+  if (!target || actionBusy.value) return
+  actionBusy.value = true
+  actionError.value = ''
+  try {
+    const bridge = getBridge()
+    if (target.mode === 'delete') {
+      await bridge.roomDelete(target.room.roomId)
+    } else {
+      await bridge.roomLeave(target.room.roomId)
+    }
+    if (roomStore.roomId === target.room.roomId) {
+      roomStore.leaveRoom()
+    }
+    if (target.room.kind === 'solo') {
+      soloRooms.value = soloRooms.value.filter((room) => room.roomId !== target.room.roomId)
+    } else {
+      multiRooms.value = multiRooms.value.filter((room) => room.roomId !== target.room.roomId)
+    }
+    pendingAction.value = null
+  } catch (err) {
+    actionError.value = err instanceof Error && err.message
+      ? err.message
+      : (target.mode === 'delete' ? '删除存档失败，请稍后重试' : '移除存档失败，请稍后重试')
+    pendingAction.value = null
+  } finally {
+    actionBusy.value = false
+  }
 }
 
 function goRooms() {
@@ -75,63 +181,106 @@ onShow(() => { void loadRooms() })
       </view>
 
       <text v-if="errorMsg" class="err-text">{{ errorMsg }}</text>
+      <text v-if="actionError" class="err-text" role="alert">{{ actionError }}</text>
 
-      <view v-if="isLoading && !hasActiveRooms" class="loading-card">
+      <view v-if="isLoading && !hasActiveRooms && !hasArchivedRooms" class="loading-card">
         <view class="sigil-spinner" />
         <text class="loading-text">查阅调查档案中...</text>
       </view>
 
-      <template v-else-if="hasActiveRooms">
-        <view v-if="activeSoloRooms.length" class="section">
-          <view class="section-head">
-            <app-icon name="feather" :size="16" class="section-icon" />
-            <text class="section-title">单人调查</text>
-          </view>
-          <view class="room-list">
-            <view
-              v-for="room in activeSoloRooms"
-              :key="room.roomId"
-              class="investigation-card"
-              hover-class="investigation-card-hover"
-              @click="openSolo(room)"
-            >
-              <view class="room-mark solo-mark"><app-icon name="feather" :size="18" /></view>
-              <view class="room-copy">
-                <text class="room-story">{{ room.storyId || '未命名故事' }}</text>
-                <text class="room-preview">{{ room.preview || '调查尚未留下新的记录' }}</text>
-              </view>
-              <view class="room-status" :class="'status-' + room.phase">
-                <text class="status-dot" />
-                <text>{{ phaseLabel(room.phase) }}</text>
-              </view>
+      <template v-else-if="hasActiveRooms || hasArchivedRooms">
+        <template v-if="hasActiveRooms">
+          <view v-if="activeSoloRooms.length" class="section">
+            <view class="section-head">
+              <app-icon name="feather" :size="16" class="section-icon" />
+              <text class="section-title">单人调查</text>
             </view>
-          </view>
-        </view>
-
-        <view v-if="activeMultiRooms.length" class="section">
-          <view class="section-head">
-            <app-icon name="users" :size="16" class="section-icon" />
-            <text class="section-title">多人房间</text>
-          </view>
-          <view class="room-list">
-            <view
-              v-for="room in activeMultiRooms"
-              :key="room.roomId"
-              class="investigation-card"
-              hover-class="investigation-card-hover"
-              @click="openMulti(room)"
-            >
-              <view class="room-mark multi-mark"><app-icon name="users" :size="18" /></view>
-              <view class="room-copy">
-                <text class="room-story">{{ room.storyId || '等待选择故事' }}</text>
-                <text class="room-preview">邀请码 {{ room.inviteCode }} · {{ room.roomId }}</text>
-              </view>
-              <view class="room-tags">
-                <text v-if="room.role === 'observer'" class="room-role-badge">观战</text>
+            <view class="room-list">
+              <view
+                v-for="room in activeSoloRooms"
+                :key="room.roomId"
+                class="investigation-card"
+                hover-class="investigation-card-hover"
+                @click="openSolo(room)"
+              >
+                <view class="room-mark solo-mark"><app-icon name="feather" :size="18" /></view>
+                <view class="room-copy">
+                  <text class="room-story">{{ room.storyId || '未命名故事' }}</text>
+                  <text class="room-preview">{{ room.preview || '调查尚未留下新的记录' }}</text>
+                </view>
                 <view class="room-status" :class="'status-' + room.phase">
                   <text class="status-dot" />
                   <text>{{ phaseLabel(room.phase) }}</text>
                 </view>
+              </view>
+            </view>
+          </view>
+
+          <view v-if="activeMultiRooms.length" class="section">
+            <view class="section-head">
+              <app-icon name="users" :size="16" class="section-icon" />
+              <text class="section-title">多人房间</text>
+            </view>
+            <view class="room-list">
+              <view
+                v-for="room in activeMultiRooms"
+                :key="room.roomId"
+                class="investigation-card"
+                hover-class="investigation-card-hover"
+                @click="openMulti(room)"
+              >
+                <view class="room-mark multi-mark"><app-icon name="users" :size="18" /></view>
+                <view class="room-copy">
+                  <text class="room-story">{{ room.storyId || '等待选择故事' }}</text>
+                  <text class="room-preview">邀请码 {{ room.inviteCode }} · {{ room.roomId }}</text>
+                </view>
+                <view class="room-tags">
+                  <text v-if="room.role === 'observer'" class="room-role-badge">观战</text>
+                  <view class="room-status" :class="'status-' + room.phase">
+                    <text class="status-dot" />
+                    <text>{{ phaseLabel(room.phase) }}</text>
+                  </view>
+                </view>
+              </view>
+            </view>
+          </view>
+        </template>
+        <view v-else class="inline-empty">
+          <text class="inline-empty-text">当前没有进行中的调查</text>
+          <Button variant="outline" @click="goRooms">进入多人房间</Button>
+        </view>
+
+        <view v-if="hasArchivedRooms" class="section archive-section">
+          <view class="section-head">
+            <app-icon name="scroll" :size="16" class="section-icon" />
+            <text class="section-title">已完结的调查</text>
+          </view>
+          <view class="room-list">
+            <view
+              v-for="room in archivedRooms"
+              :key="room.roomId"
+              class="archive-card"
+              hover-class="archive-card-hover"
+              @click="openArchived(room)"
+            >
+              <view class="room-mark archive-mark"><app-icon name="scroll" :size="18" /></view>
+              <view class="room-copy">
+                <text class="room-story">{{ room.storyId || '未命名故事' }}</text>
+                <text class="room-preview">{{ room.ending?.title || room.preview || '已完结调查' }}</text>
+                <text class="archive-time">{{ formatTimestamp(room.ending?.endedAt ?? room.updatedAt) }}</text>
+              </view>
+              <view class="room-tags">
+                <text class="room-role-badge">{{ archiveKindLabel(room) }}</text>
+                <view class="room-status status-ended">
+                  <text>{{ formatOutcomeLabel(room.ending?.outcome, '已完结') }}</text>
+                </view>
+                <button
+                  class="archive-action-btn"
+                  :class="isArchiveOwner(room) ? 'archive-delete-btn' : 'archive-leave-btn'"
+                  @click.stop="requestArchiveAction(room)"
+                >
+                  {{ isArchiveOwner(room) ? '删除' : '移除' }}
+                </button>
               </view>
             </view>
           </view>
@@ -148,6 +297,20 @@ onShow(() => { void loadRooms() })
           <Button variant="outline" @click="goRooms">进入多人房间</Button>
         </template>
       </empty-state>
+
+      <confirm-modal
+        v-if="pendingAction"
+        :title="pendingAction.mode === 'delete' ? '删除调查存档' : '移除调查存档'"
+        :message="pendingAction.mode === 'delete'
+          ? '删除后房间记录与完整战报将被永久移除，无法恢复。'
+          : '移除后该存档将不再显示在你的列表中，房主及其他成员仍可查看。'"
+        :confirm-text="pendingAction.mode === 'delete' ? '确认删除' : '确认移除'"
+        cancel-text="取消"
+        :tone="pendingAction.mode === 'delete' ? 'danger' : 'warning'"
+        :loading="actionBusy"
+        @confirm="confirmArchiveAction"
+        @cancel="cancelArchiveAction"
+      />
     </view>
   </app-layout>
 </template>
@@ -326,6 +489,69 @@ onShow(() => { void loadRooms() })
   color: var(--c-ritual-200);
   border-color: color-mix(in srgb, var(--c-ritual-600) 50%, transparent);
 }
+.inline-empty {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 24px;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--c-slate) 65%, transparent);
+  border-radius: 0.5rem;
+  background: rgba(0, 0, 0, 0.42);
+}
+.inline-empty-text {
+  color: var(--c-ash);
+  font-family: $font-serif;
+  font-size: 0.875rem;
+}
+.archive-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid color-mix(in srgb, var(--c-obsidian-light) 80%, transparent);
+  border-left: 3px solid color-mix(in srgb, var(--c-paper-500) 45%, transparent);
+  border-radius: 0.5rem;
+  background: rgba(0, 0, 0, 0.5);
+  transition: all 0.2s;
+}
+.archive-card-hover {
+  background: rgba(0, 0, 0, 0.72);
+  border-left-color: var(--c-paper-300);
+}
+.archive-mark {
+  background: color-mix(in srgb, var(--c-paper-900) 65%, transparent);
+  border: 1px solid color-mix(in srgb, var(--c-paper-700) 55%, transparent);
+  color: var(--c-paper-200);
+}
+.archive-time {
+  color: var(--c-ash);
+  font-family: $font-mono;
+  font-size: 10px;
+}
+.status-ended {
+  color: var(--c-paper-200);
+  border-color: color-mix(in srgb, var(--c-paper-600) 50%, transparent);
+}
+.archive-action-btn {
+  margin: 0;
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid;
+  background: rgba(0, 0, 0, 0.35);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.archive-delete-btn {
+  border-color: color-mix(in srgb, var(--c-blood-500) 55%, transparent);
+  color: var(--c-blood-200);
+}
+.archive-leave-btn {
+  border-color: color-mix(in srgb, var(--c-ritual-500) 55%, transparent);
+  color: var(--c-ritual-200);
+}
 .status-dot {
   width: 6px;
   height: 6px;
@@ -333,7 +559,8 @@ onShow(() => { void loadRooms() })
   background: currentColor;
 }
 @media (max-width: 480px) {
-  .investigation-card {
+  .investigation-card,
+  .archive-card {
     align-items: flex-start;
   }
   .room-tags {

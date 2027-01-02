@@ -2407,9 +2407,12 @@ export function listRoomsForUser(userId: number): Promise<roomStorage.RoomListIt
   return roomStorage.listRoomsForUser(userId)
 }
 
-/** GET /api/rooms/solo —— 未结束单人局列表（游戏 hub 的 solo 续玩入口，ADR-0002）。 */
-export function listSoloRoomsForUser(userId: number): Promise<roomStorage.SoloRoomListItemRow[]> {
-  return roomStorage.listSoloRoomsForUser(userId)
+/** GET /api/rooms/solo —— 单人局列表（默认未结束；includeEnded=true 时含已完结存档，ADR-0002）。 */
+export function listSoloRoomsForUser(
+  userId: number,
+  options?: { includeEnded?: boolean },
+): Promise<roomStorage.SoloRoomListItemRow[]> {
+  return roomStorage.listSoloRoomsForUser(userId, options)
 }
 
 /** POST /api/rooms/solo —— 单人开局一体领域动作（ADR-0002）：落角色卡 + 建 solo 房 + 绑卡 + start。

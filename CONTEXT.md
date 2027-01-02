@@ -35,7 +35,7 @@ DB 权威与活跃实例的一致化：领域方法写库后对活跃实例执�
 单人游戏的唯一形态：单成员房间（`kind='solo'`），不出现在多人房间列表（「游戏」tab 的调查 hub 通过 `/api/rooms/solo` 收编续玩），回合窗口恒为 0，出生即 playing；出生前仍须通过所选 workflow 的 artifact 门闩（rag 已索引，dossier 已生成且未降质）。wire 协议、持久化、事件流与多人房间完全一致——**单人没有独立的回合协议**（ADR-0002）。
 
 ### 调查导航（Investigation navigation）
-客户端 `AppLayout` 的四个 tab 是：首页（新调查启动台）、故事（导入/索引）、游戏（进行中的调查 hub）、设置。首页故事卡只负责启动新的建卡流程；游戏 hub 合并未结束的 solo 调查与多人房间，`pages/game/index.vue` 只承载已带 `roomId` 的沉浸式会话。多人 lobby 仍从 hub 进入 `pages/game/rooms/room.vue`，playing 房间进入统一游戏页（ADR-0004）。
+客户端 `AppLayout` 的四个 tab 是：首页（新调查启动台）、故事（导入/索引）、游戏（调查 hub）、设置。首页故事卡只负责启动新的建卡流程；游戏 hub 分为「进行中的调查」与「已完结的调查」两区：上区合并未结束的 solo 调查与多人房间，下区合并已完结的 solo、多人（房主/成员）与观战存档（经 `/api/rooms/solo?includeEnded=1` 与 `/api/rooms` 获取，带 `ending` 摘要），房主可删除存档、非房主与观战者可移除自身条目。点击已完结存档或结局页入口可进入统一结局页，并分别按单格式导出完整 Markdown 战报或原始 JSON 数据（分页拉取完整历史记录）；`pages/game/index.vue` 只承载已带 `roomId` 的沉浸式会话或只读回看。多人 lobby 仍从 hub 进入 `pages/game/rooms/room.vue`，playing 房间进入统一游戏页（ADR-0004）。
 
 ### 等待室（Waiting Room / Lobby）
 多人房间 `phase='lobby'` 的形态：成员经邀请码加入、创建并绑定角色卡、就绪；房主选择剧本并开局。等待室可闲聊（消息广播）但**不触发 KP 回合**。代码落点：房间页（`pages/game/rooms/room.vue`）在 lobby 阶段呈现等待室；开局后跳游戏页游玩。

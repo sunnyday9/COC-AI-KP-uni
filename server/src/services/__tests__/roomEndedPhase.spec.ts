@@ -157,8 +157,11 @@ describe('#54 end_game 落库 phase 列', () => {
       expect.objectContaining({ type: 'state_patch', payload: { path: 'ending', value: ENDING } }),
       expect.objectContaining({ type: 'room_meta', payload: expect.objectContaining({ phase: 'ended' }) }),
     ]))
-    // ② 继续游戏入口不再列出（listSoloRoomsForUser 的 WHERE phase != 'ended'）
+    // ② 继续游戏入口不再列出（listSoloRoomsForUser 默认排除 ended），includeEnded=true 可取回摘要
     expect((await listSoloRoomsForUser(userId)).map((r) => r.roomId)).not.toContain(created.roomId)
+    const archived = (await listSoloRoomsForUser(userId, { includeEnded: true })).find((r) => r.roomId === created.roomId)
+    expect(archived?.phase).toBe('ended')
+    expect(archived?.ending).toEqual({ outcome: 'victory', title: '真相大白' })
     // ③ 房间详情报 ended（getRoomDetail 读的就是这一列）
     const detail = await getRoomDetail(userId, created.roomId)
     expect(detail.ok).toBe(true)

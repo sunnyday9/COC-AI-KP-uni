@@ -148,6 +148,13 @@ export interface RoomDrainFrame {
   controllerEpoch: string
 }
 
+/** Ended room summary projected onto room list responses (game hub archive cards). */
+export interface RoomEndingSummary {
+  title?: string
+  outcome?: string
+  endedAt?: number
+}
+
 /** REST /api/rooms 响应（roomService 客户端契约）。 */
 export interface RoomListItem {
   roomId: string
@@ -156,16 +163,18 @@ export interface RoomListItem {
   phase: RoomPhase
   updatedAt: number
   role?: RoomMemberRole
+  ending?: RoomEndingSummary
 }
 
-/** REST /api/rooms/solo 响应——未结束单人局（游戏 hub 的 solo 续玩入口，ADR-0002；solo 无邀请码）。 */
+/** REST /api/rooms/solo 响应——默认返回未结束单人局，传入 ?includeEnded=1 时包含已完结存档（ADR-0002；solo 无邀请码）。 */
 export interface SoloRoomListItem {
   roomId: string
   storyId: string | null
   phase: RoomPhase
   updatedAt: number
-  /** 进度摘要（消息流最后一条内容截断）。 */
+  /** 进度摘要（消息流最后一条内容截断；已完结且无消息时回退结局摘要或标题）。 */
   preview: string
+  ending?: RoomEndingSummary
 }
 
 export interface RoomDetail {
