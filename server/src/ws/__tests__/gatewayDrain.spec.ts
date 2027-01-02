@@ -15,6 +15,7 @@ import {
   requestGatewayDrain,
   type DrainableSocket,
   type GatewayDrainNotice,
+  type GatewayDrainSocketSummary,
 } from '../gatewayDrain.js'
 import { MAX_PENDING_BYTES, isTransportReset } from '../sendFrame.js'
 
@@ -36,20 +37,27 @@ class FakeSocket extends EventEmitter implements DrainableSocket {
   events: string[] = []
   private readonly sendBehavior: 'callback' | 'hang' | 'throw'
   private readonly closeImmediately: boolean
+  private readonly closeThrows: boolean
 
   constructor({
+    readyState = WebSocket.OPEN,
     bufferedAmount = 0,
     sendBehavior = 'callback',
     closeImmediately = true,
+    closeThrows = false,
   }: {
+    readyState?: WebSocket['readyState']
     bufferedAmount?: number
     sendBehavior?: 'callback' | 'hang' | 'throw'
     closeImmediately?: boolean
+    closeThrows?: boolean
   } = {}) {
     super()
+    this.readyState = readyState
     this.bufferedAmount = bufferedAmount
     this.sendBehavior = sendBehavior
     this.closeImmediately = closeImmediately
+    this.closeThrows = closeThrows
   }
 
   send(data: unknown, cb?: (err?: Error) => void): void
@@ -78,6 +86,7 @@ class FakeSocket extends EventEmitter implements DrainableSocket {
   close(code?: number, reason?: string): void {
     this.events.push(`close:${code}:${reason}`)
     this.closedWith.push({ code, reason })
+    if (this.closeThrows) throw new Error('close failed')
     this.readyState = WebSocket.CLOSING
     if (this.closeImmediately) {
       queueMicrotask(() => {
@@ -268,6 +277,194 @@ describe('gatewayDrain', () => {
     await vi.advanceTimersByTimeAsync(4_999)
     expect(exits).toEqual([])
     await vi.advanceTimersByTimeAsync(1)
+    expect(exits).toEqual([0])
+  })
+
+  const SUMMARY_KEYS = [
+    'hasNotice',
+    'targetCount',
+    'skippedClosedOnEntry',
+    'skippedNotOpen',
+    'skippedBackpressure',
+    'sentCount',
+    'sendCallbackCount',
+    'sendTimeoutCount',
+    'sendThrowCount',
+    'closeAttemptCount',
+    'closeThrowCount',
+    'graceTerminatedCount',
+  ] as const
+
+  function expectPureSummary(summary: GatewayDrainSocketSummary, expected: GatewayDrainSocketSummary): void {
+    expect(Object.isFrozen(summary)).toBe(true)
+    expect(Object.keys(summary).sort()).toEqual([...SUMMARY_KEYS].sort())
+    expect(typeof summary.hasNotice).toBe('boolean')
+    for (const key of SUMMARY_KEYS) {
+      if (key === 'hasNotice') continue
+      expect(Number.isSafeInteger(summary[key]) && summary[key] >= 0).toBe(true)
+    }
+    expect(summary).toEqual(expected)
+  }
+
+  function makeSummary(overrides: Partial<GatewayDrainSocketSummary>): GatewayDrainSocketSummary {
+    return {
+      hasNotice: true,
+      targetCount: 1,
+      skippedClosedOnEntry: 0,
+      skippedNotOpen: 0,
+      skippedBackpressure: 0,
+      sentCount: 0,
+      sendCallbackCount: 0,
+      sendTimeoutCount: 0,
+      sendThrowCount: 0,
+      closeAttemptCount: 0,
+      closeThrowCount: 0,
+      graceTerminatedCount: 0,
+      ...overrides,
+    }
+  }
+
+  it('reports pure-counter summary for empty targets and plain SIGTERM', async () => {
+    const emptySummaries: GatewayDrainSocketSummary[] = []
+    await closeSocketsGracefully([], VALID_NOTICE, { onSummary: (summary) => emptySummaries.push(summary) })
+    expect(emptySummaries).toHaveLength(1)
+    expectPureSummary(emptySummaries[0], makeSummary({ hasNotice: true, targetCount: 0 }))
+
+    const sigtermSummaries: GatewayDrainSocketSummary[] = []
+    const socket = new FakeSocket()
+    await closeSocketsGracefully([socket], undefined, { onSummary: (summary) => sigtermSummaries.push(summary) })
+    expect(sigtermSummaries).toHaveLength(1)
+    expectPureSummary(sigtermSummaries[0], makeSummary({ hasNotice: false, closeAttemptCount: 1 }))
+  })
+
+  it('reports pure-counter summary for normal notice send and non-OPEN sockets', async () => {
+    const normalSummaries: GatewayDrainSocketSummary[] = []
+    await closeSocketsGracefully([new FakeSocket()], VALID_NOTICE, {
+      onSummary: (summary) => normalSummaries.push(summary),
+    })
+    expect(normalSummaries).toHaveLength(1)
+    expectPureSummary(normalSummaries[0], makeSummary({
+      sentCount: 1,
+      sendCallbackCount: 1,
+      closeAttemptCount: 1,
+    }))
+
+    const closedEntrySummaries: GatewayDrainSocketSummary[] = []
+    await closeSocketsGracefully([new FakeSocket({ readyState: WebSocket.CLOSED })], VALID_NOTICE, {
+      onSummary: (summary) => closedEntrySummaries.push(summary),
+    })
+    expect(closedEntrySummaries).toHaveLength(1)
+    expectPureSummary(closedEntrySummaries[0], makeSummary({ skippedClosedOnEntry: 1 }))
+
+    const closingCleanSocket = new FakeSocket({ readyState: WebSocket.CLOSING })
+    const closingCleanSummaries: GatewayDrainSocketSummary[] = []
+    const closingClean = closeSocketsGracefully([closingCleanSocket], VALID_NOTICE, {
+      onSummary: (summary) => closingCleanSummaries.push(summary),
+    })
+    queueMicrotask(() => {
+      closingCleanSocket.readyState = WebSocket.CLOSED
+      closingCleanSocket.emit('close', 1000, Buffer.alloc(0))
+    })
+    await closingClean
+    expect(closingCleanSummaries).toHaveLength(1)
+    expectPureSummary(closingCleanSummaries[0], makeSummary({ skippedNotOpen: 1 }))
+
+    vi.useFakeTimers()
+    const closingStuckSocket = new FakeSocket({ readyState: WebSocket.CLOSING })
+    const closingStuckSummaries: GatewayDrainSocketSummary[] = []
+    const closingStuck = closeSocketsGracefully([closingStuckSocket], VALID_NOTICE, {
+      onSummary: (summary) => closingStuckSummaries.push(summary),
+    })
+    await vi.advanceTimersByTimeAsync(DRAIN_GRACE_MS)
+    await closingStuck
+    expect(closingStuckSummaries).toHaveLength(1)
+    expectPureSummary(closingStuckSummaries[0], makeSummary({ skippedNotOpen: 1, graceTerminatedCount: 1 }))
+  })
+
+  it('reports pure-counter summary for backpressure, send timeout, send throw, close throw, and grace terminate', async () => {
+    const bpSummaries: GatewayDrainSocketSummary[] = []
+    const bpSocket = new FakeSocket({ bufferedAmount: MAX_PENDING_BYTES })
+    await closeSocketsGracefully([bpSocket], VALID_NOTICE, {
+      onSummary: (summary) => bpSummaries.push(summary),
+    })
+    expect(bpSummaries).toHaveLength(1)
+    expectPureSummary(bpSummaries[0], makeSummary({ skippedBackpressure: 1 }))
+
+    const sendThrowSummaries: GatewayDrainSocketSummary[] = []
+    await closeSocketsGracefully([new FakeSocket({ sendBehavior: 'throw' })], VALID_NOTICE, {
+      onSummary: (summary) => sendThrowSummaries.push(summary),
+    })
+    expect(sendThrowSummaries).toHaveLength(1)
+    expectPureSummary(sendThrowSummaries[0], makeSummary({ sendThrowCount: 1, closeAttemptCount: 1 }))
+
+    const closeThrowSummaries: GatewayDrainSocketSummary[] = []
+    const closeThrowSocket = new FakeSocket({ closeThrows: true })
+    await closeSocketsGracefully([closeThrowSocket], VALID_NOTICE, {
+      onSummary: (summary) => closeThrowSummaries.push(summary),
+    })
+    expect(closeThrowSocket.terminated).toBe(1)
+    expect(closeThrowSummaries).toHaveLength(1)
+    expectPureSummary(closeThrowSummaries[0], makeSummary({
+      sentCount: 1,
+      sendCallbackCount: 1,
+      closeAttemptCount: 1,
+      closeThrowCount: 1,
+    }))
+
+    vi.useFakeTimers()
+    const timeoutSummaries: GatewayDrainSocketSummary[] = []
+    const timeoutDraining = closeSocketsGracefully([new FakeSocket({ sendBehavior: 'hang' })], VALID_NOTICE, {
+      onSummary: (summary) => timeoutSummaries.push(summary),
+    })
+    await vi.advanceTimersByTimeAsync(DRAIN_SEND_TIMEOUT_MS)
+    await timeoutDraining
+    expect(timeoutSummaries).toHaveLength(1)
+    expectPureSummary(timeoutSummaries[0], makeSummary({
+      sentCount: 1,
+      sendTimeoutCount: 1,
+      closeAttemptCount: 1,
+    }))
+
+    const graceSummaries: GatewayDrainSocketSummary[] = []
+    const graceDraining = closeSocketsGracefully([new FakeSocket({ closeImmediately: false })], VALID_NOTICE, {
+      onSummary: (summary) => graceSummaries.push(summary),
+    })
+    await vi.advanceTimersByTimeAsync(DRAIN_GRACE_MS)
+    await graceDraining
+    expect(graceSummaries).toHaveLength(1)
+    expectPureSummary(graceSummaries[0], makeSummary({
+      sentCount: 1,
+      sendCallbackCount: 1,
+      closeAttemptCount: 1,
+      graceTerminatedCount: 1,
+    }))
+  })
+
+  it('isolates onSummary errors so drain and exit(0) still complete', async () => {
+    const socket = new FakeSocket()
+    await expect(closeSocketsGracefully([socket], VALID_NOTICE, {
+      onSummary: () => { throw new Error('summary logger failed') },
+    })).resolves.toBeUndefined()
+    expect(socket.closedWith).toEqual([{ code: DRAIN_CLOSE_CODE, reason: DRAIN_CLOSE_REASON }])
+
+    const steps: string[] = []
+    const exits: number[] = []
+    const controller = createGatewayDrainController({
+      markDraining: () => steps.push('markDraining'),
+      abortLifetime: () => steps.push('abortLifetime'),
+      closeSockets: async (notice) => {
+        steps.push('closeSockets')
+        await closeSocketsGracefully([new FakeSocket()], notice, {
+          onSummary: () => { throw new Error('logger boom') },
+        })
+      },
+      closeServer: async () => { steps.push('closeServer') },
+      cleanupPresence: async () => { steps.push('cleanupPresence') },
+      exit: (code) => { exits.push(code) },
+    })
+    expect(controller.drain(VALID_NOTICE)).toBe(true)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(steps).toEqual(['markDraining', 'abortLifetime', 'closeSockets', 'closeServer', 'cleanupPresence'])
     expect(exits).toEqual([0])
   })
 })
