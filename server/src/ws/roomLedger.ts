@@ -87,13 +87,17 @@ export function roomIdsOfSocket(socket: RoomSubscriber): string[] {
 
 /** Attach fan-out once to the current room instance. */
 export function ensureFanout(
-  room: RoomService, listener: (event: RoomEvent, seq: number) => void, onWorkerRetired?: () => void,
+  room: RoomService,
+  listener: (event: RoomEvent, seq: number) => void,
+  onWorkerRetired?: () => void,
+  onDissolved?: () => void,
 ): boolean {
   if (room.workerLease && getRoom(room.roomId) !== room) return false
   if (fanoutAttached.has(room)) return true
   fanoutAttached.add(room)
   room.subscribe(listener)
   if (room.workerLease && onWorkerRetired) room.onWorkerRetired(onWorkerRetired)
+  if (onDissolved) room.onDissolved(onDissolved)
   return true
 }
 

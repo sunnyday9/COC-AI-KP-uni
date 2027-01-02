@@ -128,6 +128,19 @@ function broadcast(roomId: string, event: RoomEvent, seq: number): void {
   }
 }
 
+function notifyDissolvedDirect(roomId: string): void {
+  const frame = JSON.stringify({
+    type: 'room:error',
+    roomId,
+    error: '房间已解散',
+    removedReason: 'dissolved',
+  })
+  for (const subscriber of subscribersOf(roomId)) {
+    unsubscribeSocket(subscriber, roomId)
+    sendFrame(subscriber, frame)
+  }
+}
+
 function resetDirectSocket(socket: FrameRecipient): void {
   if (socket.readyState !== 1) return
   markTransportReset(socket)
@@ -159,6 +172,7 @@ export async function handleRoomJoin(socket: WebSocket, userId: number, raw: unk
     room,
     (event, seq) => broadcast(roomId, event, seq),
     () => subscribersOf(roomId).forEach(resetDirectSocket),
+    () => notifyDissolvedDirect(roomId),
   )
   if (!attached) {
     resetDirectSocket(socket)

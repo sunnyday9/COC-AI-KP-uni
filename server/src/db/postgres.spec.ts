@@ -516,3 +516,22 @@ describe('real pg pool teardown when the cancel connection is refused or dropped
     }
   }, 60_000)
 })
+
+describe('postgresRoomsSchema observer role check', () => {
+  it('widens room_members role check to include observer with an idempotent pg_constraint upgrade block', async () => {
+    const { installPostgresRoomSchema } = await import('./postgresRoomsSchema.js')
+    const queries: string[] = []
+    const client = {
+      query: vi.fn(async (sql: string) => {
+        queries.push(sql)
+        return { rows: [] }
+      }),
+    }
+    await installPostgresRoomSchema(client as never, false, false)
+    const ddl = queries.join('\n')
+    expect(ddl).toContain("CHECK (role IN ('owner', 'member', 'observer'))")
+    expect(ddl).toContain('FROM pg_constraint con')
+    expect(ddl).toContain("WHERE a.attname = 'role'")
+    expect(ddl).toContain("ADD CONSTRAINT room_members_role_check CHECK (role IN ('owner', 'member', 'observer'))")
+  })
+})
