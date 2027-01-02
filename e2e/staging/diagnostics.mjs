@@ -647,61 +647,135 @@ function verifyWorkerStopCausalProof(event, record, actionId, evidence) {
   return { ok: true }
 }
 
-function verifyGatewayDrainCausalProof(record, evidence) {
-  const mismatch = { ok: false, reason: 'causal_time_order_mismatch' }
+function evaluateGatewayDrainCausalProof(record, evidence) {
   const { timelineRecords } = evidence
   const { actionId } = record
   const actionEvents = timelineRecords.filter((candidate) => candidate.actionId === actionId)
   const requests = actionEvents.filter((candidate) => candidate.event === 'gateway_drain_requested')
   const completions = actionEvents.filter((candidate) => candidate.event === 'gateway_drain_completed')
   const closes = actionEvents.filter((candidate) => candidate.event === 'client_closed')
-  if (requests.length !== 1 || completions.length !== 1 || closes.length === 0) return mismatch
-  const [requested] = requests
-  const [completed] = completions
-  if (!matchesLifecycleActionEvent(requested, record, 'gateway_drain') ||
-      !matchesLifecycleActionEvent(completed, record, 'gateway_drain') ||
-      requested.seq >= completed.seq) {
-    return mismatch
-  }
-  const requestedAtMs = Date.parse(requested.at)
-  const completedAtMs = Date.parse(completed.at)
-  if (requestedAtMs < Date.parse(record.requestedAt) ||
-      !timelineMonotonicAround(timelineRecords, requested, requestedAtMs) ||
-      !timelineMonotonicAround(timelineRecords, completed, completedAtMs)) {
-    return mismatch
-  }
+  const actionIssues = []
+  if (requests.length === 0) pushReason(actionIssues, 'missing_drain_request')
+  else if (requests.length > 1) pushReason(actionIssues, 'duplicate_drain_request')
+  if (completions.length === 0) pushReason(actionIssues, 'missing_drain_completed')
+  else if (completions.length > 1) pushReason(actionIssues, 'duplicate_drain_completed')
+  if (closes.length === 0) pushReason(actionIssues, 'missing_client_closed')
+
+  const requested = requests.length === 1 ? requests[0] : null
+  const completed = completions.length === 1 ? completions[0] : null
   const { causalProof, observedCompletedAt } = record.evidence
-  if (observedCompletedAt !== undefined &&
-      (!isUtcIso(observedCompletedAt) || completedAtMs > Date.parse(observedCompletedAt))) {
-    return mismatch
+  if (requested && completed) {
+    if (!matchesLifecycleActionEvent(requested, record, 'gateway_drain') ||
+        !matchesLifecycleActionEvent(completed, record, 'gateway_drain')) {
+      pushReason(actionIssues, 'request_completed_mismatch')
+    }
+    if (requested.seq >= completed.seq) pushReason(actionIssues, 'seq_order_mismatch')
+    const requestedAtMs = Date.parse(requested.at)
+    const completedAtMs = Date.parse(completed.at)
+    if (requestedAtMs < Date.parse(record.requestedAt)) pushReason(actionIssues, 'request_before_record')
+    if (!timelineMonotonicAround(timelineRecords, requested, requestedAtMs) ||
+        !timelineMonotonicAround(timelineRecords, completed, completedAtMs)) {
+      pushReason(actionIssues, 'monotonicity_mismatch')
+    }
+    if (observedCompletedAt !== undefined &&
+        (!isUtcIso(observedCompletedAt) || completedAtMs > Date.parse(observedCompletedAt))) {
+      pushReason(actionIssues, 'observed_completed_mismatch')
+    }
   }
 
+  const connections = []
   for (const close of closes) {
-    if (hasCompetingClientClosed(evidence, close)) return { ok: false, reason: 'ambiguous' }
+    const issues = []
+    if (hasCompetingClientClosed(evidence, close)) pushReason(issues, 'competing_close')
+    if (close.connectionId === undefined) pushReason(issues, 'missing_connection_id')
+    if (close.clientId === undefined) pushReason(issues, 'missing_client_id')
     if (close.initiator !== 'harness' || close.intent !== 'gateway_drain' ||
         close.replicaId !== record.replicaId || close.instanceId !== record.previousInstanceId ||
-        close.revision !== record.previousRevision || (close.role !== undefined && close.role !== 'gateway') ||
-        close.connectionId === undefined || close.clientId === undefined ||
-        close.closeCode !== 1001 || close.closeReason !== 'gateway_drain') {
-      return mismatch
+        close.revision !== record.previousRevision || (close.role !== undefined && close.role !== 'gateway')) {
+      pushReason(issues, 'identity_mismatch')
     }
-    const notices = timelineRecords.filter((candidate) =>
-      candidate.event === 'gateway_drain_notice' && candidate.connectionId === close.connectionId)
-    if (notices.length !== 1) return mismatch
-    const [notice] = notices
-    // The timeline and proof have the same run and revision binding. Use the
-    // generator's observation order because the exit timestamp is remote.
-    if (notice.actionId !== actionId || notice.replicaId !== close.replicaId ||
-        notice.instanceId !== close.instanceId || notice.revision !== close.revision ||
-        notice.controllerEpoch !== causalProof.controllerEpoch ||
-        notice.clientId !== close.clientId || notice.roomId !== close.roomId ||
-        requested.seq >= notice.seq || notice.seq >= close.seq ||
-        !timelineMonotonicAround(timelineRecords, notice, Date.parse(notice.at)) ||
-        !timelineMonotonicAround(timelineRecords, close, Date.parse(close.at))) {
-      return mismatch
+    if (close.closeCode === undefined || close.closeCode === null) {
+      pushReason(issues, 'missing_close_code')
+    } else if (close.closeCode !== 1001) {
+      pushReason(issues, 'bad_close_code')
     }
+    const closeReasonMatched = close.closeReason === 'gateway_drain'
+    if (!closeReasonMatched) pushReason(issues, 'bad_close_reason')
+
+    const notices = close.connectionId === undefined
+      ? []
+      : timelineRecords.filter((candidate) =>
+        candidate.event === 'gateway_drain_notice' && candidate.connectionId === close.connectionId)
+    if (notices.length === 0) {
+      pushReason(issues, 'missing_drain_notice')
+    } else if (notices.length > 1) {
+      pushReason(issues, 'duplicate_drain_notice')
+    } else {
+      const [notice] = notices
+      // The timeline and proof have the same run and revision binding. Use the
+      // generator's observation order because the exit timestamp is remote.
+      if (notice.actionId !== actionId || notice.replicaId !== close.replicaId ||
+          notice.instanceId !== close.instanceId || notice.revision !== close.revision ||
+          notice.controllerEpoch !== causalProof.controllerEpoch ||
+          notice.clientId !== close.clientId || notice.roomId !== close.roomId) {
+        pushReason(issues, 'notice_identity_mismatch')
+      }
+      if ((requested && requested.seq >= notice.seq) || notice.seq >= close.seq) {
+        pushReason(issues, 'seq_order_mismatch')
+      }
+      if (!timelineMonotonicAround(timelineRecords, notice, Date.parse(notice.at)) ||
+          !timelineMonotonicAround(timelineRecords, close, Date.parse(close.at))) {
+        pushReason(issues, 'monotonicity_mismatch')
+      }
+    }
+
+    connections.push({
+      connectionId: safeString(close.connectionId, ID_PATTERN),
+      clientId: Number.isSafeInteger(close.clientId) && close.clientId >= 1 && close.clientId <= 1_000_000_000
+        ? close.clientId
+        : null,
+      timelineId: safeString(close.timelineId, TIMELINE_ID_PATTERN),
+      ok: issues.length === 0,
+      noticeCount: notices.length,
+      closeCode: Number.isSafeInteger(close.closeCode) && close.closeCode >= 1000 && close.closeCode <= 4999
+        ? close.closeCode
+        : null,
+      closeReasonMatched,
+      issues,
+    })
   }
-  return { ok: true }
+
+  const failingConnections = connections.filter((entry) => !entry.ok)
+  let reason = null
+  if (actionIssues.length > 0) {
+    reason = 'causal_time_order_mismatch'
+  } else if (failingConnections.length > 0) {
+    reason = failingConnections[0].issues[0] === 'competing_close' ? 'ambiguous' : 'causal_time_order_mismatch'
+  }
+  return {
+    actionId: safeString(actionId, ID_PATTERN),
+    ok: reason === null,
+    reason,
+    actionIssues,
+    connections,
+    failingConnections,
+  }
+}
+
+function verifyGatewayDrainCausalProof(record, evidence) {
+  const evaluated = evaluateGatewayDrainCausalProof(record, evidence)
+  return evaluated.ok ? { ok: true } : { ok: false, reason: evaluated.reason }
+}
+
+export function inspectGatewayDrainProofs({
+  timeline = [], lifecycleEvents = [], runId = null, deploymentSha = null,
+} = {}) {
+  const evidence = resolveEvidence({ timeline, lifecycleEvents, runId, deploymentSha })
+  return evidence.lifecycleRecords
+    .filter((record) =>
+      record.operation === 'drainGateway' && record.outcome === 'exited' &&
+      record.evidence?.causalProof !== undefined)
+    .map((record) => evaluateGatewayDrainCausalProof(record, evidence))
 }
 
 function verifyCausalTimeOrder(event, record, actionId, evidence, classification) {
