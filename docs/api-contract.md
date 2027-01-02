@@ -158,7 +158,7 @@
 | listStories / listStoryPage / readStory / importStory / deleteStory | `/api/stories*` |
 | aiChat / aiListModels | POST `/api/ai/chat`、GET `/api/ai/models` |
 | ragHealth / ragIndex / ragDelete / ragQuery / ragContext / ragListStories / ragListStoryPage / ragGetIndex / ragTestEmbedding | `/api/rag*` |
-| roomCreate / roomList / roomCreateSolo / roomListSolo / roomJoin / roomDetail / roomStart / roomDelete | `/api/rooms*`（`roomListSolo` 由「游戏」调查 hub 用于 solo 续玩） |
+| roomCreate / roomList / roomCreateSolo / roomListSolo / roomJoin / roomDetail / roomHistory / roomStart / roomDelete | `/api/rooms*`（`roomListSolo({ includeEnded?: boolean })` 由「游戏」调查 hub 拉取进行中与已完结 solo 局；`roomHistory(roomId, before, limit?)` 分页读取时间正序聊天与骰子记录） |
 | roomSetTurnWindow | PUT `/api/rooms/:id/settings` |
 | roomBindCharacter / roomSetReady / roomLeave / roomKickMember / roomTransfer | `/api/rooms/:id/*` 房间治理端点 |
 | characterCreate / characterList | POST/GET `/api/characters` |
@@ -197,11 +197,12 @@
 | 9 | `/api/characters` | `characters.routes.ts` | GET `/`、POST `/` | 角色卡存取 |
 
 - `POST /api/rooms/join` 接受 `{ inviteCode, role? }`。`role` 缺省或空串按 `'member'` 处理，仅允许 `'member' | 'observer'`（非法值返回 400）。响应为 `{ ok: true, roomId, role, phase }`。已在房内时幂等返回当前角色且不变更角色。`member` 仅可加入 `lobby` 房间；`observer` 可加入 `lobby` 或 `playing` 房间（单房最多 10 名观战者，超限或已结束返回 409，单人房返回 404）。
-- `GET /api/rooms` 的列表项附加当前账号在该房间的 `role`（`'owner' | 'member' | 'observer'`）。
+- `GET /api/rooms` 的列表项附加当前账号在该房间的 `role`（`'owner' | 'member' | 'observer'`）；`phase === 'ended'` 时附带可选 `ending` 摘要（`title?`、`outcome?`、`endedAt?`），进行中与等待开局房间不含该字段。
+- `GET /api/rooms/solo` 默认仅返回未结束单人局；传入 `?includeEnded=1`（或 `true`）时同时包含已完结存档，并附带可选 `ending` 摘要（无消息文本时 `preview` 回退 `ending.summary` 或 `ending.title` 前 50 字）。`includeEnded` 仅接受 `'0' | 'false' | '1' | 'true'`，其他值或重复数组返回 400。
 - 观战者仅可旁观：WS 发言返回 `observer_read_only`（无 `actionId` 时发 `room:error`；网关模式在写邮箱前拒绝）；绑卡、切换就绪以及向观战者转让房主均返回 409。观战者可主动离开或被房主踢出，不计入开局门闩且不参与房主继位；最后一个可参演成员离开或普通断线时，即使仍有观战者也会解散房间，direct 与网关模式都会向已订阅连接发送附带 `removedReason: "dissolved"` 的 `room:error`。
 - `POST /api/rooms/:id/end` 允许房主结束进行中的多人调查，保留聊天记录和最终状态。再次调用返回成功。未开局或调用者为普通成员时返回 409。结束时尚未完成的行动回执会变为 `cancelled`。
-- `POST /api/rooms/:id/leave` 移除调用者的房间成员资格。房主主动离开时由最早加入的成员接任，若无其他成员则解散。WebSocket 的 `room:leave` 只取消当前连接的订阅。
-- 房间解散只允许删除 `lobby` 或已结束房间；`playing` 房间返回 409，避免进行中的快照被 owner 直接删除。
+- `POST /api/rooms/:id/leave` 移除调用者的房间成员资格（含已完结多人局的非房主成员与观战者，不影响房主或其他成员继续查看存档与历史）。房主主动离开时由最早加入的成员接任，若无其他成员则解散。WebSocket 的 `room:leave` 只取消当前连接的订阅。
+- `DELETE /api/rooms/:id` 仅允许房主删除 `lobby` 或已结束房间（含 solo 与 multi 已完结存档）；`playing` 房间或非房主调用返回 409。
 - KP 回合不占路由组：唯一入口为房间协议（ADR-0002，帧协议细节见 §4）。
 - §6/§7 为退役节：`/api/scripts*`、`/api/saves*` 已不在挂载面。
 
