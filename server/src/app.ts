@@ -219,7 +219,9 @@ async function startServer(): Promise<void> {
       closeSockets: async (notice) => {
         const activeSockets = [...sockets.clients]
         for (const socket of activeSockets) markTransportReset(socket)
-        await closeSocketsGracefully(activeSockets, notice)
+        await closeSocketsGracefully(activeSockets, notice, {
+          onSummary: (summary) => logger.info('Gateway drain socket summary', summary),
+        })
       },
       closeServer: () => Promise.all([
         new Promise<void>((resolve) => sockets.close(() => resolve())),
