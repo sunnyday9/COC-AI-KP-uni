@@ -2,6 +2,7 @@
 import { ref, onMounted } from 'vue'
 import { getBridge } from '../../../platform'
 import type { RoomListItem } from '../../../../../shared/types/room'
+import type { JoinRoomRole } from '../../../../../shared/constants/roomRoles'
 import AppLayout from '../../../components/layout/AppLayout.vue'
 import EmptyState from '../../../components/ui/EmptyState.vue'
 
@@ -33,7 +34,13 @@ async function createRoom() {
   }
 }
 
-async function joinByCode() {
+function roomRoute(roomId: string, phase: RoomListItem['phase'] | undefined): string {
+  return phase === 'playing'
+    ? `/pages/game/index?roomId=${encodeURIComponent(roomId)}`
+    : `/pages/game/rooms/room?roomId=${encodeURIComponent(roomId)}`
+}
+
+async function joinByCode(role: JoinRoomRole = 'member') {
   const code = inviteCodeInput.value.trim().toUpperCase()
   if (!/^[A-Z0-9]{6}$/.test(code)) {
     errorMsg.value = '邀请码为 6 位字母数字'
@@ -41,15 +48,15 @@ async function joinByCode() {
   }
   errorMsg.value = ''
   try {
-    const r = await getBridge().roomJoin(code)
-    uni.navigateTo({ url: `/pages/game/rooms/room?roomId=${r.roomId}` })
+    const r = await getBridge().roomJoin(code, role === 'observer' ? { role } : undefined)
+    uni.navigateTo({ url: roomRoute(r.roomId, r.phase) })
   } catch (e) {
     errorMsg.value = e instanceof Error ? e.message : String(e)
   }
 }
 
 function openRoom(room: RoomListItem) {
-  uni.navigateTo({ url: `/pages/game/rooms/room?roomId=${room.roomId}` })
+  uni.navigateTo({ url: roomRoute(room.roomId, room.phase) })
 }
 </script>
 
@@ -77,9 +84,10 @@ function openRoom(room: RoomListItem) {
             class="code-input"
             placeholder="输入 6 位邀请码"
             maxlength="6"
-            @confirm="joinByCode"
+            @confirm="joinByCode('member')"
           />
-          <button class="gothic-btn" @click="joinByCode">加入</button>
+          <button class="gothic-btn" @click="joinByCode('member')">加入</button>
+          <button class="gothic-btn observer-btn" @click="joinByCode('observer')">观战加入</button>
         </view>
       </view>
 
@@ -104,7 +112,10 @@ function openRoom(room: RoomListItem) {
             <text class="room-id">{{ room.roomId }}</text>
             <text class="room-code">邀请码 {{ room.inviteCode }}</text>
           </view>
-          <view class="room-phase" :class="'phase-' + room.phase">{{ room.phase }}</view>
+          <view class="room-tags">
+            <text v-if="room.role === 'observer'" class="room-role-badge">观战</text>
+            <view class="room-phase" :class="'phase-' + room.phase">{{ room.phase }}</view>
+          </view>
         </view>
       </view>
     </view>
@@ -217,6 +228,21 @@ function openRoom(room: RoomListItem) {
 .room-code {
   font-size: 12px;
   color: var(--c-ash);
+}
+.room-tags {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.room-role-badge {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--c-ash) 55%, transparent);
+  color: var(--c-paper-300);
+}
+.observer-btn {
+  border-color: color-mix(in srgb, var(--c-ash) 55%, transparent);
 }
 .room-phase {
   font-size: 12px;

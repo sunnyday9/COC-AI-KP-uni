@@ -294,6 +294,17 @@ describe('PlatformBridge', () => {
     })
   })
 
+  describe('rooms', () => {
+    it('roomJoin omits role by default and sends role when joining as observer', async () => {
+      state.requestResponder = () => ({ statusCode: 200, data: { ok: true, roomId: 'room_1', role: 'observer', phase: 'playing' } })
+      const bridge = new PlatformBridge()
+      await bridge.roomJoin('ABC123')
+      expect(state.requests[0]).toMatchObject({ url: '/api/rooms/join', method: 'POST', data: { inviteCode: 'ABC123' } })
+      await bridge.roomJoin('ABC123', { role: 'observer' })
+      expect(state.requests[1]).toMatchObject({ url: '/api/rooms/join', method: 'POST', data: { inviteCode: 'ABC123', role: 'observer' } })
+    })
+  })
+
   describe('misc', () => {
     it('getBridge returns a stable singleton', () => {
       expect(getBridge()).toBe(getBridge())

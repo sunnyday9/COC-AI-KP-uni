@@ -21,6 +21,7 @@ import ConfirmModal from '../../../components/ui/ConfirmModal.vue'
 import Button from '../../../components/ui/Button.vue'
 import { getBridge } from '../../../platform'
 import type { CharacterListItem } from '../../../../../shared/types/room'
+import { roleCapabilities } from '../../../../../shared/constants/roomRoles'
 import type { IndexedStory } from '../../../../../shared/types/bridge'
 
 const roomStore = useRoomStore()
@@ -113,7 +114,7 @@ const storyConfirmed = computed(() => roomStore.storyId !== null)
 const startHint = computed(() => {
   const storyIdToStart = roomStore.storyId ?? pickedStoryId.value
   if (!storyIdToStart) return '请先在等待室选定剧本'
-  const unbound = roomStore.members.filter((m) => !m.characterId)
+  const unbound = roomStore.members.filter((m) => roleCapabilities(m.role).requiresCharacterToStart && !m.characterId)
   if (unbound.length > 0) return `${unbound.length} 名成员未绑定角色卡`
   return ''
 })
@@ -404,27 +405,29 @@ function readRoomId(): string {
               <view class="member-name-row">
                 <text class="member-name">{{ m.username }}</text>
                 <text v-if="m.userId === roomStore.selfUserId" class="member-self">(我)</text>
-                <text class="member-role">{{ m.role === 'owner' ? '房主' : '成员' }}</text>
+                <text class="member-role" :class="{ 'member-role-observer': m.role === 'observer' }">
+                  {{ m.role === 'owner' ? '房主' : m.role === 'observer' ? '观战' : '成员' }}
+                </text>
               </view>
               <view class="member-sub-row">
-                <text class="member-bind" :class="{ 'bind-ok': !!m.characterId }">
+                <text v-if="roleCapabilities(m.role).requiresCharacterToStart" class="member-bind" :class="{ 'bind-ok': !!m.characterId }">
                   {{ m.characterId ? '已绑卡' : '未绑卡' }}
                 </text>
-                <text v-if="m.role !== 'owner'" class="member-ready" :class="{ 'ready-on': m.ready }">
+                <text v-if="roleCapabilities(m.role).canToggleReady" class="member-ready" :class="{ 'ready-on': m.ready }">
                   {{ m.ready ? '已就绪' : '未就绪' }}
                 </text>
-                <!-- 房主治理：对每个非自己成员 → 踢出 / 转让 -->
+                <!-- 房主治理：对非自己成员按角色能力显示操作 -->
                 <template v-if="isOwner && m.userId !== roomStore.selfUserId">
-                  <button class="mini-btn danger-btn member-act" @click="openKickConfirm(m)">踢出</button>
-                  <button class="mini-btn member-act" @click="openTransferConfirm(m)">转让</button>
+                  <button v-if="roleCapabilities(m.role).canBeKicked" class="mini-btn danger-btn member-act" @click="openKickConfirm(m)">踢出</button>
+                  <button v-if="roleCapabilities(m.role).canInheritOwnership" class="mini-btn member-act" @click="openTransferConfirm(m)">转让</button>
                 </template>
               </view>
             </view>
           </view>
         </view>
 
-        <!-- 我：绑卡（开局门闩要求每名成员含房主自己绑卡）+ 就绪（仅成员有就绪语义） -->
-        <view class="section me-panel">
+        <!-- 我：绑卡（开局门闩要求每名可参演成员含房主自己绑卡）+ 就绪（仅成员有就绪语义） -->
+        <view v-if="!roomStore.isObserver" class="section me-panel">
           <view class="side-title">我的准备</view>
           <view v-if="roomStore.selfMember?.characterId" class="me-bound">
             <text class="me-bound-text">已绑定角色卡</text>
@@ -484,7 +487,10 @@ function readRoomId(): string {
 
         <ChatRetryNotices />
         <text v-if="roomStore.chatError" role="alert">{{ roomStore.chatError }}</text>
-        <view class="chat-input-row">
+        <view v-if="roomStore.isObserver" class="observer-banner">
+          <text>观战模式（只读）：等待房主开局，无法发言或绑定角色卡</text>
+        </view>
+        <view v-else class="chat-input-row">
           <input
             v-model="chatText"
             class="chat-input"
@@ -810,6 +816,18 @@ function readRoomId(): string {
   border-radius: 9999px;
   border: 1px solid color-mix(in srgb, var(--c-eld-600) 35%, transparent);
   color: var(--c-eld-200);
+}
+.member-role-observer {
+  border-color: color-mix(in srgb, var(--c-ash) 45%, transparent);
+  color: var(--c-paper-300);
+}
+.observer-banner {
+  padding: 12px 20px;
+  border-top: 1px solid color-mix(in srgb, var(--c-slate) 80%, transparent);
+  background: rgba(0, 0, 0, 0.5);
+  color: var(--c-paper-300);
+  font-size: 0.8125rem;
+  text-align: center;
 }
 .member-sub-row {
   display: flex;

@@ -100,9 +100,12 @@ onShow(() => { void loadRooms() })
                 <text class="room-story">{{ room.storyId || '未命名故事' }}</text>
                 <text class="room-preview">{{ room.preview || '调查尚未留下新的记录' }}</text>
               </view>
-              <view class="room-status" :class="'status-' + room.phase">
-                <text class="status-dot" />
-                <text>{{ phaseLabel(room.phase) }}</text>
+              <view class="room-tags">
+                <text v-if="room.role === 'observer'" class="room-role-badge">观战</text>
+                <view class="room-status" :class="'status-' + room.phase">
+                  <text class="status-dot" />
+                  <text>{{ phaseLabel(room.phase) }}</text>
+                </view>
               </view>
             </view>
           </view>
@@ -126,9 +129,12 @@ onShow(() => { void loadRooms() })
                 <text class="room-story">{{ room.storyId || '等待选择故事' }}</text>
                 <text class="room-preview">邀请码 {{ room.inviteCode }} · {{ room.roomId }}</text>
               </view>
-              <view class="room-status" :class="'status-' + room.phase">
-                <text class="status-dot" />
-                <text>{{ phaseLabel(room.phase) }}</text>
+              <view class="room-tags">
+                <text v-if="room.role === 'observer'" class="room-role-badge">观战</text>
+                <view class="room-status" :class="'status-' + room.phase">
+                  <text class="status-dot" />
+                  <text>{{ phaseLabel(room.phase) }}</text>
+                </view>
               </view>
             </view>
           </view>
@@ -292,6 +298,19 @@ onShow(() => { void loadRooms() })
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.room-tags {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.room-role-badge {
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--c-ash) 55%, transparent);
+  border-radius: 9999px;
+  color: var(--c-paper-300);
+  font-size: 11px;
+}
 .room-status {
   display: inline-flex;
   align-items: center;
@@ -320,7 +339,7 @@ onShow(() => { void loadRooms() })
   .investigation-card {
     align-items: flex-start;
   }
-  .room-status {
+  .room-tags {
     margin-left: auto;
   }
   .room-preview {

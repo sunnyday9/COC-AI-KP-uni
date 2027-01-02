@@ -17,7 +17,7 @@
  */
 import { defineStore } from 'pinia'
 import { computed, ref, shallowReactive } from 'vue'
-import type { KpPauseReason, RoomPhase, RoomMemberInfo, RoomServerFrame, RoomSnapshot, RoomEventType, RoomEventPayloadMap, RoomMessageAppendedPayload, RoomStatePatchPayload, RoomMetaPayload, RoomRemovedReason } from '../../../shared/types/room'
+import type { KpPauseReason, RoomPhase, RoomMemberInfo, RoomMemberRole, RoomServerFrame, RoomSnapshot, RoomEventType, RoomEventPayloadMap, RoomMessageAppendedPayload, RoomStatePatchPayload, RoomMetaPayload, RoomRemovedReason } from '../../../shared/types/room'
 import type { Message, DiceMessage } from '../../../shared/types/game'
 import type { COCCharacterSheet } from '../../../shared/types/character'
 import { CHAT_CONFIRMATION_TIMEOUT_MS, STORAGE_RETRY_DELAYS_MS } from '../../../shared/constants/roomChatRetry'
@@ -150,11 +150,15 @@ export const useRoomStore = defineStore('room', () => {
 
   /** 自己的成员信息（昵称/绑定角色卡用）。 */
   const selfMember = computed(() => members.value.find((m) => m.userId === selfUserId.value) ?? null)
+  /** 当前用户在房间中的角色。 */
+  const selfRole = computed<RoomMemberRole | null>(() => selfMember.value?.role ?? null)
+  /** 当前用户是否为只读观战者。 */
+  const isObserver = computed(() => selfRole.value === 'observer')
   /** 自己的昵称（乐观消息 + 结局页署名）。 */
   const selfName = computed(() => selfMember.value?.username ?? '调查员')
-  /** 是否已就绪（等待室软信号；owner 无 ready 语义，恒 false）。 */
+  /** 是否已就绪（等待室软信号；owner/observer 无 ready 语义，恒 false）。 */
   const selfReady = computed(() => {
-    if (isOwner.value) return false
+    if (isOwner.value || isObserver.value) return false
     return selfMember.value?.ready === true
   })
   /** 自己绑定的角色卡（state_patch 服务端推平，客户端零变更器）。 */
@@ -675,6 +679,10 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
   function sendChat(content: string): void {
     const rid = roomId.value
     if (!rid || connectionState.value !== 'joined') return
+    if (isObserver.value) {
+      chatError.value = '观战者仅可旁观，无法发言。'
+      return
+    }
     const trimmed = content.trim()
     if (!trimmed) return
     chatError.value = ''
@@ -767,12 +775,14 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
     lastSeq,
     isSyncing,
     isOwner,
+    isObserver,
     isPlaying,
     isEnded,
     selfUserId,
     removedReason,
     promotedNotice,
     selfMember,
+    selfRole,
     selfName,
     selfReady,
     selfCharacterSheet,

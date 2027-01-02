@@ -13,7 +13,8 @@ import CharacterSheetCard from '../../components/domain/CharacterSheetCard.vue'
 import AppIcon from '../../components/ui/AppIcon.vue'
 import ConfirmModal from '../../components/ui/ConfirmModal.vue'
 import AppLayout from '../../components/layout/AppLayout.vue'
-import type { RoomMemberInfo } from '../../../../shared/types/room'
+import type { RoomMemberInfo, RoomRemovedReason } from '../../../../shared/types/room'
+import { roleCapabilities } from '../../../../shared/constants/roomRoles'
 import type { COCCharacterSheet } from '../../../../shared/types/character'
 
 const roomStore = useRoomStore()
@@ -47,12 +48,14 @@ const isJoined = computed(() => roomStore.connectionState === 'joined')
 
 /* ── T4 队友档案切换（#31，ADR-0005 决策 8）：桌面右栏 + 移动 dossier sheet 共用的成员档案选择 ── */
 
-/** 可看档案的成员（多人在列 → 切换器显示；单人局单成员 → 无切换器零回归）。 */
-const dossierMembers = computed(() => roomStore.members)
-/** 多人在列（>1）才显示切换器（单人局天然单成员，隐藏）。 */
-const showMemberPicker = computed(() => roomStore.members.length > 1)
-/** 移动端档案按钮：多人局含未绑卡成员也要有入口（能看到空态），不再以自己绑卡为前提。 */
-const showMobileDossier = computed(() => roomStore.members.length > 0)
+/** 可看档案的可参演成员（排除只读观战者）。 */
+const dossierMembers = computed(() =>
+  roomStore.members.filter((m) => roleCapabilities(m.role).requiresCharacterToStart),
+)
+/** 多位调查员在列（>1）才显示切换器（单人局天然单成员，隐藏）。 */
+const showMemberPicker = computed(() => dossierMembers.value.length > 1)
+/** 移动端档案按钮：至少有一名可参演成员时展示入口。 */
+const showMobileDossier = computed(() => dossierMembers.value.length > 0)
 /** 当前选中查看的成员 id（默认自己；成员离开/自己不在列 → 回落自己）。 */
 const selectedMemberId = ref<number | null>(null)
 function normalizeMemberPick(): void {
@@ -100,6 +103,9 @@ const cluesPanelOpen = ref(false)
 const sheetOpen = ref<'clues' | 'dossier' | null>(null)
 /** 沉浸退出确认弹窗（复用项目 ConfirmModal，暗色哥特风）。 */
 const exitOpen = ref(false)
+/** 被移出房间（踢出/解散）提示覆盖。 */
+const removedKind = ref<RoomRemovedReason | null>(null)
+const leavingObserver = ref(false)
 
 /** 消息列表自动滚底：scroll-into-view 锚点 = 最后一条消息 id（替代 scrollIntoView） */
 function scrollToBottom() {
@@ -146,9 +152,31 @@ watch(
   () => redirectToEndingIfNeeded(),
 )
 
+watch(() => roomStore.removedReason, (reason) => {
+  if (!reason || removedKind.value !== null) return
+  removedKind.value = reason
+  roomStore.leaveRoom()
+})
+
+function removedBackHome() {
+  removedKind.value = null
+  uni.reLaunch({ url: '/pages/home/index' })
+}
+
+async function leaveObserver() {
+  if (leavingObserver.value) return
+  leavingObserver.value = true
+  try {
+    await roomStore.leaveAndClear()
+  } finally {
+    leavingObserver.value = false
+    uni.reLaunch({ url: '/pages/game/hub' })
+  }
+}
+
 function handleSend() {
   const text = inputText.value.trim()
-  if (!text || isEnded.value || !isJoined.value) return
+  if (!text || isEnded.value || !isJoined.value || roomStore.isObserver) return
   inputText.value = ''
   roomStore.sendChat(text)
 }
@@ -184,7 +212,7 @@ function handleKeydown(e: KeyboardEvent) {
 }
 
 function handleOptionSelected(opt: string) {
-  if (isEnded.value || !isJoined.value) return
+  if (isEnded.value || !isJoined.value || roomStore.isObserver) return
   inputText.value = opt
   textareaFocus.value = true
   nextTick(() => { textareaFocus.value = false })
@@ -333,8 +361,12 @@ function confirmExit() {
           <player-stats-bar />
         </view>
 
-        <!-- 输入区 -->
-        <view class="input-area">
+        <!-- 输入区 / 观战只读栏 -->
+        <view v-if="roomStore.isObserver" class="observer-bar">
+          <text class="observer-bar-text">观战中（只读）</text>
+          <button class="observer-exit-btn" :disabled="leavingObserver" @click="leaveObserver">退出观战</button>
+        </view>
+        <view v-else class="input-area">
           <ChatRetryNotices />
           <text v-if="roomStore.chatError" role="alert">{{ roomStore.chatError }}</text>
           <view class="input-row">
@@ -429,6 +461,17 @@ function confirmExit() {
         @confirm="confirmExit"
         @cancel="exitOpen = false"
       />
+
+      <!-- 被移出提示（踢出 / 解散） -->
+      <view v-if="removedKind" class="removed-mask">
+        <view class="removed-card">
+          <text class="removed-title">{{ removedKind === 'dissolved' ? '房间已解散' : '你已被移出房间' }}</text>
+          <text class="removed-desc">
+            {{ removedKind === 'dissolved' ? '房主已离开或解散了房间，你已回到大厅。' : '房主将你移出了房间，你已回到大厅。' }}
+          </text>
+          <button class="gothic-btn" @click="removedBackHome">回到大厅</button>
+        </view>
+      </view>
     </view>
   </app-layout>
 </template>
@@ -638,6 +681,67 @@ function confirmExit() {
 
 .room-connection-retry {
   flex-shrink: 0;
+}
+
+/* ── 观战只读栏 & 被移出遮罩 ── */
+.observer-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-top: 1px solid color-mix(in srgb, var(--c-slate) 50%, transparent);
+  background: var(--c-abyss);
+}
+.observer-bar-text {
+  color: var(--c-paper-300);
+  font-size: 0.875rem;
+}
+.observer-exit-btn {
+  margin: 0;
+  padding: 6px 14px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--c-ash) 55%, transparent);
+  background: rgba(0, 0, 0, 0.4);
+  color: var(--c-paper-100);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+.removed-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 9500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--c-void) 86%, transparent);
+  padding: 24px;
+  box-sizing: border-box;
+}
+.removed-card {
+  width: 340px;
+  max-width: 100%;
+  background: var(--c-abyss);
+  border: 1px solid color-mix(in srgb, var(--c-slate-light) 80%, transparent);
+  border-radius: 0.75rem;
+  padding: 24px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+}
+.removed-title {
+  font-family: $font-display;
+  font-size: 1.125rem;
+  color: var(--c-blood-100);
+}
+.removed-desc {
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--c-paper-500);
+  font-family: $font-serif;
 }
 
 /* ── 输入区 ── */
