@@ -390,6 +390,59 @@ async function main() {
       assert(aSeen && bSeen, `both player msgs should be broadcast (A=${aSeen} B=${bSeen})`)
     })
 
+    await step('观战者加入 playing 房间：收到实时事件且发言被 observer_read_only 拒绝', async () => {
+      const userC = await registerUser('obs')
+      const obsJoin = await api('POST', '/api/rooms/join', { inviteCode, role: 'observer' }, userC.token)
+      assert(obsJoin.status === 200 && obsJoin.data.roomId === roomId, `observer join failed: ${obsJoin.status} ${JSON.stringify(obsJoin.data)}`)
+      assert(obsJoin.data.role === 'observer' && obsJoin.data.phase === 'playing', `unexpected observer join payload: ${JSON.stringify(obsJoin.data)}`)
+
+      const wsC = openWs(userC.token)
+      try {
+        await wsC.opened
+        wsC.socket.send(JSON.stringify({ type: 'room:join', roomId }))
+        await wsC.waitFor((f) => f.type === 'room:state' && f.roomId === roomId, 10_000, 'C room:state')
+
+        wsC.socket.send(JSON.stringify({
+          type: 'room:action',
+          roomId,
+          actionId: 'obs_chat_blocked_1',
+          action: { type: 'chat', payload: { content: '观战者尝试插嘴。' } },
+        }))
+        const rejected = await wsC.waitFor(
+          (f) => f.type === 'room:action:result' && f.roomId === roomId && f.actionId === 'obs_chat_blocked_1',
+          10_000,
+          'C observer chat rejected',
+        )
+        assert(rejected.status === 'rejected' && rejected.code === 'observer_read_only', `expected observer_read_only rejection, got ${JSON.stringify(rejected)}`)
+
+        wsA.socket.send(JSON.stringify({ type: 'room:action', roomId, action: { type: 'chat', payload: { content: '我翻开桌上的日志。' } } }))
+        const evA = await wsA.waitFor(
+          (f) => f.type === 'room:event' && f.eventType === 'message_appended' && f.payload?.message?.content === '我翻开桌上的日志。',
+          15_000,
+          'A journal msg',
+        )
+        const evC = await wsC.waitFor(
+          (f) => f.type === 'room:event' && f.eventType === 'message_appended' && f.payload?.message?.content === '我翻开桌上的日志。',
+          15_000,
+          'C sees journal msg',
+        )
+        const kpA = await wsA.waitFor(
+          (f) => f.type === 'room:event' && f.eventType === 'message_appended' && f.payload?.message?.role === 'kp' && (f.seq ?? 0) > evA.seq,
+          KP_REPLY_TIMEOUT_MS,
+          'A observer-step kp reply',
+        )
+        const kpC = await wsC.waitFor(
+          (f) => f.type === 'room:event' && f.eventType === 'message_appended' && f.payload?.message?.role === 'kp' && (f.seq ?? 0) > evC.seq,
+          KP_REPLY_TIMEOUT_MS,
+          'C sees kp reply',
+        )
+        assert(evC.seq === evA.seq && kpC.seq === kpA.seq && kpC.seq > evC.seq, `observer seq mismatch: evA=${evA.seq} evC=${evC.seq} kpA=${kpA.seq} kpC=${kpC.seq}`)
+      } finally {
+        wsC.socket.send(JSON.stringify({ type: 'room:leave', roomId }))
+        wsC.socket.close()
+      }
+    })
+
     await step('A/B room:leave 清理', async () => {
       wsA.socket.send(JSON.stringify({ type: 'room:leave', roomId }))
       wsB.socket.send(JSON.stringify({ type: 'room:leave', roomId }))
