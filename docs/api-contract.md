@@ -81,7 +81,7 @@
 支持回执的房间在 `room:state` 或 `room:sync:done` 中声明 `actionReceipts: true`。客户端为每次新聊天生成一个行动编号，并通过 `room:action {roomId,actionId,action}` 发送。编号允许 1–80 个 ASCII 字母、数字、下划线或短横线，按房间和登录账号隔离。消息内容必须是字符串，去除首尾空白后用于判定重试是否相同。相同编号和内容返回原消息编号及当前处理状态。同一编号改发其他内容返回 `action_conflict`。回执只发给提交请求的连接。
 
 - `room:action:result {roomId,actionId,status,messageId}` 在 `status` 为 `pending`、`completed` 或 `cancelled` 时确认持久化。等待室聊天立即为 `completed`。进行中的行动先为 `pending`，KP 回合结果入库后为 `completed`。行动执行前发现作者已离开，或房间在处理前结束，则为 `cancelled`，保留原聊天记录。当前成员可以重发原动作查询自己的回执。
-- `room:action:result {roomId,actionId,status,code,error}` 表示本次请求未得到接收确认。`rejected` 是权限、内容或编号冲突。`busy` 表示房间达到待处理上限。命令入口饱和时可能先返回忙碌，稍后重发原编号即可查询已有回执。`retry` 表示暂时无法确认结果。忙碌、回执丢失和暂时性错误后均可用原编号重试。固定的剧本版本暂时无法读取时，新行动收到 `story_unavailable`。已保存的回执仍可通过同一个编号查询。
+- `room:action:result {roomId,actionId,status,code,error}` 表示本次请求未得到接收确认。`rejected` 是权限、内容或编号冲突（如观战者发言返回 `code: "observer_read_only"`）。`busy` 表示房间达到待处理上限。命令入口饱和时可能先返回忙碌，稍后重发原编号即可查询已有回执。`retry` 表示暂时无法确认结果。忙碌、回执丢失和暂时性错误后均可用原编号重试。固定的剧本版本暂时无法读取时，新行动收到 `story_unavailable`。已保存的回执仍可通过同一个编号查询。
 - 旧客户端省略 `actionId` 时仍收到消息回显及原有错误帧，每次提交视作新的聊天。新客户端连接未声明回执能力的服务端时也使用旧协议。旧聊天、结构化骰子消息和 `retry_kp` 的帧格式保持兼容。
 - 每个房间由一个权威实例执行。SQLite 和 PostgreSQL 均先提交聊天、回执和待处理状态，再广播回显。共享部署由持有 PostgreSQL 租约的 worker 执行，网关投递已提交的事件。房间重新载入时恢复待处理行动。回合结果与已处理状态一并提交。提交前的中断可能使 KP 请求重做。参见 ADR-0010。
 - 独立网关的命令转发期限为 2.5 秒，包含成员查询、入队和等待结果。临时无法确认时会返回 `retry` 和 `storage_unavailable`，客户端可以重发同一 `actionId`。启用租约的 direct 实例失去已订阅房间的租约时会重置连接，客户端重连后用最后应用的房间序号重新加入，再复用原行动编号。收到 `room_inactive` 时同样先重新加入房间，再重试原编号。
@@ -196,6 +196,9 @@
 | 8 | `/api/rooms` | `roomSettings.routes.ts` | PUT `/:id/settings` | 房间设置（turnWindowMs） |
 | 9 | `/api/characters` | `characters.routes.ts` | GET `/`、POST `/` | 角色卡存取 |
 
+- `POST /api/rooms/join` 接受 `{ inviteCode, role? }`。`role` 缺省或空串按 `'member'` 处理，仅允许 `'member' | 'observer'`（非法值返回 400）。响应为 `{ ok: true, roomId, role, phase }`。已在房内时幂等返回当前角色且不变更角色。`member` 仅可加入 `lobby` 房间；`observer` 可加入 `lobby` 或 `playing` 房间（单房最多 10 名观战者，超限或已结束返回 409，单人房返回 404）。
+- `GET /api/rooms` 的列表项附加当前账号在该房间的 `role`（`'owner' | 'member' | 'observer'`）。
+- 观战者仅可旁观：WS 发言返回 `observer_read_only`（无 `actionId` 时发 `room:error`；网关模式在写邮箱前拒绝）；绑卡、切换就绪以及向观战者转让房主均返回 409。观战者可主动离开或被房主踢出，不计入开局门闩且不参与房主继位；最后一个可参演成员离开或普通断线时，即使仍有观战者也会解散房间，direct 与网关模式都会向已订阅连接发送附带 `removedReason: "dissolved"` 的 `room:error`。
 - `POST /api/rooms/:id/end` 允许房主结束进行中的多人调查，保留聊天记录和最终状态。再次调用返回成功。未开局或调用者为普通成员时返回 409。结束时尚未完成的行动回执会变为 `cancelled`。
 - `POST /api/rooms/:id/leave` 移除调用者的房间成员资格。房主主动离开时由最早加入的成员接任，若无其他成员则解散。WebSocket 的 `room:leave` 只取消当前连接的订阅。
 - 房间解散只允许删除 `lobby` 或已结束房间；`playing` 房间返回 409，避免进行中的快照被 owner 直接删除。

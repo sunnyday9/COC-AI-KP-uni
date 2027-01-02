@@ -50,13 +50,16 @@ DB 权威与活跃实例的一致化：领域方法写库后对活跃实例执�
 一场调查选定的剧本归属、原文修订和完整准备修订。共享部署中，目录重新生成、删除或房主移交后，房间仍使用所选版本。
 
 ### 开局门闩（start gate）
-`lobby → playing` 的迁移约束：多人房主已选剧本 + **每名成员已绑定角色卡**，任一不满足则开局被拒（服务端 409 带缺项提示）；单人虽无等待室/成员闩，也必须通过同一 workflow artifact 可用性检查。角色卡绑定是多人硬前提；就绪是软信号。判定单源落点 `server/src/services/startGate.ts`（`checkStartGate`：结束态终态/已选剧本/workflow 可用性/成员绑卡全收编；startRoom 与 createSoloRoom 双入口差异用 `gateFor: 'lobby-start' | 'solo-create'` 表达；dossier workflow 要求档案已生成且未降质；rag workflow 要求已索引，并且档案至少含一条 truth revealScene，各真相揭晓点均有匹配的原文锚点）。
+`lobby → playing` 的迁移约束：多人房主已选剧本 + **每名可参演成员（owner / member）已绑定角色卡**（观战者不计入），任一不满足则开局被拒（服务端 409 带缺项提示）；单人虽无等待室/成员闩，也必须通过同一 workflow artifact 可用性检查。角色卡绑定是多人硬前提；就绪是软信号。判定单源落点 `server/src/services/startGate.ts`（`checkStartGate`：结束态终态/已选剧本/workflow 可用性/成员绑卡全收编；startRoom 与 createSoloRoom 双入口差异用 `gateFor: 'lobby-start' | 'solo-create'` 表达；dossier workflow 要求档案已生成且未降质；rag workflow 要求已索引，并且档案至少含一条 truth revealScene，各真相揭晓点均有匹配的原文锚点）。
 
 ### 就绪（ready）
 成员在等待室表示「已准备好开局」的软信号（与角色卡绑定相对）：房主可借此判断全员到位，但开局不强制等待全员就绪。
 
+### 观战者（observer）
+多人房间的只读旁观角色（`room_members.role='observer'`），可在 `lobby` 或 `playing` 阶段凭邀请码加入，单房上限 `MAX_ROOM_OBSERVERS`（10），`ended` 与单人房拒绝加入。能力矩阵单源在 `shared/constants/roomRoles.ts`：不可发言、不可绑卡、不可切换就绪、不计入开局门闩、不可继承房主，可主动离开或被房主踢出。
+
 ### 房主（owner）
-房间的治理者（`room_members.role='owner'`）：选剧本、开局、结束调查、踢出成员、转让房主。主动离开或最后一个有效房间订阅普通断线时，房主立即转让给剩余成员（最早加入者优先），无其他成员则解散。网关退出和服务端重置连接只影响订阅（ADR-0010）。
+房间的治理者（`room_members.role='owner'`）：选剧本、开局、结束调查、踢出成员、转让房主。主动离开或最后一个有效房间订阅普通断线时，房主立即转让给剩余可参演成员（最早加入者优先，跳过观战者），无其他可参演成员则解散。网关退出和服务端重置连接只影响订阅（ADR-0010）。
 
 ### 房主转让（owner transfer）
 房主权限移交：房主可主动转让给任一成员。主动离开时移除原房主的成员资格；普通断线时原房主保留成员资格。新任房主接手守秘人模型配置，房间继续读取原作者已绑定的剧本版本。
