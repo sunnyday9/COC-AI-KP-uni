@@ -531,6 +531,7 @@ describe('postgresRoomsSchema observer role check', () => {
     const ddl = queries.join('\n')
     expect(ddl).toContain("CHECK (role IN ('owner', 'member', 'observer'))")
     expect(ddl).toContain('FROM pg_constraint con')
+    expect(ddl).toContain('cardinality(con.conkey) = 1')
     expect(ddl).toContain("WHERE a.attname = 'role'")
     expect(ddl).toContain("ADD CONSTRAINT room_members_role_check CHECK (role IN ('owner', 'member', 'observer'))")
   })

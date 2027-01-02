@@ -93,6 +93,7 @@ export async function installPostgresRoomSchema(client: PoolClient, failover: bo
         FROM pg_constraint con
         WHERE con.conrelid = 'room_members'::regclass
           AND con.contype = 'c'
+          AND cardinality(con.conkey) = 1
           AND EXISTS (
             SELECT 1
             FROM unnest(con.conkey) AS k(attnum)

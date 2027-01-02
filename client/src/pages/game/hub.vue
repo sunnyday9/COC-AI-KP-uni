@@ -100,12 +100,9 @@ onShow(() => { void loadRooms() })
                 <text class="room-story">{{ room.storyId || '未命名故事' }}</text>
                 <text class="room-preview">{{ room.preview || '调查尚未留下新的记录' }}</text>
               </view>
-              <view class="room-tags">
-                <text v-if="room.role === 'observer'" class="room-role-badge">观战</text>
-                <view class="room-status" :class="'status-' + room.phase">
-                  <text class="status-dot" />
-                  <text>{{ phaseLabel(room.phase) }}</text>
-                </view>
+              <view class="room-status" :class="'status-' + room.phase">
+                <text class="status-dot" />
+                <text>{{ phaseLabel(room.phase) }}</text>
               </view>
             </view>
           </view>

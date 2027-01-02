@@ -288,6 +288,7 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
     }
     members.value = nextMembers
     if (selfUserId.value !== null && connectionState.value !== 'idle' && removedReason.value === null &&
+        leavingRoom?.roomId !== roomId.value &&
         !nextMembers.some((member) => member.userId === selfUserId.value)) {
       removedReason.value = 'kicked'
     }
@@ -418,7 +419,8 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
       }
       case 'room:error': {
         if (frame.roomId && frame.roomId !== roomId.value) return
-        if (frame.removedReason && removedReason.value === null && connectionState.value !== 'idle') {
+        if (frame.removedReason && removedReason.value === null && connectionState.value !== 'idle' &&
+            leavingRoom?.roomId !== roomId.value) {
           removedReason.value = frame.removedReason
         }
         errorMessage.value = frame.error
@@ -446,7 +448,7 @@ type RoomEventPayload = RoomEventPayloadMap[RoomEventType]
       members.value = detail.members
       ownerId.value = detail.ownerId
       // 资格自检也适用于 REST 全量（room_meta 之外的路径：入房即不在成员列表 → 被移出）
-      if (removedReason.value === null && selfUserId.value !== null) {
+      if (removedReason.value === null && selfUserId.value !== null && leavingRoom?.roomId !== roomId.value) {
         const stillMember = detail.members.some((m) => m.userId === selfUserId.value)
         if (!stillMember) removedReason.value = 'kicked'
       }

@@ -157,6 +157,7 @@ function goCreateCharacter() {
 }
 
 function send() {
+  if (roomStore.isObserver) return
   const text = chatText.value
   if (!text.trim()) return
   roomStore.sendChat(text)
