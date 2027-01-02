@@ -487,4 +487,154 @@ describe('rooms routes', { timeout: ROOM_ROUTE_TIMEOUT_MS }, () => {
     const badRole = await request(app).post('/api/rooms/join').set(...auth(tokenC)).send({ inviteCode, role: 'owner' })
     expect(badRole.status).toBe(400)
   })
+
+  it('GET /api/rooms/solo?includeEnded 严格校验参数、返回已完结摘要并允许房主删除', async () => {
+    const storyId = `story_solo_archive_${Date.now()}`
+    listStoriesMock.mockReturnValue([{ storyId, name: '存档剧本', chunkCount: 1, indexedAt: 1 }])
+    provideRagSpoilerMetadata(storyId)
+    const sheet = {
+      playerName: '存档员',
+      occupationName: '侦探',
+      derived: { hp: 10, hpMax: 10, mp: 5, mpMax: 5, san: 50, sanMax: 50 },
+      attributes: { str: 50, con: 50, siz: 50, dex: 50, app: 50, int: 50, pow: 50, edu: 50, luck: 50 },
+      skills: {},
+    }
+    const created = await request(app).post('/api/rooms/solo').set(...auth(tokenA)).send({ storyId, name: '存档员', sheet })
+    expect(created.status).toBe(200)
+    const roomId = (created.body as { roomId: string }).roomId
+
+    const live = await getOrCreateRoom(roomId, 1, 'alice', storyId)
+    await live.setEnding({ title: '海蚀之夜', outcome: 'survival', summary: '乘船逃离雾港。', endedAt: 1_700_000_000_000 })
+    live.dispose()
+
+    const defaultList = await request(app).get('/api/rooms/solo').set(...auth(tokenA))
+    expect(defaultList.status).toBe(200)
+    expect((defaultList.body as { roomId: string }[]).some((r) => r.roomId === roomId)).toBe(false)
+
+    const explicitFalse = await request(app).get('/api/rooms/solo?includeEnded=false').set(...auth(tokenA))
+    expect(explicitFalse.status).toBe(200)
+    expect((explicitFalse.body as { roomId: string }[]).some((r) => r.roomId === roomId)).toBe(false)
+
+    const explicitZero = await request(app).get('/api/rooms/solo?includeEnded=0').set(...auth(tokenA))
+    expect(explicitZero.status).toBe(200)
+    expect((explicitZero.body as { roomId: string }[]).some((r) => r.roomId === roomId)).toBe(false)
+
+    const bad = await request(app).get('/api/rooms/solo?includeEnded=invalid').set(...auth(tokenA))
+    expect(bad.status).toBe(400)
+    const dup = await request(app).get('/api/rooms/solo?includeEnded=1&includeEnded=0').set(...auth(tokenA))
+    expect(dup.status).toBe(400)
+
+    const withEnded = await request(app).get('/api/rooms/solo?includeEnded=1').set(...auth(tokenA))
+    expect(withEnded.status).toBe(200)
+    const item = (withEnded.body as { roomId: string; phase: string; preview: string; ending?: unknown }[]).find((r) => r.roomId === roomId)
+    expect(item).toMatchObject({
+      roomId,
+      phase: 'ended',
+      preview: '乘船逃离雾港。',
+      ending: { title: '海蚀之夜', outcome: 'survival', endedAt: 1_700_000_000_000 },
+    })
+
+    const withEndedTrue = await request(app).get('/api/rooms/solo?includeEnded=true').set(...auth(tokenA))
+    expect(withEndedTrue.status).toBe(200)
+    expect((withEndedTrue.body as { roomId: string }[]).some((r) => r.roomId === roomId)).toBe(true)
+
+    const otherList = await request(app).get('/api/rooms/solo?includeEnded=1').set(...auth(tokenB))
+    expect(otherList.status).toBe(200)
+    expect((otherList.body as { roomId: string }[]).some((r) => r.roomId === roomId)).toBe(false)
+
+    const nonOwnerDel = await request(app).delete(`/api/rooms/${roomId}`).set(...auth(tokenB))
+    expect(nonOwnerDel.status).toBe(409)
+
+    const ownerDel = await request(app).delete(`/api/rooms/${roomId}`).set(...auth(tokenA))
+    expect(ownerDel.status).toBe(200)
+    const afterDel = await request(app).get('/api/rooms/solo?includeEnded=1').set(...auth(tokenA))
+    expect((afterDel.body as { roomId: string }[]).some((r) => r.roomId === roomId)).toBe(false)
+  })
+
+  it('已完结多人房：列表附带 ending 摘要、历史分页含骰子、成员/观战可 leave、房主可 delete', async () => {
+    const tokenC = await registerToken(`room_arch_obs_${Date.now()}`)
+    const { roomId, inviteCode } = await createRoomWithB()
+    const obsJoin = await request(app).post('/api/rooms/join').set(...auth(tokenC)).send({ inviteCode, role: 'observer' })
+    expect(obsJoin.status).toBe(200)
+
+    const storyId = `story_multi_archive_${Date.now()}`
+    listStoriesMock.mockReturnValue([{ storyId, name: '多人存档', chunkCount: 1, indexedAt: 1 }])
+    provideRagSpoilerMetadata(storyId)
+    const charA = await createChar(tokenA, '甲')
+    const charB = await createChar(tokenB, '乙')
+    expect((await request(app).post(`/api/rooms/${roomId}/character`).set(...auth(tokenA)).send({ characterId: charA })).status).toBe(200)
+    expect((await request(app).post(`/api/rooms/${roomId}/character`).set(...auth(tokenB)).send({ characterId: charB })).status).toBe(200)
+    expect((await request(app).post(`/api/rooms/${roomId}/start`).set(...auth(tokenA)).send({ storyId })).status).toBe(200)
+
+    // 进行中列表不含 ending 字段
+    const activeRooms = await request(app).get('/api/rooms').set(...auth(tokenA))
+    const activeEntry = (activeRooms.body as Record<string, unknown>[]).find((r) => r.roomId === roomId)
+    expect(activeEntry).toBeDefined()
+    expect(activeEntry).not.toHaveProperty('ending')
+
+    const live = await getOrCreateRoom(roomId, 1, 'alice', storyId)
+    live.appendMessage({ id: 'h1', role: 'player', playerName: '甲', content: '我查看祭坛。', timestamp: 10 }, { userId: 1, roleName: '甲' })
+    live.appendMessage({
+      id: 'h2',
+      role: 'system',
+      type: 'dice',
+      content: '侦查检定：24/60（困难成功）',
+      timestamp: 20,
+      result: { skill: '侦查', roll: 24, target: 60, outcome: 'hard' },
+    } as never, { userId: 0, roleName: 'system' })
+    live.appendMessage({ id: 'h3', role: 'kp', content: '你在底座后方发现了暗格。', timestamp: 30 }, { userId: 0, roleName: 'KP' })
+    await live.setEnding({ title: '祭坛启封', outcome: 'victory', summary: '成功阻止仪式。', endedAt: 1_700_000_001_000 })
+    live.dispose()
+
+    for (const [token, role] of [[tokenA, 'owner'], [tokenB, 'member'], [tokenC, 'observer']] as const) {
+      const list = await request(app).get('/api/rooms').set(...auth(token))
+      expect(list.status).toBe(200)
+      const entry = (list.body as { roomId: string; phase: string; role: string; ending?: unknown }[]).find((r) => r.roomId === roomId)
+      expect(entry).toMatchObject({
+        roomId,
+        phase: 'ended',
+        role,
+        ending: { title: '祭坛启封', outcome: 'victory', endedAt: 1_700_000_001_000 },
+      })
+    }
+
+    // 成员与观战均可按时间正序分页读取完整历史（含 dice + result）
+    for (const token of [tokenB, tokenC]) {
+      const p1 = await request(app).get(`/api/rooms/${roomId}/history?limit=2`).set(...auth(token))
+      expect(p1.status).toBe(200)
+      expect((p1.body as { messages: { id: string }[] }).messages.map((m) => m.id)).toEqual(['h2', 'h3'])
+      expect((p1.body as { nextBefore: string | null }).nextBefore).toBe('h2')
+      expect((p1.body as { messages: { result?: unknown }[] }).messages[0]?.result).toMatchObject({ skill: '侦查', roll: 24, target: 60, outcome: 'hard' })
+
+      const p2 = await request(app).get(`/api/rooms/${roomId}/history?before=h2&limit=2`).set(...auth(token))
+      expect(p2.status).toBe(200)
+      expect((p2.body as { messages: { id: string }[] }).messages.map((m) => m.id)).toEqual(['h1'])
+      expect((p2.body as { nextBefore: string | null }).nextBefore).toBeNull()
+    }
+
+    // 观战与成员均不能 delete，但可各自 leave 且不影响房主与其他人
+    expect((await request(app).delete(`/api/rooms/${roomId}`).set(...auth(tokenC))).status).toBe(409)
+    expect((await request(app).post(`/api/rooms/${roomId}/leave`).set(...auth(tokenC))).status).toBe(200)
+    expect(((await request(app).get('/api/rooms').set(...auth(tokenC))).body as { roomId: string }[]).some((r) => r.roomId === roomId)).toBe(false)
+    expect((await request(app).get(`/api/rooms/${roomId}`).set(...auth(tokenC))).status).toBe(404)
+    expect((await request(app).get(`/api/rooms/${roomId}/history`).set(...auth(tokenC))).status).toBe(404)
+
+    expect((await request(app).delete(`/api/rooms/${roomId}`).set(...auth(tokenB))).status).toBe(409)
+    expect((await request(app).post(`/api/rooms/${roomId}/leave`).set(...auth(tokenB))).status).toBe(200)
+    expect(((await request(app).get('/api/rooms').set(...auth(tokenB))).body as { roomId: string }[]).some((r) => r.roomId === roomId)).toBe(false)
+    expect((await request(app).get(`/api/rooms/${roomId}`).set(...auth(tokenB))).status).toBe(404)
+    expect((await request(app).get(`/api/rooms/${roomId}/history`).set(...auth(tokenB))).status).toBe(404)
+
+    // 房主仍可查看房间、结局和历史，最后可以删除
+    const ownerDetail = await request(app).get(`/api/rooms/${roomId}`).set(...auth(tokenA))
+    expect(ownerDetail.status).toBe(200)
+    expect((ownerDetail.body as { phase: string }).phase).toBe('ended')
+    const ownerHistory = await request(app).get(`/api/rooms/${roomId}/history?limit=10`).set(...auth(tokenA))
+    expect(ownerHistory.status).toBe(200)
+    expect((ownerHistory.body as { messages: { id: string }[] }).messages.map((m) => m.id)).toEqual(['h1', 'h2', 'h3'])
+
+    expect((await request(app).delete(`/api/rooms/${roomId}`).set(...auth(tokenA))).status).toBe(200)
+    expect((await request(app).get(`/api/rooms/${roomId}`).set(...auth(tokenA))).status).toBe(404)
+    expect((await request(app).get(`/api/rooms/${roomId}/history`).set(...auth(tokenA))).status).toBe(404)
+  })
 })
