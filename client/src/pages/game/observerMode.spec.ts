@@ -204,4 +204,23 @@ describe('observer UI', () => {
       wrapper.unmount()
     }
   })
+
+  it('rooms list routes ended rooms directly to game-end page', async () => {
+    state.roomList.mockResolvedValue([{
+      roomId: 'room-done',
+      inviteCode: 'END123',
+      storyId: 'story-1',
+      phase: 'ended',
+      updatedAt: 10,
+      role: 'observer',
+    }])
+    const wrapper = mount(RoomsListPage, { global: { stubs } })
+    try {
+      await flushPromises()
+      await wrapper.find('.room-row').trigger('click')
+      expect(state.uniApi.navigateTo).toHaveBeenCalledWith({ url: '/pages/game/game-end/index?roomId=room-done' })
+    } finally {
+      wrapper.unmount()
+    }
+  })
 })

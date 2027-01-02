@@ -1,11 +1,12 @@
 import { nextTick, reactive, ref } from 'vue'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const state = vi.hoisted(() => ({
   onLoad: undefined as ((options?: Record<string, string>) => void) | undefined,
   onShow: undefined as (() => void) | undefined,
   downloadText: vi.fn(),
+  roomHistory: vi.fn(),
   store: undefined as ReturnType<typeof createStore> | undefined,
   uniApi: {
     navigateTo: vi.fn(),
@@ -34,6 +35,7 @@ function createStore() {
     kpPauseReason: null as string | null,
     kpRetryAt: 0,
     isOwner: true,
+    isObserver: false,
     awaitingKp: false,
     inviteCode: '',
     ending: null as Record<string, unknown> | null,
@@ -73,6 +75,7 @@ vi.mock('../../platform', () => ({
     ragListStories: vi.fn().mockResolvedValue([]),
     roomStart: vi.fn(),
     roomDetail: vi.fn().mockResolvedValue({}),
+    roomHistory: state.roomHistory,
     characterList: vi.fn().mockResolvedValue([]),
   }),
 }))
@@ -95,9 +98,9 @@ const stubs = {
   'app-layout': { template: '<div><slot /></div>' },
   'app-icon': true,
   'confirm-modal': true,
-  'character-sheet-card': true,
+  'character-sheet-card': { props: ['sheet'], template: '<div class="sheet-stub">{{ sheet?.playerName }}</div>' },
   'player-stats-bar': true,
-  'member-switcher': true,
+  'member-switcher': { props: ['members'], template: '<div class="switcher-stub">{{ members.length }}</div>' },
   'chat-message': true,
   'ChatRetryNotices': true,
   'ChatHistoryControl': true,
@@ -110,6 +113,7 @@ describe('ending navigation and markdown export (C-4, C-16)', () => {
     state.onLoad = undefined
     state.onShow = undefined
     state.downloadText.mockReset()
+    state.roomHistory.mockReset().mockResolvedValue({ messages: [], nextBefore: null })
     state.uniApi.navigateTo.mockReset()
     state.uniApi.redirectTo.mockReset()
     state.uniApi.reLaunch.mockReset()
@@ -293,7 +297,9 @@ describe('ending navigation and markdown export (C-4, C-16)', () => {
         state.downloadText.mockReset()
         state.store!.ending = { outcome: 'victory', title: '真相大白', summary: '调查完成。', endedAt: badEndedAt }
         await nextTick()
-        await wrapper.findAll('.head-btn')[1].trigger('click')
+        await wrapper.find('.export-md-btn').trigger('click')
+        await flushPromises()
+        expect(state.downloadText).toHaveBeenCalledTimes(1)
         const md = String(state.downloadText.mock.calls[0]?.[1] ?? '')
         expect(md).toContain('- **结束时间**: 未知')
         expect(md).not.toContain('Invalid Date')
@@ -303,12 +309,126 @@ describe('ending navigation and markdown export (C-4, C-16)', () => {
       const ts = Date.UTC(2026, 0, 2, 3, 4, 5)
       state.store!.ending = { outcome: 'victory', title: '真相大白', summary: '调查完成。', endedAt: ts }
       await nextTick()
-      await wrapper.findAll('.head-btn')[1].trigger('click')
+      await wrapper.find('.export-md-btn').trigger('click')
+      await flushPromises()
+      expect(state.downloadText).toHaveBeenCalledTimes(1)
       const validMd = String(state.downloadText.mock.calls[0]?.[1] ?? '')
       expect(validMd).toContain(new Date(ts).toLocaleString('zh-CN'))
       expect(validMd).not.toContain('Invalid Date')
     } finally {
       wrapper.unmount()
+    }
+  })
+
+  it('exports Markdown and JSON independently via single downloadText call with paginated transcript and aborts on error', async () => {
+    state.store!.phase = 'ended'
+    state.store!.ending = { outcome: 'victory', title: '全量战报', summary: '完整归档。' }
+    state.roomHistory
+      .mockResolvedValueOnce({
+        messages: [
+          { id: 'm2', role: 'system', type: 'dice', content: '侦查检定：24/60', result: { skill: '侦查', roll: 24, target: 60, outcome: 'hard' }, timestamp: 20 },
+          { id: 'm3', role: 'kp', content: '发现暗门。', timestamp: 30 },
+        ],
+        nextBefore: 'm2',
+      })
+      .mockResolvedValueOnce({
+        messages: [{ id: 'm1', role: 'player', playerName: 'Alice', content: '我查看地板。', timestamp: 10 }],
+        nextBefore: null,
+      })
+
+    const wrapper = mount(GameEndPage, { global: { stubs } })
+    try {
+      state.onLoad?.({ roomId: 'room-1', storyName: encodeURIComponent('雾中档案') })
+      await nextTick()
+
+      await wrapper.find('.export-md-btn').trigger('click')
+      await flushPromises()
+      expect(state.downloadText).toHaveBeenCalledTimes(1)
+      expect(state.downloadText.mock.calls[0]?.[0]).toMatch(/\.md$/)
+      expect(state.downloadText.mock.calls[0]?.[2]).toBe('text/markdown;charset=utf-8')
+      const md = String(state.downloadText.mock.calls[0]?.[1] ?? '')
+      expect(md.indexOf('我查看地板。')).toBeLessThan(md.indexOf('侦查检定：24/60'))
+      expect(md.indexOf('侦查检定：24/60')).toBeLessThan(md.indexOf('发现暗门。'))
+
+      state.downloadText.mockReset()
+      state.roomHistory
+        .mockResolvedValueOnce({
+          messages: [{ id: 'm2', role: 'kp', content: '第二页', timestamp: 20 }],
+          nextBefore: 'm2',
+        })
+        .mockResolvedValueOnce({
+          messages: [{ id: 'm1', role: 'player', playerName: 'Alice', content: '第一页', timestamp: 10 }],
+          nextBefore: null,
+        })
+
+      await wrapper.find('.export-json-btn').trigger('click')
+      await flushPromises()
+      expect(state.downloadText).toHaveBeenCalledTimes(1)
+      expect(state.downloadText.mock.calls[0]?.[0]).toMatch(/\.json$/)
+      expect(state.downloadText.mock.calls[0]?.[2]).toBe('application/json;charset=utf-8')
+      const payload = JSON.parse(String(state.downloadText.mock.calls[0]?.[1] ?? '{}')) as { transcript: { id: string }[] }
+      expect(payload.transcript.map((m) => m.id)).toEqual(['m1', 'm2'])
+
+      state.downloadText.mockReset()
+      state.roomHistory.mockRejectedValueOnce(new Error('history failed'))
+      await wrapper.find('.export-md-btn').trigger('click')
+      await flushPromises()
+      expect(state.downloadText).not.toHaveBeenCalled()
+      expect(wrapper.find('.export-error').text()).toContain('history failed')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('allows observer to view playable investigator sheets on game-end page', async () => {
+    state.store!.phase = 'ended'
+    state.store!.selfUserId = 99
+    state.store!.selfCharacterSheet = null
+    state.store!.members = [
+      { userId: 1, username: 'host', role: 'owner', characterId: 'c1' },
+      { userId: 2, username: 'mate', role: 'member', characterId: 'c2' },
+      { userId: 99, username: 'watcher', role: 'observer' },
+    ]
+    state.store!.characters = {
+      c1: { playerName: 'Arthur', occupationName: '侦探', derived: { hp: 10, hpMax: 10, mp: 5, mpMax: 5, san: 50, sanMax: 50 } },
+      c2: { playerName: 'Bella', occupationName: '学者', derived: { hp: 9, hpMax: 10, mp: 6, mpMax: 6, san: 48, sanMax: 50 } },
+    }
+    const wrapper = mount(GameEndPage, { global: { stubs } })
+    try {
+      state.onLoad?.({ roomId: 'room-1' })
+      await nextTick()
+      expect(wrapper.find('.switcher-stub').text()).toBe('2')
+      expect(wrapper.find('.sheet-stub').text()).toBe('Arthur')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('shows read-only ended review bar for both player and observer without calling leaveAndClear', async () => {
+    for (const isObserver of [false, true]) {
+      state.uniApi.redirectTo.mockReset()
+      state.store!.leaveAndClear.mockReset()
+      state.store!.phase = 'ended'
+      state.store!.connectionState = 'joined'
+      state.store!.isObserver = isObserver
+
+      const wrapper = mount(GamePage, { global: { stubs } })
+      try {
+        state.onLoad?.({ roomId: 'room-1', storyName: encodeURIComponent('雾中档案'), review: '1' })
+        await nextTick()
+        expect(wrapper.find('.ended-review-bar').exists()).toBe(true)
+        expect(wrapper.find('.input-area').exists()).toBe(false)
+        expect(wrapper.find('.observer-bar').exists()).toBe(false)
+        expect(wrapper.find('.ended-review-text').text()).toBe('本局调查已结束（只读回看）')
+
+        await wrapper.find('.ended-review-btn').trigger('click')
+        expect(state.store!.leaveAndClear).not.toHaveBeenCalled()
+        expect(state.uniApi.redirectTo).toHaveBeenCalledWith({
+          url: `/pages/game/game-end/index?roomId=room-1&storyName=${encodeURIComponent('雾中档案')}`,
+        })
+      } finally {
+        wrapper.unmount()
+      }
     }
   })
 })

@@ -1,34 +1,61 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { onLoad, onShow } from '@dcloudio/uni-app'
+import { roleCapabilities } from '../../../../../shared/constants/roomRoles'
+import type { COCCharacterSheet } from '../../../../../shared/types/character'
+import { getBridge } from '../../../platform'
 import { useRoomStore } from '../../../stores/roomStore'
 import { downloadText } from '../../../utils/downloadText'
+import {
+  buildInvestigationReportData,
+  buildReportFilename,
+  fetchFullRoomTranscript,
+  formatInvestigationReportJson,
+  formatInvestigationReportMarkdown,
+  formatOutcomeLabel,
+  mergeCluesObtained,
+  mergeScenesVisited,
+  type EndingView,
+} from '../../../utils/investigationReport'
 import AppLayout from '../../../components/layout/AppLayout.vue'
 import CharacterSheetCard from '../../../components/domain/CharacterSheetCard.vue'
+import MemberSwitcher from '../components/MemberSwitcher.vue'
 
 /** 结局数据来自房间事件流（end_game → state_patch/ending，ADR-0002）。 */
 const roomStore = useRoomStore()
-
-interface EndingView {
-  title?: string
-  outcome?: string
-  summary?: string
-  storyName?: string
-  endedAt?: number
-  keyFacts?: string[]
-  epilogueOptions?: string[]
-  scenesVisited?: string[]
-  cluesObtained?: string[]
-  finalSnapshot?: Record<string, unknown>
-}
 
 const storyName = ref('')
 const routeRoomId = ref('')
 const endingState = computed(() => (roomStore.ending as EndingView | null) ?? null)
 const storyId = computed(() => roomStore.storyId)
 const playerName = computed(() => roomStore.selfName)
-/** 调查员最终状态档案卡（T3：CharacterSheetCard 三处复用之一 —— game-end 最终态） */
-const charSheet = computed(() => roomStore.selfCharacterSheet)
+
+/** Playable investigators available for viewing on the ending screen (e.g. observer archive view). */
+const dossierMembers = computed(() =>
+  roomStore.members.filter((m) => roleCapabilities(m.role).requiresCharacterToStart),
+)
+const showMemberPicker = computed(() => !roomStore.selfCharacterSheet && dossierMembers.value.length > 1)
+const selectedMemberId = ref<number | null>(null)
+
+function normalizeMemberPick(): void {
+  const list = dossierMembers.value
+  if (selectedMemberId.value !== null && list.some((m) => m.userId === selectedMemberId.value)) return
+  const withSheet = list.find((m) => m.characterId && roomStore.characters[m.characterId])
+  selectedMemberId.value = withSheet?.userId ?? list[0]?.userId ?? null
+}
+
+watch(dossierMembers, normalizeMemberPick, { deep: true, immediate: true })
+
+/** 调查员最终状态档案卡（优先展示本人，观战者回看时展示参演调查员）。 */
+const charSheet = computed<COCCharacterSheet | null>(() => {
+  if (roomStore.selfCharacterSheet) return roomStore.selfCharacterSheet
+  const selected = dossierMembers.value.find((m) => m.userId === selectedMemberId.value)
+  if (!selected?.characterId) return null
+  return (roomStore.characters[selected.characterId] as COCCharacterSheet | undefined) ?? null
+})
+
+const mergedScenes = computed(() => mergeScenesVisited(endingState.value?.scenesVisited, roomStore.scene))
+const mergedClues = computed(() => mergeCluesObtained(endingState.value?.cluesObtained, roomStore.clues))
 
 /**
  * 背景图（Task 9 分包）：H5 走主包 public 目录；MP 子包页面引用子包内 static。
@@ -38,21 +65,14 @@ let pageBg = '/static/bg/bg_end.webp'
 pageBg = '/pages/game/static/bg_end.webp'
 // #endif
 
-const exporting = ref(false)
+const exportingFormat = ref<'markdown' | 'json' | null>(null)
+const exportError = ref('')
 
 const title = computed(() => endingState.value?.title || '结局')
 const outcome = computed(() => endingState.value?.outcome || 'unknown')
 const summary = computed(() => endingState.value?.summary || '')
 
-const outcomeLabel = computed(() => {
-  const o = outcome.value
-  if (o === 'victory') return '胜利'
-  if (o === 'defeat') return '失败'
-  if (o === 'partial') return '部分成功'
-  if (o === 'survival') return '幸存'
-  if (o === 'closed') return '房主结束'
-  return '未知'
-})
+const outcomeLabel = computed(() => formatOutcomeLabel(outcome.value))
 
 const outcomeColor = computed(() => {
   const o = outcome.value
@@ -71,67 +91,50 @@ const outcomeColor = computed(() => {
   }
 })
 
-function buildMarkdownReport(): string {
-  const e = endingState.value
-  if (!e) return '# 结局报告\n\n(无结局数据)\n'
-  const lines: string[] = []
-  lines.push(`# 结局报告：${e.title}`)
-  lines.push('')
-  lines.push(`- **故事**: ${e.storyName || storyName.value || storyId.value || ''}`)
-  lines.push(`- **调查员**: ${playerName.value || ''}`)
-  lines.push(`- **结局**: ${outcomeLabel.value} (${e.outcome})`)
-  const endedAtText = typeof e.endedAt === 'number' && Number.isFinite(e.endedAt) && e.endedAt > 0
-    ? new Date(e.endedAt).toLocaleString('zh-CN')
-    : '未知'
-  lines.push(`- **结束时间**: ${endedAtText}`)
-  lines.push('')
-  lines.push('## 总结')
-  lines.push(e.summary)
-  lines.push('')
-  if (e.keyFacts?.length) {
-    lines.push('## 关键事实 / 真相')
-    for (const f of e.keyFacts) lines.push(`- ${f}`)
-    lines.push('')
-  }
-  if (e.epilogueOptions?.length) {
-    lines.push('## 尾声 / 后续选项')
-    for (const o of e.epilogueOptions) lines.push(`- ${o}`)
-    lines.push('')
-  }
-  if (e.scenesVisited?.length) {
-    lines.push('## 到访场景')
-    for (const s of e.scenesVisited) lines.push(`- ${s}`)
-    lines.push('')
-  }
-  if (e.cluesObtained?.length) {
-    lines.push('## 获得线索')
-    for (const c of e.cluesObtained) lines.push(`- ${c}`)
-    lines.push('')
-  }
-  if (e.finalSnapshot) {
-    lines.push('## 最终状态')
-    const fs = e.finalSnapshot
-    lines.push(`- HP: ${fs.hp ?? '?'} / ${fs.hpMax ?? '?'}`)
-    lines.push(`- SAN: ${fs.san ?? '?'} / ${fs.sanMax ?? '?'}`)
-    lines.push(`- MP: ${fs.mp ?? '?'} / ${fs.mpMax ?? '?'}`)
-    if (fs.luck != null) lines.push(`- Luck: ${fs.luck}`)
-    if (fs.insanityState) lines.push(`- Insanity: ${fs.insanityState}`)
-    if (fs.dailySanLoss != null) lines.push(`- Daily SAN Loss: ${fs.dailySanLoss}`)
-    lines.push('')
-  }
-  return lines.join('\n')
-}
-
-async function exportReport() {
-  exporting.value = true
+async function exportReport(format: 'markdown' | 'json') {
+  if (exportingFormat.value !== null) return
+  const rid = roomStore.roomId || routeRoomId.value
+  if (!rid) return
+  exportingFormat.value = format
+  exportError.value = ''
   try {
-    const md = buildMarkdownReport()
-    const json = JSON.stringify(endingState.value ?? {}, null, 2)
-    // 原 Blob 下载（DOM）→ downloadText：H5 下载文件，其他端复制到剪贴板
-    downloadText(`ending-report-${Date.now()}.md`, md, 'text/markdown;charset=utf-8')
-    downloadText(`ending-report-${Date.now()}.json`, json, 'application/json;charset=utf-8')
+    const fallbackMessages = roomStore.messages
+      .filter((msg) => !(msg as { pending?: boolean }).pending)
+      .map((msg) => roomStore.toMessage(msg))
+    const transcript = await fetchFullRoomTranscript(
+      (before, limit) => getBridge().roomHistory(rid, before, limit),
+      fallbackMessages,
+    )
+    const report = buildInvestigationReportData({
+      roomId: rid,
+      storyId: roomStore.storyId,
+      storyName: storyName.value,
+      ending: endingState.value,
+      scene: roomStore.scene,
+      clues: roomStore.clues,
+      members: roomStore.members,
+      characters: roomStore.characters,
+      transcript,
+    })
+    if (format === 'markdown') {
+      downloadText(
+        buildReportFilename('ending-report', rid, 'md'),
+        formatInvestigationReportMarkdown(report),
+        'text/markdown;charset=utf-8',
+      )
+    } else {
+      downloadText(
+        buildReportFilename('ending-report', rid, 'json'),
+        formatInvestigationReportJson(report),
+        'application/json;charset=utf-8',
+      )
+    }
+  } catch (err) {
+    exportError.value = err instanceof Error && err.message
+      ? `导出失败：${err.message}`
+      : '导出失败，无法获取完整对话记录，请稍后重试'
   } finally {
-    exporting.value = false
+    exportingFormat.value = null
   }
 }
 
@@ -200,11 +203,26 @@ watch(
           </view>
           <view class="head-actions">
             <button class="gothic-btn-secondary head-btn" @click="goGame(true)">回看对话</button>
-            <button class="gothic-btn head-btn" :class="{ 'is-disabled': exporting }" @click="exportReport">
-              {{ exporting ? '导出中...' : '导出报告' }}
+            <button
+              class="gothic-btn head-btn export-md-btn"
+              :disabled="exportingFormat !== null"
+              :class="{ 'is-disabled': exportingFormat !== null }"
+              @click="exportReport('markdown')"
+            >
+              {{ exportingFormat === 'markdown' ? '导出中...' : '导出完整战报（Markdown）' }}
+            </button>
+            <button
+              class="gothic-btn-secondary head-btn export-json-btn"
+              :disabled="exportingFormat !== null"
+              :class="{ 'is-disabled': exportingFormat !== null }"
+              @click="exportReport('json')"
+            >
+              {{ exportingFormat === 'json' ? '导出中...' : '导出原始数据（JSON）' }}
             </button>
           </view>
         </view>
+
+        <text v-if="exportError" class="export-error" role="alert">{{ exportError }}</text>
 
         <view class="card-divider ink-divider" />
 
@@ -216,9 +234,16 @@ watch(
             </view>
           </view>
           <view class="side-col">
-            <view v-if="charSheet" class="char-sheet-wrap">
+            <view v-if="charSheet || showMemberPicker" class="char-sheet-wrap">
               <text class="block-title">调查员最终状态</text>
-              <character-sheet-card :sheet="charSheet" />
+              <member-switcher
+                v-if="showMemberPicker"
+                :members="dossierMembers"
+                :selected-id="selectedMemberId"
+                :self-user-id="roomStore.selfUserId"
+                @select="(id) => { selectedMemberId = id }"
+              />
+              <character-sheet-card v-if="charSheet" :sheet="charSheet" />
             </view>
             <view v-if="endingState?.keyFacts?.length" class="info-card">
               <text class="block-title">关键事实</text>
@@ -246,15 +271,15 @@ watch(
         <view class="lower-grid">
           <view class="info-card">
             <text class="block-title">到访场景</text>
-            <view v-if="endingState?.scenesVisited?.length" class="list">
-              <text v-for="(s, idx) in endingState.scenesVisited" :key="idx" class="list-item">- {{ s }}</text>
+            <view v-if="mergedScenes.length" class="list">
+              <text v-for="(s, idx) in mergedScenes" :key="idx" class="list-item">- {{ s }}</text>
             </view>
             <text v-else class="none-text">（无记录）</text>
           </view>
           <view class="info-card">
             <text class="block-title">获得线索</text>
-            <view v-if="endingState?.cluesObtained?.length" class="list scroll-list">
-              <text v-for="(c, idx) in endingState.cluesObtained" :key="idx" class="list-item">- {{ c }}</text>
+            <view v-if="mergedClues.length" class="list scroll-list">
+              <text v-for="(c, idx) in mergedClues" :key="idx" class="list-item">- {{ c }}</text>
             </view>
             <text v-else class="none-text">（无记录）</text>
           </view>
@@ -305,11 +330,18 @@ watch(
 }
 .head-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   flex-shrink: 0;
 }
 .head-btn {
   font-size: 0.875rem;
+}
+.export-error {
+  display: block;
+  margin-top: 12px;
+  color: var(--c-blood-200);
+  font-size: 0.8125rem;
 }
 
 .card-divider {

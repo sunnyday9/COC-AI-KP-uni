@@ -35,6 +35,9 @@ async function createRoom() {
 }
 
 function roomRoute(roomId: string, phase: RoomListItem['phase'] | undefined): string {
+  if (phase === 'ended') {
+    return `/pages/game/game-end/index?roomId=${encodeURIComponent(roomId)}`
+  }
   return phase === 'playing'
     ? `/pages/game/index?roomId=${encodeURIComponent(roomId)}`
     : `/pages/game/rooms/room?roomId=${encodeURIComponent(roomId)}`

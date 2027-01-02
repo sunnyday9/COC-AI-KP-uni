@@ -303,6 +303,34 @@ describe('PlatformBridge', () => {
       await bridge.roomJoin('ABC123', { role: 'observer' })
       expect(state.requests[1]).toMatchObject({ url: '/api/rooms/join', method: 'POST', data: { inviteCode: 'ABC123', role: 'observer' } })
     })
+
+    it('roomListSolo omits query by default and appends includeEnded=1 when requested', async () => {
+      state.requestResponder = () => ({ statusCode: 200, data: [] })
+      const bridge = new PlatformBridge()
+      await bridge.roomListSolo()
+      await bridge.roomListSolo({ includeEnded: false })
+      await bridge.roomListSolo({ includeEnded: true })
+      expect(state.requests.map((r) => r.url)).toEqual([
+        '/api/rooms/solo',
+        '/api/rooms/solo',
+        '/api/rooms/solo?includeEnded=1',
+      ])
+    })
+
+    it('roomHistory keeps existing URL without limit and appends limit cleanly', async () => {
+      state.requestResponder = () => ({ statusCode: 200, data: { messages: [], nextBefore: null } })
+      const bridge = new PlatformBridge()
+      await bridge.roomHistory('room_1', null)
+      await bridge.roomHistory('room_1', 'msg 2')
+      await bridge.roomHistory('room_1', null, 100)
+      await bridge.roomHistory('room_1', 'msg 2', 100)
+      expect(state.requests.map((r) => r.url)).toEqual([
+        '/api/rooms/room_1/history',
+        '/api/rooms/room_1/history?before=msg%202',
+        '/api/rooms/room_1/history?limit=100',
+        '/api/rooms/room_1/history?before=msg%202&limit=100',
+      ])
+    })
   })
 
   describe('misc', () => {
